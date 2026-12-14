@@ -73,11 +73,11 @@ class PublicSurfaceTests(unittest.TestCase):
         project = metadata["project"]
         self.assertEqual(project["name"], "kinetic-trust-service")
         with self.subTest(metadata="version"):
-            self.assertEqual(project["version"], "2.1.0")
+            self.assertEqual(project["version"], "3.0.0.dev0")
         with self.subTest(metadata="dependencies"):
             self.assertEqual(
                 project["dependencies"],
-                ["kinetic-trust-library>=2.1.0,<2.2.0"],
+                ["kinetic-trust-library[v3-proofs]==3.0.0.dev0"],
             )
         self.assertEqual(project.get("optional-dependencies", {}), {})
         self.assertEqual(project["license"], "Apache-2.0")
