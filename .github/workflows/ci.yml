@@ -159,6 +159,10 @@ jobs:
           )
           PY
 
+      - name: Run native v3 invocation with installed packages
+        run: |
+          "$RUNNER_TEMP/installed/bin/python" -I examples/native_v3_invocation.py
+
   required:
     name: required
     if: ${{ always() }}

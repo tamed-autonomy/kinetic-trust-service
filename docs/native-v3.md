@@ -36,3 +36,22 @@ evidence and the trusted clock. Pass refreshed readiness or adjudication
 artifacts when applicable. Library checks the original reservation and
 preserves the original deadlines. The product consumes the resulting conditions
 at the protected effect boundary.
+
+## Run the signed invocation example
+
+From this Service checkout, install the paired prerelease and run the example:
+
+```sh
+python -m venv .venv
+.venv/bin/python -m pip install \
+  'kinetic-trust-library[v3-proofs] @ git+https://github.com/tamed-autonomy/kinetic-trust-library.git@d58e5459b87a85d68c9870f6adc73222aaccf248' \
+  .
+.venv/bin/python examples/native_v3_invocation.py
+```
+
+The example constructs signed proof and readiness artifacts, binds them to a
+software invocation, and calls Service's package-root API. Library verifies
+the proof, association, readiness, geometry and boundary. The healthy clock
+produces stable supervision and a conditional result expiring at 1006. The
+unhealthy clock produces a silent veto. The example uses public test keys,
+a fixed clock and modeled product sources. It stops at the evaluation result.
