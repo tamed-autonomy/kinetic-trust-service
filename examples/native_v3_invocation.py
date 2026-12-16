@@ -5,6 +5,9 @@ Run this script from a checkout with the matching Library and Service installed.
 """
 
 import json
+import sqlite3
+from contextlib import closing
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from kinetic_trust_library import KTP_SPEC_TAG, InstalledNativeEvaluationVerifier
@@ -17,12 +20,24 @@ from kinetic_trust_service import Invocation, evaluate_invocation
 
 
 class ReportTarget:
-    """Product-owned append target for this single-threaded example."""
+    """Product-owned report target with durable, atomic duplicate admission."""
 
-    def __init__(self, allowed_request):
+    def __init__(self, database, allowed_request):
+        self.database = database
         self.allowed_request = allowed_request
-        self.entries = []
-        self.consumed = False
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS report (
+                    replay_domain TEXT NOT NULL,
+                    request_id TEXT NOT NULL,
+                    PRIMARY KEY (replay_domain, request_id)
+                )
+            """)
+
+    @property
+    def entries(self):
+        with closing(sqlite3.connect(self.database)) as connection:
+            return [row[0] for row in connection.execute("SELECT request_id FROM report")]
 
     def dispatch(self, result, *, now):
         if (
@@ -31,7 +46,6 @@ class ReportTarget:
             or result.checked_at != now
             or result.expires_at is None
             or now >= result.expires_at
-            or self.consumed
             or result.association.canonical_request_bytes != self.allowed_request
         ):
             return False
@@ -44,9 +58,15 @@ class ReportTarget:
         raw = result.tightened_constraints_bytes
         if raw is None or json.loads(raw) != expected_constraints:
             return False
-        self.entries.append(json.loads(self.allowed_request)["request_id"])
-        self.consumed = True
-        return True
+        request = json.loads(self.allowed_request)
+        # The report entry is also the admission record, so both commit together.
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            inserted = connection.execute(
+                """INSERT INTO report (replay_domain, request_id) VALUES (?, ?)
+                   ON CONFLICT (replay_domain, request_id) DO NOTHING""",
+                (request["replay_domain"], request["request_id"]),
+            )
+            return inserted.rowcount == 1
 
 
 def main():
@@ -185,16 +205,19 @@ def main():
     if denied.supervision != "silent_veto" or denied.expires_at is not None:
         raise RuntimeError(f"Unexpected unhealthy-clock result: {denied.reason}")
     # The product policy authorizes only this declared demo append.
-    target = ReportTarget(actual_bytes)
-    if target.dispatch(denied, now=1000) or target.entries:
-        raise RuntimeError("Vetoed invocation changed the target")
-    print(f"Unhealthy clock: {denied.reason}, {denied.supervision}, target entries: 0")
-    if not target.dispatch(valid, now=1000) or target.entries != [operation["request_id"]]:
-        raise RuntimeError("Guarded dispatch did not append the expected entry")
-    if target.dispatch(valid, now=1000) or len(target.entries) != 1:
-        raise RuntimeError("Repeated dispatch changed the target")
-    print(f"RFC {KTP_SPEC_TAG}: {valid.supervision}, expires at {valid.expires_at}, target entries: 1")
-    print("Repeated dispatch blocked; target entries: 1")
+    with TemporaryDirectory(prefix="ktp-v3-example-") as directory:
+        database = Path(directory) / "report.sqlite"
+        target = ReportTarget(database, actual_bytes)
+        if target.dispatch(denied, now=1000) or target.entries:
+            raise RuntimeError("Vetoed invocation changed the target")
+        print(f"Unhealthy clock: {denied.reason}, {denied.supervision}, target entries: 0")
+        if not target.dispatch(valid, now=1000) or target.entries != [operation["request_id"]]:
+            raise RuntimeError("Guarded dispatch did not append the expected entry")
+        reopened = ReportTarget(database, actual_bytes)
+        if reopened.dispatch(valid, now=1000) or len(reopened.entries) != 1:
+            raise RuntimeError("Repeated dispatch changed the target")
+        print(f"RFC {KTP_SPEC_TAG}: {valid.supervision}, expires at {valid.expires_at}, target entries: 1")
+        print("Repeated dispatch after reopening blocked; target entries: 1")
 
 
 if __name__ == "__main__":
