@@ -139,9 +139,9 @@ jobs:
       - name: Verify isolated installed packages
         run: |
           python -m venv "$RUNNER_TEMP/installed"
-          "$RUNNER_TEMP/installed/bin/python" -m pip install --no-index --no-deps \
-            "$RUNNER_TEMP/library-dist/kinetic_trust_library-3.0.0.dev0-py3-none-any.whl" \
+          "$RUNNER_TEMP/installed/bin/python" -m pip install --find-links "$RUNNER_TEMP/library-dist" \
             dist/kinetic_trust_service-3.0.0.dev0-py3-none-any.whl
+          "$RUNNER_TEMP/installed/bin/python" -m pip check
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/installed/bin/python" -I - <<'PY'
           from importlib.metadata import version
