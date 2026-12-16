@@ -15,6 +15,40 @@ from kinetic_trust_library.v3.installed_readiness import (
 from kinetic_trust_service import Invocation, evaluate_invocation
 
 
+
+class ReportTarget:
+    """Product-owned append target for this single-threaded example."""
+
+    def __init__(self, allowed_request):
+        self.allowed_request = allowed_request
+        self.entries = []
+        self.consumed = False
+
+    def dispatch(self, result, *, now):
+        if (
+            result.reason != "NATIVE_PREREQUISITES_VALID"
+            or result.supervision != "stable"
+            or result.checked_at != now
+            or result.expires_at is None
+            or now >= result.expires_at
+            or self.consumed
+            or result.association.canonical_request_bytes != self.allowed_request
+        ):
+            return False
+
+        # This target implements only the example's max_calls ceiling.
+        expected_constraints = {
+            "profile": "urn:ktp:profile:geometry-v1-draft",
+            "ceilings": [{"magnitude": "max_calls", "max": 8}],
+        }
+        raw = result.tightened_constraints_bytes
+        if raw is None or json.loads(raw) != expected_constraints:
+            return False
+        self.entries.append(json.loads(self.allowed_request)["request_id"])
+        self.consumed = True
+        return True
+
+
 def main():
     import base64
     import hashlib
@@ -150,8 +184,17 @@ def main():
         raise RuntimeError(f"Unexpected valid invocation result: {valid.reason}")
     if denied.supervision != "silent_veto" or denied.expires_at is not None:
         raise RuntimeError(f"Unexpected unhealthy-clock result: {denied.reason}")
-    print(f"RFC {KTP_SPEC_TAG}: {valid.reason}, {valid.supervision}, expires at {valid.expires_at}")
-    print(f"Unhealthy clock: {denied.reason}, {denied.supervision}")
+    # The product policy authorizes only this declared demo append.
+    target = ReportTarget(actual_bytes)
+    if target.dispatch(denied, now=1000) or target.entries:
+        raise RuntimeError("Vetoed invocation changed the target")
+    print(f"Unhealthy clock: {denied.reason}, {denied.supervision}, target entries: 0")
+    if not target.dispatch(valid, now=1000) or target.entries != [operation["request_id"]]:
+        raise RuntimeError("Guarded dispatch did not append the expected entry")
+    if target.dispatch(valid, now=1000) or len(target.entries) != 1:
+        raise RuntimeError("Repeated dispatch changed the target")
+    print(f"RFC {KTP_SPEC_TAG}: {valid.supervision}, expires at {valid.expires_at}, target entries: 1")
+    print("Repeated dispatch blocked; target entries: 1")
 
 
 if __name__ == "__main__":

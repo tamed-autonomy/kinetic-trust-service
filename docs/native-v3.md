@@ -54,4 +54,11 @@ software invocation, and calls Service's package-root API. Library verifies
 the proof, association, readiness, geometry and boundary. The healthy clock
 produces stable supervision and a conditional result expiring at 1006. The
 unhealthy clock produces a silent veto. The example uses public test keys,
-a fixed clock and modeled product sources. It stops at the evaluation result.
+a fixed clock and modeled product sources.
+
+A product-owned guard checks the verified request, supervision, evaluation time,
+expiry, and supported constraint before appending to an in-memory target. The
+example asserts that the veto leaves the target empty, a valid result appends one
+entry, and a repeated dispatch leaves the entry count at one. The single-threaded
+guard demonstrates the boundary with an in-memory one-shot flag. Durable
+admission and concurrent dispatch require product-owned atomic state.
