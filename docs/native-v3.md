@@ -6,7 +6,7 @@ request-association, readiness, geometry and applicable boundary policies.
 The product supplies the actual invocation evidence and trusted clock state.
 
 ```python
-from kinetic_trust_service.v3 import Invocation, evaluate_invocation
+from kinetic_trust_service import Invocation, evaluate_invocation
 
 result = evaluate_invocation(
     installed_verifier,

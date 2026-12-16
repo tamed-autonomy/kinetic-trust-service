@@ -66,13 +66,13 @@ class Adapter:
 
 
 class EvidenceHostTests(unittest.TestCase):
-    def test_evidence_exports_preserve_root_identity(self) -> None:
+    def test_historical_evidence_exports_stay_in_evidence(self) -> None:
         expected = (
             "EvidenceAdapter", "EvidenceAdapterError", "EvidenceHost", "EvidenceQuery"
         )
         self.assertEqual(evidence.__all__, expected)
         for name in expected:
-            self.assertIs(getattr(kinetic_trust_service, name), getattr(evidence, name))
+            self.assertFalse(hasattr(kinetic_trust_service, name))
 
     def test_collect_preserves_adapter_and_declaration_order(self) -> None:
         calls: list[tuple[str, EvidenceQuery]] = []

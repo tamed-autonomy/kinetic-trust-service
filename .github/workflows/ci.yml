@@ -34,7 +34,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: tamed-autonomy/kinetic-trust-library
-          ref: 1434903eacf150329e7a3e7a911c64b581010bc5
+          ref: d58e5459b87a85d68c9870f6adc73222aaccf248
           path: _library
           persist-credentials: false
       - name: Install build frontend
@@ -67,7 +67,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: tamed-autonomy/kinetic-trust-library
-          ref: 1434903eacf150329e7a3e7a911c64b581010bc5
+          ref: d58e5459b87a85d68c9870f6adc73222aaccf248
           path: _library
           persist-credentials: false
       - name: Install build frontend
@@ -153,10 +153,9 @@ jobs:
           assert version("kinetic-trust-service") == "3.0.0.dev0"
           assert find_spec("kinetic_trust_core") is None
           assert kinetic_trust_library is not None
+          assert kinetic_trust_library.KTP_SPEC_TAG == "v3.0.0"
           assert kinetic_trust_service.__all__ == (
-              "EvaluatedWithoutProof", "EvidenceAdapter",
-              "EvidenceAdapterError", "EvidenceHost", "EvidenceQuery",
-              "IssuanceOutcome", "IssuedProof", "Issuer", "RejectedIssuance",
+              "Invocation", "evaluate_invocation", "revalidate_invocation",
           )
           PY
 
