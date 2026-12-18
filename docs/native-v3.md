@@ -44,7 +44,7 @@ From this Service checkout, install the paired prerelease and run the example:
 ```sh
 python -m venv .venv
 .venv/bin/python -m pip install \
-  'kinetic-trust-library[v3-proofs] @ git+https://github.com/tamed-autonomy/kinetic-trust-library.git@b89dab41729e00d643d3b4f375bb7f312723612d' \
+  'kinetic-trust-library[v3-proofs] @ git+https://github.com/tamed-autonomy/kinetic-trust-library.git@312f5508f539785b0326f188482a573fbdf30461' \
   .
 .venv/bin/python examples/native_v3_invocation.py
 ```
