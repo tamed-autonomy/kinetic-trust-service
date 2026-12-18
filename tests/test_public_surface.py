@@ -13,17 +13,7 @@ import kinetic_trust_service.issuance as issuance
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
-SERVICE_EXPORTS = {
-    "EvidenceAdapter",
-    "EvidenceAdapterError",
-    "EvidenceHost",
-    "EvidenceQuery",
-    "EvaluatedWithoutProof",
-    "IssuedProof",
-    "IssuanceOutcome",
-    "Issuer",
-    "RejectedIssuance",
-}
+SERVICE_EXPORTS = {"Invocation", "evaluate_invocation", "revalidate_invocation"}
 
 EXPECTED_SERVICE_NOTICE = """Kinetic Trust Service 2.1.0
 Copyright 2026 Tamed Autonomy LLC
@@ -73,11 +63,11 @@ class PublicSurfaceTests(unittest.TestCase):
         project = metadata["project"]
         self.assertEqual(project["name"], "kinetic-trust-service")
         with self.subTest(metadata="version"):
-            self.assertEqual(project["version"], "2.1.0")
+            self.assertEqual(project["version"], "3.0.0.dev0")
         with self.subTest(metadata="dependencies"):
             self.assertEqual(
                 project["dependencies"],
-                ["kinetic-trust-library>=2.1.0,<2.2.0"],
+                ["kinetic-trust-library[v3-proofs]==3.0.0.dev0"],
             )
         self.assertEqual(project.get("optional-dependencies", {}), {})
         self.assertEqual(project["license"], "Apache-2.0")
@@ -170,7 +160,7 @@ class PublicSurfaceTests(unittest.TestCase):
             "EvaluatedWithoutProof", "IssuedProof", "IssuanceOutcome", "Issuer", "RejectedIssuance"
         ])
         for name in SERVICE_EXPORTS:
-            owner = evidence if name.startswith("Evidence") else issuance
+            owner = kinetic_trust_service.v3
             self.assertIs(getattr(kinetic_trust_service, name), getattr(owner, name))
         self.assertFalse(hasattr(kinetic_trust_service, "SensorPluginHost"))
         self.assertFalse(hasattr(kinetic_trust_service, "SensorPluginError"))

@@ -1,0 +1,65 @@
+# Native v3 invocation composition
+
+Use this entry point with the staged Library v3 checkout. The installed
+evaluator is built once from independently configured Library proof,
+request-association, readiness, geometry and applicable boundary policies.
+The product supplies the actual invocation evidence and trusted clock state.
+
+```python
+from kinetic_trust_service import Invocation, evaluate_invocation
+
+result = evaluate_invocation(
+    installed_verifier,
+    Invocation(
+        request_bytes=actual_request,
+        association_bytes=signed_association,
+        compact_proof=proof,
+        decision_bytes=readiness_decision,
+        attestation_bytes=readiness_attestation,
+        invocation_evidence=authenticated_invocation,
+        geometry_body_bytes=local_geometry,
+    ),
+    now=trusted_now,
+    clock_healthy=trusted_clock_healthy,
+)
+```
+
+Supply `geometry_body_bytes` for local geometry. For a crossing that
+requires protected carriage, the installed association policy verifies the
+carrier. Preserve the result's reason, supervision, constraints and expiry.
+A valid prerequisite result is conditional. The product still applies its
+authorization and commit conditions on the protected path before dispatch.
+
+For continuing use, call `revalidate_invocation` with the original evaluation
+result, the installed reservation verifier, fresh authenticated invocation
+evidence and the trusted clock. Pass refreshed readiness or adjudication
+artifacts when applicable. Library checks the original reservation and
+preserves the original deadlines. The product consumes the resulting conditions
+at the protected effect boundary.
+
+## Run the signed invocation example
+
+From this Service checkout, install the paired prerelease and run the example:
+
+```sh
+python -m venv .venv
+.venv/bin/python -m pip install \
+  'kinetic-trust-library[v3-proofs] @ git+https://github.com/tamed-autonomy/kinetic-trust-library.git@b89dab41729e00d643d3b4f375bb7f312723612d' \
+  .
+.venv/bin/python examples/native_v3_invocation.py
+```
+
+The example constructs signed proof and readiness artifacts, binds them to a
+software invocation, and calls Service's package-root API. Library verifies
+the proof, association, readiness, geometry and boundary. The healthy clock
+produces stable supervision and a conditional result expiring at 1006. The
+unhealthy clock produces a silent veto. The example uses public test keys,
+a fixed clock and modeled product sources.
+
+A product-owned guard checks the verified request, supervision, evaluation time,
+expiry, and supported constraint before appending to a temporary SQLite report.
+The example asserts that a veto leaves the report empty, a valid invocation
+appends one entry, and reopening the database still blocks a duplicate. The
+report row and duplicate admission share one transaction and a unique key on
+replay domain and request ID. This applies to the local database effect. External
+dispatch needs target idempotency and reconciliation.

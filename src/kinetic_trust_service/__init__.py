@@ -1,28 +1,5 @@
-"""Kinetic Trust service composition helpers."""
+"""Native Kinetic Trust v3 composition helpers."""
 
-from .evidence import (
-    EvidenceAdapter,
-    EvidenceAdapterError,
-    EvidenceHost,
-    EvidenceQuery,
-)
-from .issuance import (
-    EvaluatedWithoutProof,
-    IssuedProof,
-    IssuanceOutcome,
-    Issuer,
-    RejectedIssuance,
-)
+from .v3 import Invocation, evaluate_invocation, revalidate_invocation
 
-
-__all__ = (
-    "EvaluatedWithoutProof",
-    "EvidenceAdapter",
-    "EvidenceAdapterError",
-    "EvidenceHost",
-    "EvidenceQuery",
-    "IssuanceOutcome",
-    "IssuedProof",
-    "Issuer",
-    "RejectedIssuance",
-)
+__all__ = ("Invocation", "evaluate_invocation", "revalidate_invocation")

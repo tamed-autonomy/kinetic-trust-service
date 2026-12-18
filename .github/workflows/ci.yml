@@ -34,7 +34,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: tamed-autonomy/kinetic-trust-library
-          ref: be98869ab96d4b45b181a4539429deae92c2b932
+          ref: b89dab41729e00d643d3b4f375bb7f312723612d
           path: _library
           persist-credentials: false
       - name: Install build frontend
@@ -43,9 +43,9 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/library-dist"
           python -m build --wheel --outdir "$RUNNER_TEMP/library-dist" _library
-          test -f "$RUNNER_TEMP/library-dist/kinetic_trust_library-2.1.0-py3-none-any.whl"
+          test -f "$RUNNER_TEMP/library-dist/kinetic_trust_library-3.0.0.dev0-py3-none-any.whl"
           python -m pip install --no-index --no-deps \
-            "$RUNNER_TEMP/library-dist/kinetic_trust_library-2.1.0-py3-none-any.whl"
+            "$RUNNER_TEMP/library-dist/kinetic_trust_library-3.0.0.dev0-py3-none-any.whl"
       - name: Run Service tests
         run: PYTHONPATH=src python -m unittest discover -s tests -t . -v
 
@@ -67,7 +67,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: tamed-autonomy/kinetic-trust-library
-          ref: be98869ab96d4b45b181a4539429deae92c2b932
+          ref: b89dab41729e00d643d3b4f375bb7f312723612d
           path: _library
           persist-credentials: false
       - name: Install build frontend
@@ -76,9 +76,9 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/library-dist"
           python -m build --wheel --outdir "$RUNNER_TEMP/library-dist" _library
-          test -f "$RUNNER_TEMP/library-dist/kinetic_trust_library-2.1.0-py3-none-any.whl"
+          test -f "$RUNNER_TEMP/library-dist/kinetic_trust_library-3.0.0.dev0-py3-none-any.whl"
           python -m pip install --no-index --no-deps \
-            "$RUNNER_TEMP/library-dist/kinetic_trust_library-2.1.0-py3-none-any.whl"
+            "$RUNNER_TEMP/library-dist/kinetic_trust_library-3.0.0.dev0-py3-none-any.whl"
       - name: Build Service artifacts
         run: python -m build
       - name: Inspect Service artifacts
@@ -91,8 +91,8 @@ jobs:
           import tarfile
           import zipfile
 
-          wheel = Path("dist/kinetic_trust_service-2.1.0-py3-none-any.whl")
-          sdist = Path("dist/kinetic_trust_service-2.1.0.tar.gz")
+          wheel = Path("dist/kinetic_trust_service-3.0.0.dev0-py3-none-any.whl")
+          sdist = Path("dist/kinetic_trust_service-3.0.0.dev0.tar.gz")
           assert sorted(p.name for p in Path("dist").iterdir()) == [
               wheel.name, sdist.name
           ]
@@ -106,16 +106,12 @@ jobs:
                   archive.read(metadata_names[0])
               )
               assert metadata["Name"] == "kinetic-trust-service"
-              assert metadata["Version"] == "2.1.0"
+              assert metadata["Version"] == "3.0.0.dev0"
               assert metadata["License-Expression"] == "Apache-2.0"
               requirements = metadata.get_all("Requires-Dist", [])
               assert len(requirements) == 1
               requirement = requirements[0].replace(" ", "")
-              assert re.fullmatch(
-                  r"kinetic-trust-library"
-                  r"(?:>=2\.1\.0,<2\.2\.0|<2\.2\.0,>=2\.1\.0)",
-                  requirement,
-              )
+              assert requirement == "kinetic-trust-library[v3-proofs]==3.0.0.dev0"
               assert metadata.get_all("Provides-Extra", []) == []
               payload = [n for n in names if ".dist-info/" not in n]
               assert payload and all(
@@ -130,7 +126,7 @@ jobs:
           relative = []
           for name in members:
               parts = PurePosixPath(name).parts
-              assert parts[0] == "kinetic_trust_service-2.1.0"
+              assert parts[0] == "kinetic_trust_service-3.0.0.dev0"
               relative.append(PurePosixPath(*parts[1:]).as_posix())
           assert {"CONTEXT.md", "LICENSE", "NOTICE", "README.md",
                   "pyproject.toml"}.issubset(relative)
@@ -143,9 +139,9 @@ jobs:
       - name: Verify isolated installed packages
         run: |
           python -m venv "$RUNNER_TEMP/installed"
-          "$RUNNER_TEMP/installed/bin/python" -m pip install --no-index --no-deps \
-            "$RUNNER_TEMP/library-dist/kinetic_trust_library-2.1.0-py3-none-any.whl" \
-            dist/kinetic_trust_service-2.1.0-py3-none-any.whl
+          "$RUNNER_TEMP/installed/bin/python" -m pip install --find-links "$RUNNER_TEMP/library-dist" \
+            dist/kinetic_trust_service-3.0.0.dev0-py3-none-any.whl
+          "$RUNNER_TEMP/installed/bin/python" -m pip check
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/installed/bin/python" -I - <<'PY'
           from importlib.metadata import version
@@ -153,16 +149,19 @@ jobs:
           import kinetic_trust_library
           import kinetic_trust_service
 
-          assert version("kinetic-trust-library") == "2.1.0"
-          assert version("kinetic-trust-service") == "2.1.0"
+          assert version("kinetic-trust-library") == "3.0.0.dev0"
+          assert version("kinetic-trust-service") == "3.0.0.dev0"
           assert find_spec("kinetic_trust_core") is None
           assert kinetic_trust_library is not None
+          assert kinetic_trust_library.KTP_SPEC_TAG == "v3.0.0"
           assert kinetic_trust_service.__all__ == (
-              "EvaluatedWithoutProof", "EvidenceAdapter",
-              "EvidenceAdapterError", "EvidenceHost", "EvidenceQuery",
-              "IssuanceOutcome", "IssuedProof", "Issuer", "RejectedIssuance",
+              "Invocation", "evaluate_invocation", "revalidate_invocation",
           )
           PY
+
+      - name: Run native v3 invocation with installed packages
+        run: |
+          "$RUNNER_TEMP/installed/bin/python" -I examples/native_v3_invocation.py
 
   required:
     name: required

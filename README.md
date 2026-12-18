@@ -1,5 +1,14 @@
 # Kinetic Trust Service
 
+## Native v3 prerelease
+
+Import `Invocation`, `evaluate_invocation`, and `revalidate_invocation`
+from `kinetic_trust_service`. This prerelease requires the matching
+`kinetic-trust-library[v3-proofs]==3.0.0.dev0` build. The
+[native wiring guide](docs/native-v3.md) shows how to supply an installed Library
+evaluator and authenticated invocation evidence.
+
+
 `kinetic-trust-service` 2.1.0 is a synchronous library of KTP v2.1.0
 evidence and issuance composition helpers. It is not a product or a runtime
 service. Library owns RFC-faithful semantics and `DecisionRecord`; Service
@@ -12,7 +21,9 @@ KTP SDK and is not certified, maintained, or endorsed by NMCITRA. Passing
 tests, package checks, vectors, or scans is evidence limited to the behavior
 exercised; it is not deployment or application conformance.
 
-## Choosing Library or Service
+## Historical v2.1.0 usage
+
+### Choosing Library or Service
 
 [Kinetic Trust Library](https://github.com/tamed-autonomy/kinetic-trust-library)
 is the semantic layer. Service is an optional Python package of synchronous
