@@ -44,7 +44,7 @@ From this Service checkout, install the paired prerelease and run the example:
 ```sh
 python -m venv .venv
 .venv/bin/python -m pip install \
-  'kinetic-trust-library[v3-proofs] @ git+https://github.com/tamed-autonomy/kinetic-trust-library.git@a18eb2f4a616aa01faa81e22e6a4a9750594372f' \
+  'kinetic-trust-library[v3-proofs] @ git+https://github.com/tamed-autonomy/kinetic-trust-library.git@29f46096777ada3ae587d9054d42677071021bf8' \
   .
 .venv/bin/python examples/native_v3_invocation.py
 ```
@@ -70,3 +70,25 @@ from that history. The product fixture first classifies the bound append as
 a log write, then models a stricter classification that requires Admin.
 The healthy-clock tier denial leaves SQLite empty. The valid result appends
 one entry, and reopening SQLite still blocks a duplicate.
+
+## Run with Standard threshold assurance
+
+Build Library's FROST tools from the same commit pinned above, then run
+the installed Service example with the tools directory:
+
+```sh
+git clone https://github.com/tamed-autonomy/kinetic-trust-library.git ../library-frost
+git -C ../library-frost checkout --detach 29f46096777ada3ae587d9054d42677071021bf8
+cargo build --locked --manifest-path ../library-frost/tools/frost-ed25519-verifier/Cargo.toml --bins --examples
+.venv/bin/python -I examples/native_v3_invocation.py \
+  --frost-tools ../library-frost/tools/frost-ed25519-verifier/target/debug
+```
+
+The fixture enrolls three ephemeral signers and produces two FROST shares
+for the exact request, proof, attestation, and decision. Library verifies the
+shares against the installed signer mapping and limits readiness to the
+threshold evidence expiry. One share and two shares with swapped signer
+labels each leave SQLite empty. Two valid shares allow one guarded append.
+This run demonstrates threshold participation for the fixture. Operational
+enrollment, independent key custody, and the other Standard requirements
+need their own deployment evidence.
