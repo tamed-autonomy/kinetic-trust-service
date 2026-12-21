@@ -10,7 +10,7 @@ from contextlib import closing
 from tempfile import TemporaryDirectory
 from pathlib import Path
 
-from kinetic_trust_library import KTP_SPEC_TAG, InstalledNativeEvaluationVerifier
+from kinetic_trust_library import KTP_SPEC_TAG, InstalledNativeEvaluationVerifier, ValidationError
 from kinetic_trust_library.v3.installed_readiness import (
     AuthenticatedReadinessContext,
     InstalledReadinessVerifier,
@@ -147,8 +147,12 @@ def main():
     pv=InstalledProofVerifier(native_schema_bundle(),rfc8785.dumps({ordinary_key["kid"]:ordinary_key}),rfc8785.dumps(dict(
         issuer=ordinary["iss"],audience=operation["audience"],zone="zone:alpha",subject=operation["actor"],subject_kind="software_agent",required_ceilings={},ring_depth=0)),
         ("EdDSA",),live_root)
+    software_classifier = dict(
+        id="urn:ktp:classifier:readiness-test", version="test",
+        unit="urn:ktp:unit:action-risk-points", formula="fixed fixture demand",
+    )
     actual={**operation,"version":"request-binding-v1","demand":{"value":35,"unit":"urn:ktp:unit:action-risk-points"},
-        "classification_profile":{"id":"urn:ktp:classifier:readiness-test","digest":d("classifier")}}
+        "classification_profile":dict(id=software_classifier["id"], digest=digest(software_classifier))}
     actual_bytes=rfc8785.dumps(actual)
     association_bytes=rfc8785.dumps(dict(version="request-proof-association-v1",request_digest=digest_canonical_request(actual,algorithm="sha256"),
         proof_digest=digest_complete_proof(ordinary_compact,algorithm="sha256"),proof_jti=ordinary["jti"]))
@@ -185,7 +189,85 @@ def main():
     class BoundarySource:
         def resolve(self,**kwargs):return AuthenticatedBoundaryContext(rfc8785.dumps(boundary_state),b"modeled-current-boundary")
     bv=InstalledBoundaryVerifier(rfc8785.dumps(deployment),BoundarySource(),"sha256")
-    native=InstalledNativeEvaluationVerifier(av,dv,gv,1000,1006,boundary_verifier=bv)
+    from kinetic_trust_library.v3.assessed_root_selection import select_assessed_roots
+    from kinetic_trust_library.v3.core_projection import NativeCoreContext, project_classified_native_core
+    from kinetic_trust_library.v3.demand_classification import InstalledDemandClassifier
+    from kinetic_trust_library.v3.installed_demand import DemandVerificationFailure, InstalledDemandVerifier
+    from kinetic_trust_library.v3.installed_environment import AuthenticatedEnvironmentEvidence, InstalledEnvironmentVerifier
+    from kinetic_trust_library.v3.installed_soul import AuthenticatedSoulResponse, InstalledSoulVerifier
+    from kinetic_trust_library.v3.installed_standing import AuthenticatedStandingEvidence, InstalledStandingVerifier
+
+    class History:
+        def verify(self, evidence, *, operation_bytes, **kwargs):
+            if evidence != b"authenticated-fixture-history" or json.loads(operation_bytes) != operation:
+                raise ValidationError("unknown fixture history")
+            return AuthenticatedStandingEvidence(rfc8785.dumps(dict(
+                subject=operation["actor"], generation=7, identity_assurance_level=3,
+                trajectory_length=20000, peer_score=0, additional_ceilings={},
+                resilience_history=[
+                    dict(attestation_id=f"act-{index}", friction=0.9, friction_category="CRISIS",
+                         action_risk=1, outcome="success")
+                    for index in range(400)
+                ],
+            )))
+
+    class Soul:
+        def query(self, *, required_frameworks, **kwargs):
+            return tuple(AuthenticatedSoulResponse(name, "clear", b"fixture-authenticated")
+                         for name in required_frameworks)
+
+    class Environment:
+        def verify(self, *args, **kwargs):
+            return AuthenticatedEnvironmentEvidence(rfc8785.dumps({"factors": {
+                name: {"signals": dict.fromkeys(config["signals"], 0), "measured_stress": 0}
+                for name, config in deployment["risk_factors"].items()
+            }}), ("body.hardware.bmc_reachable",))
+
+    class Demand:
+        def verify(self, *args, **kwargs):
+            raise DemandVerificationFailure("use the conservative fixture demand")
+
+        def classify(self, *args, **kwargs):
+            return 35
+
+    deployment_bytes = rfc8785.dumps(deployment)
+
+    class Software:
+        action_class = "Write (logs)"
+
+        def assess(self, operation_bytes, *, evaluated_at):
+            actual_operation = json.loads(operation_bytes)
+            roots = select_assessed_roots((), context_bytes=rfc8785.dumps(dict(
+                subject=operation["actor"], subject_profile="software", generation=7,
+                lineage="guarantor", hop_bound=deployment["external_root"]["hop_bound"],
+                deployment_digest=digest(deployment),
+            )), evaluated_at=evaluated_at, algorithm="sha256")
+            standing = InstalledStandingVerifier(
+                deployment_bytes, History(), "sha256", require_resilience_history=True,
+            ).evaluate(b"authenticated-fixture-history", roots=roots,
+                       actual_operation=actual_operation, evaluated_at=evaluated_at)
+            facts = dict(actual_operation=actual_operation, evaluated_at=evaluated_at)
+            adapter = Demand()
+            demand = InstalledDemandVerifier(
+                deployment_bytes, rfc8785.dumps(inputs["supplier_profile_payload"]),
+                rfc8785.dumps(inputs["verification_profile_payload"]), adapter, "sha256",
+            ).evaluate(b"unavailable", clock_healthy=True, **facts)
+            classified = InstalledDemandClassifier(
+                deployment_bytes, adapter, "sha256", rfc8785.dumps(software_classifier),
+            ).classify(demand, clock_healthy=True, **facts)
+            context = NativeCoreContext(deployment_bytes, operation_bytes, evaluated_at, "sha256")
+            core = project_classified_native_core(
+                InstalledSoulVerifier(deployment_bytes, Soul(), "sha256").evaluate(**facts),
+                standing=standing, context=context, demand=classified,
+                environment=InstalledEnvironmentVerifier(
+                    deployment_bytes, Environment(), "sha256",
+                ).evaluate(b"authenticated-environment", **facts),
+                boundary=bv.evaluate(clock_healthy=True, **facts),
+            )
+            return core, self.action_class
+
+    software = Software()
+    native=InstalledNativeEvaluationVerifier(av,dv,gv,1000,1006,boundary_verifier=bv,software_source=software)
 
     invocation = Invocation(
         request_bytes=actual_bytes,
@@ -197,6 +279,11 @@ def main():
         geometry_body_bytes=rfc8785.dumps(geometry),
     )
     valid = evaluate_invocation(native, invocation, now=1000, clock_healthy=True)
+    software.action_class = "Admin (security)"
+    tier_denied = evaluate_invocation(native, invocation, now=1000, clock_healthy=True)
+    software.action_class = "Write (logs)"
+    if tier_denied.reason != "SOFTWARE_TIER_RESTRICTED" or tier_denied.supervision != "silent_veto":
+        raise RuntimeError(f"Unexpected tier decision: {tier_denied.reason}")
     denied = evaluate_invocation(native, invocation, now=1000, clock_healthy=False)
     if (valid.reason, valid.supervision, valid.expires_at) != (
         "NATIVE_PREREQUISITES_VALID", "stable", 1006
@@ -211,6 +298,9 @@ def main():
         if target.dispatch(denied, now=1000) or target.entries:
             raise RuntimeError("Vetoed invocation changed the target")
         print(f"Unhealthy clock: {denied.reason}, {denied.supervision}, target entries: 0")
+        if target.dispatch(tier_denied, now=1000) or target.entries:
+            raise RuntimeError("Tier denial changed the target")
+        print(f"Tier denial: {tier_denied.reason}, target entries: 0")
         if not target.dispatch(valid, now=1000) or target.entries != [operation["request_id"]]:
             raise RuntimeError("Guarded dispatch did not append the expected entry")
         reopened = ReportTarget(database, actual_bytes)

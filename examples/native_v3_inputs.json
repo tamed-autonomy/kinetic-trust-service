@@ -433,5 +433,22 @@
     "reason_codes": [
       "EVALUATION_COMPLETE"
     ]
+  },
+  "supplier_profile_payload": {
+    "id": "urn:ktp:supplier-profile:calendar-v1",
+    "unit": "urn:ktp:unit:criticality-0-1",
+    "range": [
+      0,
+      1
+    ],
+    "contract": "fixture calendar; no supplier formula specified"
+  },
+  "verification_profile_payload": {
+    "id": "urn:ktp:verification:calendar-v1",
+    "issuer_role": "demand-supplier",
+    "trusted_kid": "TEST-demand-supplier",
+    "purpose": "ktp-demand-input-test-v1",
+    "source": "urn:ktp:source:calendar",
+    "provenance_required": true
   }
 }
