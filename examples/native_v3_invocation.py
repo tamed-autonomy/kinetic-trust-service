@@ -4,7 +4,11 @@ The fixed signing key, clock, and source data are public example inputs.
 Run this script from a checkout with the matching Library and Service installed.
 """
 
+import argparse
+from dataclasses import replace
+from hashlib import sha256
 import json
+import subprocess
 import sqlite3
 from contextlib import closing
 from tempfile import TemporaryDirectory
@@ -69,7 +73,48 @@ class ReportTarget:
             return inserted.rowcount == 1
 
 
+
+def install_demo_threshold(tools, invocation, now):
+    """Generate ephemeral shares for the already constructed invocation."""
+    from kinetic_trust_library.v3.frost_ed25519 import (
+        FrostTranscript, frost_participation_message, install_frost_ed25519_policy,
+    )
+    from kinetic_trust_library.v3.threshold_assurance import ThresholdBinding
+
+    profile_id = "urn:ktp:example:standard-frost-ed25519-2of3"
+    expires_at = now + 5
+    artifacts = (
+        invocation.request_bytes, invocation.compact_proof.encode("ascii"),
+        invocation.attestation_bytes, invocation.decision_bytes,
+    )
+    binding = ThresholdBinding(profile_id, *(sha256(raw).hexdigest() for raw in artifacts), now)
+    fixture = json.loads(subprocess.check_output(
+        [tools / "examples/fixture"],
+        input=frost_participation_message(binding, expires_at), timeout=10,
+    ))
+    members = tuple((f"oracle-{index}", bytes(identifier))
+                    for index, identifier in enumerate(fixture["enrolled"]))
+    shares = tuple((name, bytes(share))
+                   for (name, _), share in zip(members, fixture["shares"]))
+
+    class TranscriptSource:
+        transcript = FrostTranscript(bytes(fixture["signing_package"]), shares, expires_at)
+
+        def fetch(self, expected):
+            return self.transcript if expected == binding else None
+
+    source = TranscriptSource()
+    policy = install_frost_ed25519_policy(
+        verifier=tools / "ktp-frost-ed25519-verifier", profile_id=profile_id,
+        public_keys=bytes(fixture["public_keys"]), members=members,
+        minimum_signers=2, transcripts=source,
+    )
+    return policy, source
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--frost-tools", type=Path, help="Directory containing the built Library FROST bridge and fixture")
+    options = parser.parse_args()
     import base64
     import hashlib
     import rfc8785
@@ -278,6 +323,25 @@ def main():
         invocation_evidence=b"fixture-actual-invocation",
         geometry_body_bytes=rfc8785.dumps(geometry),
     )
+    threshold_denials = []
+    expected_expiry = 1006
+    if options.frost_tools is not None:
+        policy, source = install_demo_threshold(options.frost_tools.resolve(), invocation, 1000)
+        native = replace(native, readiness_verifier=replace(dv, threshold_policy=policy))
+        transcript = source.transcript
+        first, second = transcript.shares
+        for description, shares in (
+            ("one share", (first,)),
+            ("swapped signer labels", ((first[0], second[1]), (second[0], first[1]))),
+        ):
+            source.transcript = replace(transcript, shares=shares)
+            rejected = evaluate_invocation(native, invocation, now=1000, clock_healthy=True)
+            if rejected.reason != "READINESS_THRESHOLD_UNVERIFIED":
+                raise RuntimeError(f"Unexpected threshold decision for {description}: {rejected.reason}")
+            threshold_denials.append((description, rejected))
+        source.transcript = transcript
+        expected_expiry = 1005
+
     valid = evaluate_invocation(native, invocation, now=1000, clock_healthy=True)
     software.action_class = "Admin (security)"
     tier_denied = evaluate_invocation(native, invocation, now=1000, clock_healthy=True)
@@ -286,11 +350,16 @@ def main():
         raise RuntimeError(f"Unexpected tier decision: {tier_denied.reason}")
     denied = evaluate_invocation(native, invocation, now=1000, clock_healthy=False)
     if (valid.reason, valid.supervision, valid.expires_at) != (
-        "NATIVE_PREREQUISITES_VALID", "stable", 1006
+        "NATIVE_PREREQUISITES_VALID", "stable", expected_expiry
     ):
         raise RuntimeError(f"Unexpected valid invocation result: {valid.reason}")
     if denied.supervision != "silent_veto" or denied.expires_at is not None:
         raise RuntimeError(f"Unexpected unhealthy-clock result: {denied.reason}")
+    if options.frost_tools is not None:
+        scope = valid.readiness.verified_signature_scope
+        if scope != "classical_and_threshold_participation":
+            raise RuntimeError(f"Unexpected verified signature scope: {scope}")
+        print("Standard fixture: 2-of-3 FROST participation verified")
     # The product policy authorizes only this declared demo append.
     with TemporaryDirectory(prefix="ktp-v3-example-") as directory:
         database = Path(directory) / "report.sqlite"
@@ -301,6 +370,10 @@ def main():
         if target.dispatch(tier_denied, now=1000) or target.entries:
             raise RuntimeError("Tier denial changed the target")
         print(f"Tier denial: {tier_denied.reason}, target entries: 0")
+        for description, rejected in threshold_denials:
+            if target.dispatch(rejected, now=1000) or target.entries:
+                raise RuntimeError(f"Threshold denial changed the target: {description}")
+            print(f"Threshold denied ({description}): target entries: 0")
         if not target.dispatch(valid, now=1000) or target.entries != [operation["request_id"]]:
             raise RuntimeError("Guarded dispatch did not append the expected entry")
         reopened = ReportTarget(database, actual_bytes)
