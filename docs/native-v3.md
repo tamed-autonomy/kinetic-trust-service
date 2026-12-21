@@ -44,7 +44,7 @@ From this Service checkout, install the paired prerelease and run the example:
 ```sh
 python -m venv .venv
 .venv/bin/python -m pip install \
-  'kinetic-trust-library[v3-proofs] @ git+https://github.com/tamed-autonomy/kinetic-trust-library.git@312f5508f539785b0326f188482a573fbdf30461' \
+  'kinetic-trust-library[v3-proofs] @ git+https://github.com/tamed-autonomy/kinetic-trust-library.git@a18eb2f4a616aa01faa81e22e6a4a9750594372f' \
   .
 .venv/bin/python examples/native_v3_invocation.py
 ```
@@ -63,3 +63,10 @@ appends one entry, and reopening the database still blocks a duplicate. The
 report row and duplicate admission share one transaction and a unique key on
 replay domain and request ID. This applies to the local database effect. External
 dispatch needs target idempotency and reconciliation.
+
+The example installs an authenticated-history source using deterministic
+fixture attestations. Library derives software standing and the measured tier
+from that history. The product fixture first classifies the bound append as
+a log write, then models a stricter classification that requires Admin.
+The healthy-clock tier denial leaves SQLite empty. The valid result appends
+one entry, and reopening SQLite still blocks a duplicate.
