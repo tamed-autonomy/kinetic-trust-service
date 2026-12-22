@@ -167,6 +167,8 @@ jobs:
             --frost-tools _library/tools/frost-ed25519-verifier/target/debug
           "$RUNNER_TEMP/installed/bin/python" -E examples/native_v3_invocation.py --level3 --transport \
             --frost-tools _library/tools/frost-ed25519-verifier/target/debug
+          "$RUNNER_TEMP/installed/bin/python" -E examples/native_v3_invocation.py --cross-zone \
+            --frost-tools _library/tools/frost-ed25519-verifier/target/debug
 
   required:
     name: required

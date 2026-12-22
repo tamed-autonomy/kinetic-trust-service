@@ -133,3 +133,27 @@ before evaluation. The authenticated request passes Library evaluation and
 reaches one guarded SQLite append. This is a same-boundary HTTP reference
 binding. Cross-zone signed carriers and deployed certificate lifecycle
 management remain separate qualification work.
+
+## Exercise a signed decision carrier across zones
+
+Use the same installed packages and tools:
+
+```sh
+.venv/bin/python -E examples/native_v3_invocation.py --cross-zone \
+  --frost-tools ../library-frost/tools/frost-ed25519-verifier/target/debug
+```
+
+The fixture models a producer and a receiving zone with a pinned transport
+binding. The producer signs the complete Decision Geometry with a separate
+evaluator key. The exact compact carrier travels over mTLS. The receiving
+product installs the evaluator key and expected request, proof and audience,
+then passes the received carrier into Library's association verifier through
+the existing Service API. Service receives no unsigned geometry in this mode.
+
+The example rejects an unsigned geometry substitution at the HTTP boundary
+and a valid JWS with the wrong signing purpose at the carrier verifier. Both
+leave the receiving target empty. The valid carrier preserves geometry and
+expiry and allows one guarded append under the receiving product's policy.
+The HTTP response acknowledges receipt. The verified result stays with the
+receiving product. This fixture exercises signed carriage with Standard
+readiness and modeled zone and provider state.
