@@ -119,6 +119,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--frost-tools", type=Path, help="Directory containing the built Library FROST bridge and fixture")
     parser.add_argument("--level3", action="store_true", help="Require hybrid proofs and 3-of-5 FROST")
+    parser.add_argument("--transport", action="store_true", help="Exercise the local authenticated JSON/JWS binding")
     options = parser.parse_args()
     if options.level3 and options.frost_tools is None:
         parser.error("--level3 requires --frost-tools")
@@ -438,6 +439,21 @@ def main():
         if (valid.reason, valid.expires_at) != ("NATIVE_PREREQUISITES_VALID", 1005):
             raise RuntimeError(f"Unexpected successor-key decision: {valid.reason}")
         print("Key rotation: replacement hybrid proof verified")
+    if options.transport:
+        from native_v3_transport import exercise_authenticated_transport
+
+        def evaluate_received(received):
+            if received != invocation:
+                raise RuntimeError("transport altered the invocation artifacts")
+            return evaluate_invocation(native, received, now=1000, clock_healthy=True)
+
+        valid = exercise_authenticated_transport(
+            invocation, evaluate=evaluate_received,
+            invocation_evidence=b"fixture-actual-invocation",
+        )
+        if valid.reason != "NATIVE_PREREQUISITES_VALID":
+            raise RuntimeError(f"Transported invocation failed readiness: {valid.reason}")
+        print("mTLS JSON/JWS: anonymous peer and unknown profile rejected; exact artifacts verified")
     # The product policy authorizes only this declared demo append.
     with TemporaryDirectory(prefix="ktp-v3-example-") as directory:
         database = Path(directory) / "report.sqlite"

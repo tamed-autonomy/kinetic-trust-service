@@ -110,3 +110,26 @@ key. Insufficient shares, swapped signer labels, and the revoked key leave
 the target empty. The replacement key permits one guarded append. The
 example uses ephemeral keys and modeled provider state, so the run covers
 the installed assurance path and leaves deployment Full conformance open.
+
+## Exercise authenticated JSON/JWS transport
+
+With OpenSSL on PATH, rerun the installed example over loopback mTLS:
+
+```sh
+.venv/bin/python -E examples/native_v3_invocation.py --level3 --transport \
+  --frost-tools ../library-frost/tools/frost-ed25519-verifier/target/debug
+```
+
+The product adapter sets up a TLS 1.3 HTTP endpoint with ephemeral server
+and client certificates and pins the peer certificates for the run. Its
+installed `ktp-json-jws-v1` mapping binds RFC v3.0.0 and the expected artifact
+contracts. The wrapper carries the canonical artifacts and compact proof as
+exact strings. The endpoint obtains invocation evidence from its local
+authenticated fixture context. It forwards the received artifacts to Service
+and returns supervision, constraints, expiry and local geometry.
+
+The example rejects an anonymous client at TLS and an unknown profile
+before evaluation. The authenticated request passes Library evaluation and
+reaches one guarded SQLite append. This is a same-boundary HTTP reference
+binding. Cross-zone signed carriers and deployed certificate lifecycle
+management remain separate qualification work.
