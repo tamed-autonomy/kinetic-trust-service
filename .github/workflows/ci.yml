@@ -165,7 +165,7 @@ jobs:
           cargo build --locked --manifest-path _library/tools/frost-ed25519-verifier/Cargo.toml --bins --examples
           "$RUNNER_TEMP/installed/bin/python" -I examples/native_v3_invocation.py \
             --frost-tools _library/tools/frost-ed25519-verifier/target/debug
-          "$RUNNER_TEMP/installed/bin/python" -I examples/native_v3_invocation.py --level3 \
+          "$RUNNER_TEMP/installed/bin/python" -E examples/native_v3_invocation.py --level3 --transport \
             --frost-tools _library/tools/frost-ed25519-verifier/target/debug
 
   required:
