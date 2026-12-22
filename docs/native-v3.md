@@ -44,7 +44,7 @@ From this Service checkout, install the paired prerelease and run the example:
 ```sh
 python -m venv .venv
 .venv/bin/python -m pip install \
-  'kinetic-trust-library[v3-proofs] @ git+https://github.com/tamed-autonomy/kinetic-trust-library.git@29f46096777ada3ae587d9054d42677071021bf8' \
+  'kinetic-trust-library[v3-proofs] @ git+https://github.com/tamed-autonomy/kinetic-trust-library.git@db7dd4e9c7ab4fe252ec2fea9fce9f132bb83a21' \
   .
 .venv/bin/python examples/native_v3_invocation.py
 ```
@@ -78,7 +78,7 @@ the installed Service example with the tools directory:
 
 ```sh
 git clone https://github.com/tamed-autonomy/kinetic-trust-library.git ../library-frost
-git -C ../library-frost checkout --detach 29f46096777ada3ae587d9054d42677071021bf8
+git -C ../library-frost checkout --detach db7dd4e9c7ab4fe252ec2fea9fce9f132bb83a21
 cargo build --locked --manifest-path ../library-frost/tools/frost-ed25519-verifier/Cargo.toml --bins --examples
 .venv/bin/python -I examples/native_v3_invocation.py \
   --frost-tools ../library-frost/tools/frost-ed25519-verifier/target/debug
@@ -92,3 +92,21 @@ labels each leave SQLite empty. Two valid shares allow one guarded append.
 This run demonstrates threshold participation for the fixture. Operational
 enrollment, independent key custody, and the other Standard requirements
 need their own deployment evidence.
+
+## Run with Level 3 readiness and key rotation
+
+Use the same installed packages and built Library tools:
+
+```sh
+.venv/bin/python -I examples/native_v3_invocation.py --level3 \
+  --frost-tools ../library-frost/tools/frost-ed25519-verifier/target/debug
+```
+
+This path uses SHA-384 request and readiness bindings, an Ed448 proof with
+a detached ML-DSA-65 companion, and real 3-of-5 FROST participation. An old
+proof key verifies during overlap. The example revokes it, verifies that
+it is denied, then generates a fresh proof and sidecar for the replacement
+key. Insufficient shares, swapped signer labels, and the revoked key leave
+the target empty. The replacement key permits one guarded append. The
+example uses ephemeral keys and modeled provider state, so the run covers
+the installed assurance path and leaves deployment Full conformance open.
