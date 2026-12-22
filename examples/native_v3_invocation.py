@@ -120,7 +120,10 @@ def main():
     parser.add_argument("--frost-tools", type=Path, help="Directory containing the built Library FROST bridge and fixture")
     parser.add_argument("--level3", action="store_true", help="Require hybrid proofs and 3-of-5 FROST")
     parser.add_argument("--transport", action="store_true", help="Exercise the local authenticated JSON/JWS binding")
+    parser.add_argument("--cross-zone", action="store_true", help="Require a signed Decision Geometry carrier over mTLS")
     options = parser.parse_args()
+    if options.cross_zone and options.level3:
+        parser.error("--cross-zone exercises the classical carrier profile with Standard readiness")
     if options.level3 and options.frost_tools is None:
         parser.error("--level3 requires --frost-tools")
     level = 3 if options.level3 else 2
@@ -439,7 +442,67 @@ def main():
         if (valid.reason, valid.expires_at) != ("NATIVE_PREREQUISITES_VALID", 1005):
             raise RuntimeError(f"Unexpected successor-key decision: {valid.reason}")
         print("Key rotation: replacement hybrid proof verified")
-    if options.transport:
+    if options.cross_zone:
+        from kinetic_trust_library.v3.carrier_association import AssociationGeometryCarrier
+        from kinetic_trust_library.v3.geometry_carrier import InstalledGeometryCarrierVerifier
+        from kinetic_trust_library.v3.geometry_issuance import InstalledGeometryCarrierIssuer
+        from native_v3_transport import exercise_authenticated_transport
+
+        evaluator = Ed25519PrivateKey.generate()
+        carrier_key = dict(
+            key, kid="geometry-evaluator", curve="Ed25519", role="decision-geometry-evaluator",
+            issuer=geometry["evaluator"], audience=operation["audience"],
+            x=segment(evaluator.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)),
+        )
+        carrier_context = rfc8785.dumps(dict(
+            identity=dict(evaluator=geometry["evaluator"], audience=operation["audience"], evaluated_at=1000),
+            request=actual, proof=ordinary_compact, profile_expires_at=1006,
+        ))
+        carrier_verifier = InstalledGeometryCarrierVerifier(
+            rfc8785.dumps({carrier_key["kid"]: carrier_key}), carrier_context, gv, ("EdDSA",),
+        )
+
+        class GeometrySource:
+            def produce(self, *, evaluated_at):
+                return rfc8785.dumps(geometry)
+
+        class GeometrySigner:
+            def sign(self, message, **kwargs):
+                return evaluator.sign(message)
+
+        issued = InstalledGeometryCarrierIssuer(
+            GeometrySource(), GeometrySigner(), carrier_verifier, "EdDSA", carrier_key["kid"],
+        ).issue(now=1000, clock_healthy=True)
+        carried_invocation = replace(invocation, geometry_body_bytes=None)
+
+        def evaluate_carrier(received, signed_carrier):
+            if received != carried_invocation:
+                raise RuntimeError("cross-zone transport altered the invocation artifacts")
+            protected = InstalledRequestAssociationVerifier(
+                InvocationSource(), pv, Replay(), algorithm, True,
+                AssociationGeometryCarrier(signed_carrier, carrier_verifier),
+            )
+            receiver = InstalledNativeEvaluationVerifier(
+                protected, dv, boundary_verifier=bv, software_source=software,
+            )
+            return evaluate_invocation(receiver, received, now=1000, clock_healthy=True)
+
+        wrong_purpose, valid = exercise_authenticated_transport(
+            carried_invocation, evaluate=evaluate_carrier, carrier=issued.compact,
+            invocation_evidence=b"fixture-actual-invocation",
+        )
+        if wrong_purpose.reason != "RB_CARRIER":
+            raise RuntimeError(f"Wrong-purpose carrier returned {wrong_purpose.reason}")
+        if (
+            valid.reason != "NATIVE_PREREQUISITES_VALID"
+            or valid.association.carrier_binding.compact_carrier != issued.compact
+            or valid.canonical_geometry_bytes != invocation.geometry_body_bytes
+            or valid.expires_at != expected_expiry
+        ):
+            raise RuntimeError(f"Signed carrier failed binding or readiness: {valid.reason}")
+        assurance_denials.append(("wrong-purpose cross-zone carrier", wrong_purpose))
+        print("Cross-zone mTLS: signed decision carrier verified; unsigned geometry rejected")
+    elif options.transport:
         from native_v3_transport import exercise_authenticated_transport
 
         def evaluate_received(received):
