@@ -27,9 +27,10 @@ from kinetic_trust_service import Invocation, evaluate_invocation
 class ReportTarget:
     """Product-owned report target with durable, atomic duplicate admission."""
 
-    def __init__(self, database, allowed_request):
+    def __init__(self, database, allowed_request, recorder=None):
         self.database = database
         self.allowed_request = allowed_request
+        self.recorder = recorder
         with closing(sqlite3.connect(self.database)) as connection, connection:
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS report (
@@ -39,12 +40,15 @@ class ReportTarget:
                 )
             """)
 
+            if self.recorder is not None:
+                self.recorder.install(connection)
+
     @property
     def entries(self):
         with closing(sqlite3.connect(self.database)) as connection:
             return [row[0] for row in connection.execute("SELECT request_id FROM report")]
 
-    def dispatch(self, result, *, now):
+    def _permits(self, result, now):
         if (
             result.reason != "NATIVE_PREREQUISITES_VALID"
             or result.supervision != "stable"
@@ -61,17 +65,47 @@ class ReportTarget:
             "ceilings": [{"magnitude": "max_calls", "max": 8}],
         }
         raw = result.tightened_constraints_bytes
-        if raw is None or json.loads(raw) != expected_constraints:
+        return raw is not None and json.loads(raw) == expected_constraints
+
+    def dispatch(self, result, *, now):
+        allowed = self._permits(result, now)
+        if not allowed and self.recorder is None:
             return False
         request = json.loads(self.allowed_request)
-        # The report entry is also the admission record, so both commit together.
         with closing(sqlite3.connect(self.database)) as connection, connection:
-            inserted = connection.execute(
-                """INSERT INTO report (replay_domain, request_id) VALUES (?, ?)
-                   ON CONFLICT (replay_domain, request_id) DO NOTHING""",
-                (request["replay_domain"], request["request_id"]),
-            )
-            return inserted.rowcount == 1
+            outcome = "denied"
+            if allowed:
+                inserted = connection.execute(
+                    """INSERT INTO report (replay_domain, request_id) VALUES (?, ?)
+                       ON CONFLICT (replay_domain, request_id) DO NOTHING""",
+                    (request["replay_domain"], request["request_id"]),
+                )
+                outcome = "appended" if inserted.rowcount == 1 else "duplicate"
+            if self.recorder is not None:
+                self.recorder.record(connection, result, operation=request, now=now, outcome=outcome)
+            return outcome == "appended"
+
+
+def exercise_recorder_recovery(database, target, result, recorder):
+    # Force the journal append to fail after the report insert, then reopen.
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("""
+            CREATE TRIGGER demo_audit_failure BEFORE INSERT ON flight_record
+            BEGIN SELECT RAISE(ABORT, 'injected audit write failure'); END
+        """)
+    try:
+        target.dispatch(result, now=1000)
+    except sqlite3.IntegrityError as exc:
+        if "injected audit write failure" not in str(exc):
+            raise
+    else:
+        raise RuntimeError("Expected the injected audit failure")
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("DROP TRIGGER demo_audit_failure")
+        records = recorder.recover(connection)
+        if any(record["outcome"] == "appended" for record in records):
+            raise RuntimeError("Failed audit write left a committed effect")
+    print("Flight Recorder recovery: failed audit write rolled back the report append")
 
 
 
@@ -121,6 +155,7 @@ def main():
     parser.add_argument("--level3", action="store_true", help="Require hybrid proofs and 3-of-5 FROST")
     parser.add_argument("--transport", action="store_true", help="Exercise the local authenticated JSON/JWS binding")
     parser.add_argument("--cross-zone", action="store_true", help="Require a signed Decision Geometry carrier over mTLS")
+    parser.add_argument("--flight-recorder", action="store_true", help="Persist decision and effect audit in SQLite")
     options = parser.parse_args()
     if options.cross_zone and options.level3:
         parser.error("--cross-zone exercises the classical carrier profile with Standard readiness")
@@ -520,7 +555,12 @@ def main():
     # The product policy authorizes only this declared demo append.
     with TemporaryDirectory(prefix="ktp-v3-example-") as directory:
         database = Path(directory) / "report.sqlite"
-        target = ReportTarget(database, actual_bytes)
+        recorder = None
+        if options.flight_recorder:
+            from native_v3_flight_recorder import FlightRecorder
+
+            recorder = FlightRecorder()
+        target = ReportTarget(database, actual_bytes, recorder)
         if target.dispatch(denied, now=1000) or target.entries:
             raise RuntimeError("Vetoed invocation changed the target")
         print(f"Unhealthy clock: {denied.reason}, {denied.supervision}, target entries: 0")
@@ -531,13 +571,30 @@ def main():
             if target.dispatch(rejected, now=1000) or target.entries:
                 raise RuntimeError(f"Assurance denial changed the target: {description}")
             print(f"Assurance denied ({description}): target entries: 0")
+        if recorder is not None:
+            exercise_recorder_recovery(database, target, valid, recorder)
         if not target.dispatch(valid, now=1000) or target.entries != [operation["request_id"]]:
             raise RuntimeError("Guarded dispatch did not append the expected entry")
-        reopened = ReportTarget(database, actual_bytes)
+        reopened = ReportTarget(database, actual_bytes, recorder)
         if reopened.dispatch(valid, now=1000) or len(reopened.entries) != 1:
             raise RuntimeError("Repeated dispatch changed the target")
         print(f"RFC {KTP_SPEC_TAG}: {valid.supervision}, expires at {valid.expires_at}, target entries: 1")
         print("Repeated dispatch after reopening blocked; target entries: 1")
+        if recorder is not None:
+            with closing(sqlite3.connect(database)) as connection:
+                records = recorder.recover(connection)
+            successes = [record for record in records if record["outcome"] == "appended"]
+            binding = valid.association.carrier_binding
+            if (
+                len(successes) != 1
+                or successes[0]["geometry"] != valid.canonical_geometry_bytes.decode("utf-8")
+                or successes[0]["carrier"] != (None if binding is None else binding.compact_carrier)
+                or records[-1]["outcome"] != "duplicate"
+                or sum(record["outcome"] == "denied" for record in records) != 2 + len(assurance_denials)
+            ):
+                raise RuntimeError("Recovered audit did not retain the expected decisions and outcomes")
+            print(f"Flight Recorder recovered {len(records)} records and exactly one committed report entry")
+
 
 
 if __name__ == "__main__":

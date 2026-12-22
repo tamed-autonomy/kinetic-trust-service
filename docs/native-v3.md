@@ -157,3 +157,25 @@ expiry and allows one guarded append under the receiving product's policy.
 The HTTP response acknowledges receipt. The verified result stays with the
 receiving product. This fixture exercises signed carriage with Standard
 readiness and modeled zone and provider state.
+
+## Exercise durable audit and recovery
+
+Add `--flight-recorder` to the cross-zone command:
+
+```sh
+.venv/bin/python -E examples/native_v3_invocation.py --cross-zone --flight-recorder \
+  --frost-tools ../library-frost/tools/frost-ed25519-verifier/target/debug
+```
+
+The product adapter records dispatch attempts in SQLite, retaining the exact
+verified geometry and carrier when available, request and proof digests,
+supervision, constraints, expiry, and observed local outcome. The report
+entry and its audit record commit in one transaction. The example injects
+an audit write failure after the report insert, reopens the database, and
+checks that no effect committed. It then retries successfully, reopens
+again, rejects a duplicate, validates the record chain, and reconciles
+recorded effects with the report table.
+
+The hash chain checks local consistency. The fixture uses temporary storage
+and provides no external audit anchor or retention and erasure workflow.
+Those remain deployment obligations for a production Flight Recorder role.
