@@ -44,7 +44,7 @@ From this Service checkout, install the paired prerelease and run the example:
 ```sh
 python -m venv .venv
 .venv/bin/python -m pip install \
-  'kinetic-trust-library[v3-proofs] @ git+https://github.com/tamed-autonomy/kinetic-trust-library.git@db7dd4e9c7ab4fe252ec2fea9fce9f132bb83a21' \
+  'kinetic-trust-library[v3-proofs] @ git+https://github.com/tamed-autonomy/kinetic-trust-library.git@1b82ec8499bed963c75ec2658f283e2e4cefb493' \
   .
 .venv/bin/python examples/native_v3_invocation.py
 ```
@@ -58,8 +58,10 @@ a fixed clock and modeled product sources.
 
 A product-owned guard checks the verified request, supervision, evaluation time,
 expiry, and supported constraint before appending to a temporary SQLite report.
-The example asserts that a veto leaves the report empty, a valid invocation
-appends one entry, and reopening the database still blocks a duplicate. The
+The example reassesses the same bound request under higher environmental
+stress. When demand exceeds current capacity, Library returns a silent veto
+and the report stays empty. Under the baseline conditions, the valid result
+appends one entry. Reopening the database still blocks a duplicate. The
 report row and duplicate admission share one transaction and a unique key on
 replay domain and request ID. This applies to the local database effect. External
 dispatch needs target idempotency and reconciliation.
@@ -78,7 +80,7 @@ the installed Service example with the tools directory:
 
 ```sh
 git clone https://github.com/tamed-autonomy/kinetic-trust-library.git ../library-frost
-git -C ../library-frost checkout --detach db7dd4e9c7ab4fe252ec2fea9fce9f132bb83a21
+git -C ../library-frost checkout --detach 1b82ec8499bed963c75ec2658f283e2e4cefb493
 cargo build --locked --manifest-path ../library-frost/tools/frost-ed25519-verifier/Cargo.toml --bins --examples
 .venv/bin/python -I examples/native_v3_invocation.py \
   --frost-tools ../library-frost/tools/frost-ed25519-verifier/target/debug

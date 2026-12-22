@@ -12,6 +12,7 @@ import json
 import subprocess
 import sqlite3
 from contextlib import closing
+from copy import deepcopy
 from tempfile import TemporaryDirectory
 from pathlib import Path
 
@@ -313,9 +314,14 @@ def main():
     geometry.update(evaluated_at=1000,ktp_release=KTP_SPEC_TAG,subject=operation["subject"],actor=operation["actor"],
         audience=operation["audience"],association=json.loads(association_bytes))
     class Reproduction:
-        def reproduce(self,*,evaluated_at):
-            return AuthenticatedGeometryReproduction(rfc8785.dumps(geometry),actual_bytes,ordinary_compact,True)
-    gv=InstalledGeometryVerifier(Reproduction(),pv,algorithm)
+        def __init__(self, body, compact_proof):
+            self.body_bytes = rfc8785.dumps(body)
+            self.compact_proof = compact_proof
+
+        def reproduce(self, *, evaluated_at):
+            return AuthenticatedGeometryReproduction(self.body_bytes, actual_bytes, self.compact_proof, True)
+
+    gv = InstalledGeometryVerifier(Reproduction(geometry, ordinary_compact), pv, algorithm)
     av=InstalledRequestAssociationVerifier(InvocationSource(),pv,Replay(),algorithm)
     from kinetic_trust_library.v3.boundary import InstalledBoundaryVerifier,AuthenticatedBoundaryContext
     from kinetic_trust_library.v3.demand_operation import digest_demand_operation
@@ -354,9 +360,12 @@ def main():
                          for name in required_frameworks)
 
     class Environment:
+        def __init__(self, stress):
+            self.stress = stress
+
         def verify(self, *args, **kwargs):
             return AuthenticatedEnvironmentEvidence(rfc8785.dumps({"factors": {
-                name: {"signals": dict.fromkeys(config["signals"], 0), "measured_stress": 0}
+                name: {"signals": dict.fromkeys(config["signals"], self.stress), "measured_stress": self.stress}
                 for name, config in deployment["risk_factors"].items()
             }}), ("body.hardware.bmc_reachable",))
 
@@ -371,6 +380,9 @@ def main():
 
     class Software:
         action_class = "Write (logs)"
+
+        def __init__(self, stress=0):
+            self.environment = Environment(stress)
 
         def assess(self, operation_bytes, *, evaluated_at):
             actual_operation = json.loads(operation_bytes)
@@ -397,7 +409,7 @@ def main():
                 InstalledSoulVerifier(deployment_bytes, Soul(), algorithm).evaluate(**facts),
                 standing=standing, context=context, demand=classified,
                 environment=InstalledEnvironmentVerifier(
-                    deployment_bytes, Environment(), algorithm,
+                    deployment_bytes, self.environment, algorithm,
                 ).evaluate(b"authenticated-environment", **facts),
                 boundary=bv.evaluate(clock_healthy=True, **facts),
             )
@@ -436,6 +448,52 @@ def main():
         source.transcript = transcript
         expected_expiry = 1005
 
+    # Reassess the same request under higher environmental stress. The
+    # proof and readiness remain bound to the request. Current capacity falls.
+    stressed_reading = 0.6
+    stressed_software = Software(stress=stressed_reading)
+    stressed_core, _ = stressed_software.assess(rfc8785.dumps(operation), evaluated_at=1000)
+    capacity = stressed_core.capacity
+    if not capacity.capacity_known or capacity.relation != "above":
+        raise RuntimeError("Capacity fixture did not put demand above known capacity")
+
+    veto_geometry = deepcopy(geometry)
+    demand_value = float(capacity.demand)
+    capacity_value = float(capacity.decision_effective_trust)
+    veto_geometry["capacity"].update(A=demand_value, E=capacity_value, relation="over")
+    veto_geometry["gates"].update(capacity="failed", envelope="not_evaluated")
+    veto_geometry.pop("margin")
+    veto_geometry["reason_codes"] = ["TRUST_INSUFFICIENT"]
+    veto_geometry["result"]["supervision"] = "silent_veto"
+    veto_geometry["result"]["tightenedConstraints"]["ceilings"] = []
+    environment_evidence = stressed_core.environment_assessment
+    environment_digests = sorted({
+        digest_bytes(environment_evidence.original_evidence),
+        digest_bytes(environment_evidence.authenticated_body_bytes),
+    })
+    for term in veto_geometry["inputs"]:
+        if term["name"] == "capacity":
+            term["value"] = capacity_value
+            term["evidence_digests"] = sorted({
+                digest_bytes(stressed_core.standing_assessment.authenticated_body_bytes),
+                digest_bytes(environment_evidence.authenticated_body_bytes),
+                digest_bytes(ordinary_compact.encode("ascii")),
+            })
+        elif term["name"] in deployment["risk_factors"]:
+            term["value"] = stressed_reading
+            term["evidence_digests"] = environment_digests
+    veto_reproduction = Reproduction(veto_geometry, ordinary_compact)
+    stressed_native = replace(native, software_source=stressed_software,
+        local_geometry_verifier=replace(gv, reproduction_adapter=veto_reproduction))
+    capacity_veto = evaluate_invocation(
+        stressed_native, replace(invocation, geometry_body_bytes=veto_reproduction.body_bytes),
+        now=1000, clock_healthy=True,
+    )
+    if (capacity_veto.reason, capacity_veto.supervision, capacity_veto.expires_at) != (
+        "NATIVE_EVALUATION_RESTRICTED", "silent_veto", None
+    ) or capacity_veto.canonical_geometry_bytes != veto_reproduction.body_bytes:
+        raise RuntimeError(f"Unexpected capacity veto result: {capacity_veto.reason}")
+
     valid = evaluate_invocation(native, invocation, now=1000, clock_healthy=True)
     software.action_class = "Admin (security)"
     tier_denied = evaluate_invocation(native, invocation, now=1000, clock_healthy=True)
@@ -472,7 +530,10 @@ def main():
                              association_bytes=association_bytes, decision_bytes=rfc8785.dumps(decision),
                              geometry_body_bytes=rfc8785.dumps(geometry))
         policy, _ = install_demo_threshold(options.frost_tools.resolve(), invocation, 1000, level)
-        native = replace(native, readiness_verifier=InstalledReadinessDecisionVerifier(verifier, pv, policy))
+        native = replace(
+            native, readiness_verifier=InstalledReadinessDecisionVerifier(verifier, pv, policy),
+            local_geometry_verifier=replace(gv, reproduction_adapter=Reproduction(geometry, ordinary_compact)),
+        )
         valid = evaluate_invocation(native, invocation, now=1000, clock_healthy=True)
         if (valid.reason, valid.expires_at) != ("NATIVE_PREREQUISITES_VALID", 1005):
             raise RuntimeError(f"Unexpected successor-key decision: {valid.reason}")
@@ -567,6 +628,9 @@ def main():
         if target.dispatch(tier_denied, now=1000) or target.entries:
             raise RuntimeError("Tier denial changed the target")
         print(f"Tier denial: {tier_denied.reason}, target entries: 0")
+        if target.dispatch(capacity_veto, now=1000) or target.entries:
+            raise RuntimeError("Capacity veto changed the report target")
+        print(f"Capacity veto: demand {demand_value:g} > capacity {capacity_value:g}, target entries: 0")
         for description, rejected in assurance_denials:
             if target.dispatch(rejected, now=1000) or target.entries:
                 raise RuntimeError(f"Assurance denial changed the target: {description}")
@@ -590,7 +654,7 @@ def main():
                 or successes[0]["geometry"] != valid.canonical_geometry_bytes.decode("utf-8")
                 or successes[0]["carrier"] != (None if binding is None else binding.compact_carrier)
                 or records[-1]["outcome"] != "duplicate"
-                or sum(record["outcome"] == "denied" for record in records) != 2 + len(assurance_denials)
+                or sum(record["outcome"] == "denied" for record in records) != 3 + len(assurance_denials)
             ):
                 raise RuntimeError("Recovered audit did not retain the expected decisions and outcomes")
             print(f"Flight Recorder recovered {len(records)} records and exactly one committed report entry")
