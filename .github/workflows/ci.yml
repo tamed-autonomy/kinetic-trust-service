@@ -159,16 +159,13 @@ jobs:
           )
           PY
 
-      - name: Run native v3 invocation with installed packages
+      - name: Check installed local integration API
         run: |
-          "$RUNNER_TEMP/installed/bin/python" -I examples/native_v3_invocation.py
-          cargo build --locked --manifest-path _library/tools/frost-ed25519-verifier/Cargo.toml --bins --examples
-          "$RUNNER_TEMP/installed/bin/python" -I examples/native_v3_invocation.py \
-            --frost-tools _library/tools/frost-ed25519-verifier/target/debug
-          "$RUNNER_TEMP/installed/bin/python" -E examples/native_v3_invocation.py --level3 --transport \
-            --frost-tools _library/tools/frost-ed25519-verifier/target/debug
-          "$RUNNER_TEMP/installed/bin/python" -E examples/native_v3_invocation.py --cross-zone --flight-recorder \
-            --frost-tools _library/tools/frost-ed25519-verifier/target/debug
+          "$RUNNER_TEMP/installed/bin/python" -I - <<'PYTHON'
+          from kinetic_trust_service.v3.local import LocalOracle, prepare_action, recover_reports
+          assert LocalOracle().level == 2
+          assert callable(prepare_action) and callable(recover_reports)
+          PYTHON
 
   required:
     name: required

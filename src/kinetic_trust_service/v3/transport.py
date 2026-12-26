@@ -1,18 +1,17 @@
 """Local mTLS HTTP binding for the reference deployment's native artifacts."""
 
-from http.client import HTTPSConnection
-from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
-from pathlib import Path
 import ssl
 import subprocess
+from http.client import HTTPSConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 
 import rfc8785
 
 from kinetic_trust_service import Invocation
-
 
 _BINDING = {
     "release": "v3.0.0",
@@ -22,23 +21,52 @@ _BINDING = {
     "association_contract": "request-proof-association-v1",
     "response_contract": "local-decision-geometry-v1",
 }
-_FIELDS = ("request_bytes", "association_bytes", "decision_bytes", "attestation_bytes", "geometry_body_bytes")
+_FIELDS = (
+    "request_bytes",
+    "association_bytes",
+    "decision_bytes",
+    "attestation_bytes",
+    "geometry_body_bytes",
+)
 _LIMIT = 2**20
 
 
 def _certificate(directory, name):
     key, cert = directory / f"{name}.key", directory / f"{name}.pem"
-    subprocess.run([
-        "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-384",
-        "-nodes", "-days", "1", "-subj", f"/CN={name}",
-        "-addext", f"subjectAltName=DNS:{name}", "-keyout", str(key), "-out", str(cert),
-    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-384",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            f"/CN={name}",
+            "-addext",
+            f"subjectAltName=DNS:{name}",
+            "-keyout",
+            str(key),
+            "-out",
+            str(cert),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=10,
+    )
     return key, cert
 
 
 def _decode(raw, invocation_evidence, binding, *, cross_zone):
     envelope = json.loads(raw)
-    fields = tuple(name for name in _FIELDS if not cross_zone or name != "geometry_body_bytes")
+    fields = tuple(
+        name for name in _FIELDS if not cross_zone or name != "geometry_body_bytes"
+    )
     expected = {"binding", "proof", *fields}
     if cross_zone:
         expected.add("decision_carrier")
@@ -60,23 +88,30 @@ def _decode(raw, invocation_evidence, binding, *, cross_zone):
 
 
 def _response(result):
-    return rfc8785.dumps({
-        "supervision": result.supervision,
-        "expires_at": result.expires_at,
-        "tightenedConstraints": (
-            json.loads(result.tightened_constraints_bytes)
-            if result.tightened_constraints_bytes is not None else None
-        ),
-        "geometry": (
-            result.canonical_geometry_bytes.decode("utf-8")
-            if result.canonical_geometry_bytes is not None else None
-        ),
-    })
+    return rfc8785.dumps(
+        {
+            "supervision": result.supervision,
+            "expires_at": result.expires_at,
+            "tightenedConstraints": (
+                json.loads(result.tightened_constraints_bytes)
+                if result.tightened_constraints_bytes is not None
+                else None
+            ),
+            "geometry": (
+                result.canonical_geometry_bytes.decode("utf-8")
+                if result.canonical_geometry_bytes is not None
+                else None
+            ),
+        }
+    )
 
 
-def exercise_authenticated_transport(invocation, *, evaluate, invocation_evidence, carrier=None):
+def exercise_authenticated_transport(
+    invocation, *, evaluate, invocation_evidence, carrier=None
+):
     """Evaluate over loopback mTLS using a locally configured artifact mapping."""
     results = []
+    requests_received = 0
     cross_zone = carrier is not None
     binding = dict(_BINDING)
     if cross_zone:
@@ -98,21 +133,35 @@ def exercise_authenticated_transport(invocation, *, evaluate, invocation_evidenc
             pass
 
         def do_POST(self):
-            if self.path != "/evaluate" or self.headers.get("Content-Type") != "application/json":
+            nonlocal requests_received
+            requests_received += 1
+            if (
+                self.path != "/evaluate"
+                or self.headers.get("Content-Type") != "application/json"
+            ):
                 self.send_error(415)
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length <= _LIMIT or self.headers.get("Transfer-Encoding") is not None:
+                if (
+                    not 0 < length <= _LIMIT
+                    or self.headers.get("Transfer-Encoding") is not None
+                ):
                     raise ValueError("unexpected request framing")
                 raw = self.rfile.read(length)
                 if len(raw) != length:
                     raise ValueError("incomplete request")
-                candidate, signed_carrier = _decode(raw, invocation_evidence, binding, cross_zone=cross_zone)
+                candidate, signed_carrier = _decode(
+                    raw, invocation_evidence, binding, cross_zone=cross_zone
+                )
             except (ValueError, UnicodeError, RecursionError):
                 self.send_error(400)
                 return
-            result = evaluate(candidate, signed_carrier) if cross_zone else evaluate(candidate)
+            result = (
+                evaluate(candidate, signed_carrier)
+                if cross_zone
+                else evaluate(candidate)
+            )
             results.append(result)
             response = response_for(result)
             self.send_response(200)
@@ -121,8 +170,11 @@ def exercise_authenticated_transport(invocation, *, evaluate, invocation_evidenc
             self.end_headers()
             self.wfile.write(response)
 
-    envelope = {name: getattr(invocation, name).decode("utf-8") for name in _FIELDS
-                if not cross_zone or name != "geometry_body_bytes"}
+    envelope = {
+        name: getattr(invocation, name).decode("utf-8")
+        for name in _FIELDS
+        if not cross_zone or name != "geometry_body_bytes"
+    }
     envelope.update(binding=binding, proof=invocation.compact_proof)
     if cross_zone:
         envelope["decision_carrier"] = carrier
@@ -145,10 +197,16 @@ def exercise_authenticated_transport(invocation, *, evaluate, invocation_evidenc
             thread.start()
 
             def post(body, context=client_tls):
-                connection = HTTPSConnection("localhost", server.server_port, context=context, timeout=5)
+                connection = HTTPSConnection(
+                    "localhost", server.server_port, context=context, timeout=5
+                )
                 try:
-                    connection.request("POST", "/evaluate", body=body,
-                                       headers={"Content-Type": "application/json"})
+                    connection.request(
+                        "POST",
+                        "/evaluate",
+                        body=body,
+                        headers={"Content-Type": "application/json"},
+                    )
                     reply = connection.getresponse()
                     return reply.status, reply.read(_LIMIT + 1)
                 finally:
@@ -158,24 +216,45 @@ def exercise_authenticated_transport(invocation, *, evaluate, invocation_evidenc
                 anonymous = ssl.create_default_context(cafile=str(server_cert))
                 try:
                     post(rfc8785.dumps(envelope), anonymous)
-                except ssl.SSLError:
+                except (ssl.SSLError, ConnectionResetError):
+                    # Some TLS stacks reset the socket before the client reads
+                    # the certificate-required alert. Check HTTP admission below.
                     pass
                 else:
                     raise RuntimeError("anonymous peer reached HTTP")
                 wrong = dict(envelope, binding=dict(binding, profile="unknown"))
                 if post(rfc8785.dumps(wrong))[0] != 400 or results:
                     raise RuntimeError("unknown profile reached the evaluator")
+                # HTTPServer serves serially. Only the authenticated bad-profile
+                # request should have reached the handler at this point.
+                if requests_received != 1:
+                    raise RuntimeError("anonymous peer reached the HTTP handler")
                 if cross_zone:
                     unsigned = dict(envelope, geometry_body_bytes="{}")
                     if post(rfc8785.dumps(unsigned))[0] != 400 or results:
-                        raise RuntimeError("unsigned geometry reached the cross-zone evaluator")
+                        raise RuntimeError(
+                            "unsigned geometry reached the cross-zone evaluator"
+                        )
                     # The Trust Proof is valid JWS but has the wrong signing purpose.
-                    wrong_carrier = dict(envelope, decision_carrier=invocation.compact_proof)
-                    if post(rfc8785.dumps(wrong_carrier))[0] != 200 or len(results) != 1:
-                        raise RuntimeError("wrong-purpose carrier did not reach verification")
+                    wrong_carrier = dict(
+                        envelope, decision_carrier=invocation.compact_proof
+                    )
+                    if (
+                        post(rfc8785.dumps(wrong_carrier))[0] != 200
+                        or len(results) != 1
+                    ):
+                        raise RuntimeError(
+                            "wrong-purpose carrier did not reach verification"
+                        )
                 status, body = post(rfc8785.dumps(envelope))
-                if status != 200 or len(results) != (2 if cross_zone else 1) or body != response_for(results[-1]):
-                    raise RuntimeError("authenticated response differs from the evaluated artifacts")
+                if (
+                    status != 200
+                    or len(results) != (2 if cross_zone else 1)
+                    or body != response_for(results[-1])
+                ):
+                    raise RuntimeError(
+                        "authenticated response differs from the evaluated artifacts"
+                    )
                 return tuple(results) if cross_zone else results[0]
             finally:
                 server.shutdown()
