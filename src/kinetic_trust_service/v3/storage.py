@@ -118,6 +118,8 @@ class ReportTarget:
         request = json.loads(self.allowed_request)
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
+            if self.recorder is not None:
+                self.recorder.recover(connection)
             outcome = "denied"
             if allowed:
                 inserted = connection.execute(

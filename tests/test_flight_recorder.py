@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from hashlib import sha256
 from shutil import copy
@@ -79,6 +80,85 @@ class FlightRecorderTests(LocalCase):
         self.action("other").dispatch(other, now=1000)
         copy(other, self.target)
         self.refused()
+
+    def test_target_cannot_choose_which_anchor_is_checked(self):
+        """A table in the target can shadow SQLite's list of open databases."""
+        other = self.root / "other.sqlite"
+        self.action("other").dispatch(other, now=1000)
+        for named in (self.root / "never-anchored.sqlite", other):
+            with self.subTest(named=named.name):
+                copy(other, self.target)
+                self.edit(
+                    ("CREATE TABLE pragma_database_list(seq, name, file)",),
+                    (
+                        "INSERT INTO pragma_database_list VALUES (0, 'main', ?)",
+                        (str(named.resolve()),),
+                    ),
+                )
+                if named != other:
+                    self.edit(
+                        ("DELETE FROM flight_record",), ("DELETE FROM report",)
+                    )
+                self.refused()
+        self.assertEqual(len(self.recover(other)), 1)
+
+    def test_target_cannot_be_replaced_by_a_link(self):
+        used, fresh = self.root / "used.sqlite", self.root / "fresh.sqlite"
+        self.action("other").dispatch(used, now=1000)
+        ReportTarget(fresh, b"{}", FlightRecorder(self.ledger))
+        for other in (used, fresh):
+            with self.subTest(other=other.name):
+                self.target.unlink()
+                self.target.symlink_to(other)
+                self.refused()
+
+    def test_altered_older_history_stops_the_next_dispatch(self):
+        for name, statements in {
+            "oldest record and its effect": (
+                "DELETE FROM flight_record WHERE sequence=1",
+                "DELETE FROM report",
+            ),
+            "effect": ("DELETE FROM report",),
+            "older bytes": (
+                "UPDATE flight_record SET record_bytes=x'7b7d' WHERE sequence=1",
+            ),
+            "newest bytes": (
+                "UPDATE flight_record SET record_bytes=x'7b7d' WHERE sequence=2",
+            ),
+            "unreadable bytes": (
+                "UPDATE flight_record SET record_bytes=x'ff' WHERE sequence=2",
+            ),
+            "missing value": (
+                "UPDATE flight_record SET record_bytes=7 WHERE sequence=2",
+            ),
+        }.items():
+            with self.subTest(changed=name):
+                intact = self.root / "intact.sqlite"
+                copy(self.target, intact)
+                self.edit(*((statement,) for statement in statements))
+                self.refused()
+                copy(intact, self.target)
+        self.assertEqual(len(self.recover()), 2)
+
+    def test_wal_mode_is_refused_because_it_splits_the_commit(self):
+        for database in (self.target, self.ledger):
+            with self.subTest(database=database.name):
+                self.edit(("PRAGMA journal_mode=wal",), target=database)
+                with self.assertRaisesRegex(RuntimeError, "WAL"):
+                    self.recover()
+                with self.assertRaisesRegex(RuntimeError, "WAL"):
+                    self.action("next").dispatch(self.target, now=1000)
+                self.edit(("PRAGMA journal_mode=delete",), target=database)
+        self.assertEqual(len(self.recover()), 2)
+
+    def test_concurrent_dispatches_keep_one_chain(self):
+        actions = [self.action(f"parallel-{index}") for index in range(24)]
+        with ThreadPoolExecutor(8) as pool:
+            outcomes = list(
+                pool.map(lambda a: a.dispatch(self.target, now=1000), actions)
+            )
+        self.assertTrue(all(outcome.dispatched for outcome in outcomes))
+        self.assertEqual(len(self.recover()), 2 + len(actions))
 
     def test_unanchored_history_is_not_reported_as_intact(self):
         other = FlightRecorder(self.root / "other-ledger.sqlite")
