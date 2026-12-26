@@ -111,6 +111,7 @@ def exercise_authenticated_transport(
 ):
     """Evaluate over loopback mTLS using a locally configured artifact mapping."""
     results = []
+    requests_received = 0
     cross_zone = carrier is not None
     binding = dict(_BINDING)
     if cross_zone:
@@ -132,6 +133,8 @@ def exercise_authenticated_transport(
             pass
 
         def do_POST(self):
+            nonlocal requests_received
+            requests_received += 1
             if (
                 self.path != "/evaluate"
                 or self.headers.get("Content-Type") != "application/json"
@@ -213,13 +216,19 @@ def exercise_authenticated_transport(
                 anonymous = ssl.create_default_context(cafile=str(server_cert))
                 try:
                     post(rfc8785.dumps(envelope), anonymous)
-                except ssl.SSLError:
+                except (ssl.SSLError, ConnectionResetError):
+                    # Some TLS stacks reset the socket before the client reads
+                    # the certificate-required alert. Check HTTP admission below.
                     pass
                 else:
                     raise RuntimeError("anonymous peer reached HTTP")
                 wrong = dict(envelope, binding=dict(binding, profile="unknown"))
                 if post(rfc8785.dumps(wrong))[0] != 400 or results:
                     raise RuntimeError("unknown profile reached the evaluator")
+                # HTTPServer serves serially. Only the authenticated bad-profile
+                # request should have reached the handler at this point.
+                if requests_received != 1:
+                    raise RuntimeError("anonymous peer reached the HTTP handler")
                 if cross_zone:
                     unsigned = dict(envelope, geometry_body_bytes="{}")
                     if post(rfc8785.dumps(unsigned))[0] != 400 or results:
