@@ -6,7 +6,9 @@ Import `Invocation`, `evaluate_invocation`, and `revalidate_invocation`
 from `kinetic_trust_service`. This prerelease requires the matching
 `kinetic-trust-library[v3-proofs]==3.0.0.dev0` build. The
 [native wiring guide](docs/native-v3.md) shows how to supply an installed Library
-evaluator and authenticated invocation evidence.
+evaluator and authenticated invocation evidence. The separate
+`kinetic-trust-reference` project configures the public
+`kinetic_trust_service.v3.local` adapters and tests the installed packages together.
 
 
 `kinetic-trust-service` 2.1.0 is a synchronous library of KTP v2.1.0
