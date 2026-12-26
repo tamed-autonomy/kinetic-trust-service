@@ -44,8 +44,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/library-dist"
           python -m build --wheel --outdir "$RUNNER_TEMP/library-dist" _library
           test -f "$RUNNER_TEMP/library-dist/kinetic_trust_library-3.0.0.dev0-py3-none-any.whl"
-          python -m pip install --no-index --no-deps \
-            "$RUNNER_TEMP/library-dist/kinetic_trust_library-3.0.0.dev0-py3-none-any.whl"
+          python -m pip install \
+            "$RUNNER_TEMP/library-dist/kinetic_trust_library-3.0.0.dev0-py3-none-any.whl[v3-proofs]"
       - name: Run Service tests
         run: PYTHONPATH=src python -m unittest discover -s tests -t . -v
 

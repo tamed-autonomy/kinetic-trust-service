@@ -74,12 +74,18 @@ class Outcome:
     assurance: str | None
 
 
-def recover_reports(database: Path):
-    import sqlite3
+def recover_reports(database: Path, *, ledger: Path):
+    """Return the target's records once they match its effects and the ledger.
+
+    ``ledger`` is the replay database that the target's actions used. It holds
+    the newest record digest, so a shortened or rebuilt history raises.
+    """
     from contextlib import closing
 
-    with closing(sqlite3.connect(database)) as db:
-        return FlightRecorder().recover(db)
+    recorder = FlightRecorder(ledger)
+    with closing(recorder.connect(database, create=False)) as db:
+        db.execute("BEGIN")
+        return recorder.recover(db)
 
 
 @dataclass(frozen=True)
@@ -87,6 +93,7 @@ class PendingAction:
     """Each dispatch goes through a fresh receiver check and shared reservation."""
 
     invocation: Invocation
+    _ledger: Path
     _evaluate: Callable
     _carrier: str | None
 
@@ -120,7 +127,9 @@ class PendingAction:
                     raise RuntimeError("Carrier binding lost")
         else:
             result = receive(self.invocation)
-        report = ReportTarget(target, self.invocation.request_bytes, FlightRecorder())
+        report = ReportTarget(
+            target, self.invocation.request_bytes, FlightRecorder(self._ledger)
+        )
         written = report.dispatch(result, now=now)
         return Outcome(
             written,
@@ -222,6 +231,7 @@ def prepare_action(
     pv, signer, kid = oracle.install(operation, algorithm)
     software, bv = install_sources(inputs, algorithm, readiness.digest, read)
     try:
+        # Name the condition only: the source's message may be private.
         core, context, standing = software.compute(
             rfc8785.dumps(operation), evaluated_at=1000
         )
@@ -239,6 +249,8 @@ def prepare_action(
         issued = InstalledProofIssuer(claims, signer, pv, "EdDSA", kid).issue(
             now=1000, clock_healthy=True
         )
+    except OSError as exc:
+        raise IssuanceFailure("source unavailable") from exc
     except ValidationError as exc:
         raise IssuanceFailure(str(exc)) from exc
     if issued.verification.reason != "TP_CLEAR":
@@ -402,4 +414,4 @@ def prepare_action(
             native, received, now=now, clock_healthy=clock_healthy
         )
 
-    return PendingAction(invocation, receive, carrier)
+    return PendingAction(invocation, ledger, receive, carrier)

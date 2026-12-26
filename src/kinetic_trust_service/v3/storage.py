@@ -68,7 +68,7 @@ class ReportTarget:
         self.database = database
         self.allowed_request = allowed_request
         self.recorder = recorder
-        with closing(sqlite3.connect(self.database)) as connection, connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS report (
                     replay_domain TEXT NOT NULL,
@@ -79,6 +79,11 @@ class ReportTarget:
 
             if self.recorder is not None:
                 self.recorder.install(connection)
+
+    def _connect(self):
+        if self.recorder is None:
+            return sqlite3.connect(self.database)
+        return self.recorder.connect(self.database)
 
     @property
     def entries(self):
@@ -111,7 +116,8 @@ class ReportTarget:
         if not allowed and self.recorder is None:
             return False
         request = json.loads(self.allowed_request)
-        with closing(sqlite3.connect(self.database)) as connection, connection:
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
             outcome = "denied"
             if allowed:
                 inserted = connection.execute(

@@ -2,14 +2,49 @@
 
 import hashlib
 import json
+import sqlite3
+from pathlib import Path
 
 import rfc8785
 
 
 class FlightRecorder:
-    """Record decisions and local effects in the target's transaction."""
+    """Record decisions and local effects in the target's transaction.
+
+    The digest chain shows edits and gaps. It cannot show a shortened or rebuilt
+    history, because whoever can write the target can recompute the chain. So
+    each target's newest sequence and digest also go to ``anchor``, a database
+    that the target's writers must not control. SQLite commits both files
+    together while neither uses WAL mode.
+    """
+
+    def __init__(self, anchor):
+        self.anchor = Path(anchor).resolve()
+
+    def connect(self, database, *, create=True):
+        """Open the target with its anchor attached to the same transactions."""
+        database = Path(database).resolve()
+        if database == self.anchor:
+            raise ValueError("Flight Recorder needs an anchor outside its target")
+        mode = "?mode=rwc" if create else "?mode=rw"
+        connection = sqlite3.connect(database.as_uri() + mode, uri=True)
+        try:
+            connection.execute(
+                "ATTACH DATABASE ? AS anchor", (self.anchor.as_uri() + mode,)
+            )
+        except sqlite3.Error:
+            connection.close()
+            raise
+        return connection
 
     def install(self, connection):
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS anchor.flight_head (
+                target TEXT PRIMARY KEY,
+                sequence INTEGER NOT NULL,
+                record_digest TEXT NOT NULL
+            )
+        """)
         connection.execute("""
             CREATE TABLE IF NOT EXISTS flight_record (
                 sequence INTEGER PRIMARY KEY,
@@ -23,6 +58,7 @@ class FlightRecorder:
         previous = connection.execute(
             "SELECT sequence, record_digest FROM flight_record ORDER BY sequence DESC LIMIT 1"
         ).fetchone()
+        self._check_anchor(connection, previous)
         sequence, previous_digest = (
             (1, None) if previous is None else (previous[0] + 1, previous[1])
         )
@@ -39,6 +75,7 @@ class FlightRecorder:
                 "supervision": result.supervision,
                 "expires_at": result.expires_at,
                 "outcome": outcome,
+                "checks_not_installed": list(result.checks_not_installed),
                 "request_digest": self._digest(association.canonical_request_bytes),
                 "proof_digest": self._digest(
                     association.compact_proof.encode("ascii")
@@ -53,6 +90,12 @@ class FlightRecorder:
         connection.execute(
             "INSERT INTO flight_record VALUES (?, ?, ?, ?)",
             (sequence, previous_digest, self._digest(raw), raw),
+        )
+        connection.execute(
+            """INSERT INTO anchor.flight_head VALUES (?, ?, ?)
+               ON CONFLICT (target) DO UPDATE SET
+               sequence=excluded.sequence, record_digest=excluded.record_digest""",
+            (self._target(connection), sequence, self._digest(raw)),
         )
 
     def recover(self, connection):
@@ -79,10 +122,26 @@ class FlightRecorder:
                 committed.add(key)
             records.append(record)
             previous = digest
+        self._check_anchor(connection, (len(records), previous) if records else None)
         actual = set(connection.execute("SELECT replay_domain, request_id FROM report"))
         if actual != committed:
             raise RuntimeError("Flight Recorder does not match the target")
         return records
+
+    def _check_anchor(self, connection, head):
+        anchored = connection.execute(
+            "SELECT sequence, record_digest FROM anchor.flight_head WHERE target=?",
+            (self._target(connection),),
+        ).fetchone()
+        if anchored != head:
+            raise RuntimeError("Flight Recorder history does not match its anchor")
+
+    @staticmethod
+    def _target(connection):
+        """Identify a target by its file, so another target cannot replace it."""
+        return connection.execute(
+            "SELECT file FROM pragma_database_list WHERE name='main'"
+        ).fetchone()[0]
 
     @staticmethod
     def _text(raw):
