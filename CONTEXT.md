@@ -24,7 +24,7 @@ patch release does not imply a new KTP specification version.
 configuration, credentials, storage, retention, transport, retries,
 reconciliation, observability, deployment, execution, enforcement, and human
 interaction. The v3 Library documents sometimes call it "the Service", "the
-host" or "the caller". See [who owns each duty](docs/duties.md).
+host" or "the caller". See [who owns each duty](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/duties.md).
 
 **Invocation**: One v3 request with its proof, readiness and geometry artifacts
 and the trusted invocation evidence that the product supplies.
