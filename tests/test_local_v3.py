@@ -2,16 +2,19 @@
 
 import json
 import sqlite3
+import traceback
 from contextlib import closing
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase, main
 from unittest.mock import patch
 
 from kinetic_trust_service import evaluate_invocation, revalidate_invocation
 from kinetic_trust_service.v3 import local, transport
+from kinetic_trust_service.v3.storage import ReportTarget
 
 PROFILE = Path(__file__).with_name("local_profile.json")
 
@@ -119,11 +122,65 @@ class LocalEvaluationTests(LocalCase):
             self.denied(action, "SOFTWARE_SOURCE_UNAVAILABLE")
         self.assertNotIn("private", logged.output[0])
 
-    def test_no_proof_without_a_source_or_through_a_veto(self):
-        self.current = None
-        with self.assertRaisesRegex(local.IssuanceFailure, "source unavailable") as failed:
-            self.action()
-        self.assertNotIn("private", str(failed.exception))
+    def test_valid_result_below_stable_supervision_does_not_write(self):
+        self.current = replace(history(), stress=0.1)
+        action = self.action()
+        self.denied(action, "NATIVE_PREREQUISITES_VALID")
+        self.assertEqual(self.recover()[-1]["supervision"], "metacognitive")
+
+    def test_target_refuses_a_result_at_its_expiry(self):
+        request, seen = b"{}", dict(
+            reason="NATIVE_PREREQUISITES_VALID",
+            supervision="stable",
+            association=SimpleNamespace(canonical_request_bytes=b"{}"),
+            tightened_constraints_bytes=json.dumps(
+                {
+                    "profile": "urn:ktp:profile:geometry-v1-draft",
+                    "ceilings": [{"magnitude": "max_calls", "max": 8}],
+                }
+            ).encode(),
+        )
+        target = ReportTarget(self.target, request)
+        for expires_at, permitted in ((1001, True), (1000, False), (None, False)):
+            result = SimpleNamespace(**seen, checked_at=1000, expires_at=expires_at)
+            self.assertIs(target._permits(result, 1000), permitted)
+
+    def test_source_failure_at_issuance_hides_its_message(self):
+        for failure in (ConnectionError, RuntimeError, sqlite3.OperationalError, KeyError):
+            def read():
+                raise failure("private source address")
+
+            with (
+                self.subTest(failure=failure),
+                patch.object(self, "read", read),
+                self.assertLogs("kinetic_trust_service.v3", "WARNING") as logged,
+                self.assertRaisesRegex(
+                    local.IssuanceFailure, "source unavailable"
+                ) as failed,
+            ):
+                self.action()
+            shown = "".join(traceback.format_exception(failed.exception))
+            self.assertNotIn("private", shown + logged.output[0])
+            self.assertIsNone(failed.exception.__context__)
+            self.assertIn(failure.__name__, logged.output[0])
+
+    def test_signing_failure_is_not_reported_as_a_source_outage(self):
+        oracle = local.LocalOracle()
+        install = oracle.install
+
+        class Signer:
+            def sign(self, message, **scope):
+                raise OSError("key store offline")
+
+        def broken(operation, algorithm):
+            verifier, _, kid = install(operation, algorithm)
+            return verifier, Signer(), kid
+
+        with patch.object(oracle, "install", broken):
+            with self.assertRaisesRegex(OSError, "key store offline"):
+                self.action(oracle=oracle)
+
+    def test_no_proof_through_a_veto(self):
         self.current = replace(history(), veto=True)
         with self.assertRaisesRegex(local.IssuanceFailure, "TP_VETO"):
             self.action()

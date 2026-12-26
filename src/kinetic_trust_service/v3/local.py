@@ -6,6 +6,7 @@ credentials, simulated source authentication or local grants in production.
 
 import hashlib
 import json
+import logging
 import subprocess
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -48,6 +49,8 @@ __all__ = [
     "IssuanceFailure",
     "recover_reports",
 ]
+
+_LOG = logging.getLogger("kinetic_trust_service.v3")
 
 
 class IssuanceFailure(ValueError):
@@ -230,11 +233,19 @@ def prepare_action(
     readiness = install_readiness(inputs, level, algorithm)
     pv, signer, kid = oracle.install(operation, algorithm)
     software, bv = install_sources(inputs, algorithm, readiness.digest, read)
+    computed = None
     try:
-        # Name the condition only: the source's message may be private.
-        core, context, standing = software.compute(
-            rfc8785.dumps(operation), evaluated_at=1000
-        )
+        computed = software.compute(rfc8785.dumps(operation), evaluated_at=1000)
+    except ValidationError as exc:
+        raise IssuanceFailure(str(exc)) from exc
+    except Exception as error:
+        # Library treats a live source failure the same way at dispatch.
+        _LOG.warning("software source is unavailable: %s", type(error).__name__)
+    if computed is None:
+        # Raised here so that no traceback carries the source's private message.
+        raise IssuanceFailure("source unavailable")
+    core, context, standing = computed
+    try:
         metadata = rfc8785.dumps(
             dict(
                 iss=oracle.issuer,
@@ -249,8 +260,6 @@ def prepare_action(
         issued = InstalledProofIssuer(claims, signer, pv, "EdDSA", kid).issue(
             now=1000, clock_healthy=True
         )
-    except OSError as exc:
-        raise IssuanceFailure("source unavailable") from exc
     except ValidationError as exc:
         raise IssuanceFailure(str(exc)) from exc
     if issued.verification.reason != "TP_CLEAR":

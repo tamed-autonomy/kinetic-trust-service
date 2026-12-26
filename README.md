@@ -25,8 +25,8 @@ process, discovery, configuration system, persistence, retry loop or action
 execution. The offline adapters use local SQLite files to show what a real
 application must provide.
 
-[Who owns each duty](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/duties.md) lists every duty that the v3 documents
-leave outside Library. See also the
+[Who owns each duty](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/duties.md) lists the main duties that the v3
+documents leave outside Library. See also the
 [project terminology](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/CONTEXT.md).
 
 ## Building a conforming KTP application
