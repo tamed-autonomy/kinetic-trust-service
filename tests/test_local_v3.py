@@ -11,7 +11,7 @@ from unittest import TestCase, main
 from unittest.mock import patch
 
 from kinetic_trust_service import evaluate_invocation, revalidate_invocation
-from kinetic_trust_service.v3 import local
+from kinetic_trust_service.v3 import local, transport
 
 PROFILE = Path(__file__).with_name("local_profile.json")
 
@@ -142,6 +142,21 @@ class LocalEvaluationTests(LocalCase):
         action = self.action(cross_zone=True)
         self.assertTrue(action.dispatch(self.target, now=1000).dispatched)
         self.assertTrue(self.recover()[0]["carrier"])
+
+    def test_anonymous_peer_may_be_refused_with_a_broken_pipe(self):
+        """The server can close the socket while the refused client still writes."""
+        connections = []
+
+        class Refused(transport.HTTPSConnection):
+            def request(self, *args, **options):
+                connections.append(self)
+                if len(connections) == 1:
+                    raise BrokenPipeError
+                super().request(*args, **options)
+
+        with patch.object(transport, "HTTPSConnection", Refused):
+            outcome = self.action().dispatch(self.target, now=1000, transport=True)
+        self.assertTrue(outcome.dispatched)
 
     def test_existing_reservation_is_rechecked_under_current_state(self):
         import rfc8785

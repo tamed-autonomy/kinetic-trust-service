@@ -216,9 +216,10 @@ def exercise_authenticated_transport(
                 anonymous = ssl.create_default_context(cafile=str(server_cert))
                 try:
                     post(rfc8785.dumps(envelope), anonymous)
-                except (ssl.SSLError, ConnectionResetError):
-                    # Some TLS stacks reset the socket before the client reads
-                    # the certificate-required alert. Check HTTP admission below.
+                except (ssl.SSLError, ConnectionResetError, BrokenPipeError):
+                    # The server can close the socket before the client finishes
+                    # writing or reads the certificate-required alert. Check
+                    # HTTP admission below.
                     pass
                 else:
                     raise RuntimeError("anonymous peer reached HTTP")
