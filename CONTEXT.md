@@ -2,28 +2,42 @@
 
 The routinely tested support set is CPython 3.11 through 3.15.
 
-**KTP Library**: The umbrella artifact, packaged as
-`kinetic-trust-library` 2.1.0 and imported as `kinetic_trust_library`, providing
-RFC-faithful KTP v2.1.0 semantics, models, evaluation, records, and proof rules.
+**KTP Library**: The umbrella artifact, packaged as `kinetic-trust-library` and
+imported as `kinetic_trust_library`. The current `3.0.0.dev0` build implements
+against KTP v3.0.0. It also keeps the v2.1.0 semantics, models, evaluation,
+records, and proof rules in their own modules.
 
 **KTP-Core**: The formal protocol semantics and Library's internal core module,
 not the umbrella artifact or a separate Service dependency.
 
-**Service**: Packaged as `kinetic-trust-service` 2.1.0 and imported as
+**Service**: Packaged as `kinetic-trust-service` and imported as
 `kinetic_trust_service`. Replaceable synchronous composition conveniences, not
 a product or semantic authority. Consumers can replace Service or call Library
 directly without losing KTP semantics.
 
 **Compatibility series**: Library and Service package `major.minor` versions
 track the implemented KTP RFC series, with independent patch versions. Service
-2.1.0 depends on `kinetic-trust-library>=2.1.0,<2.2.0`. Both packages remain
-pinned to the immutable KTP v2.1.0 specification tag; a package patch release
-does not imply a new KTP specification version.
+`3.0.0.dev0` depends on `kinetic-trust-library[v3-proofs]==3.0.0.dev0`. A package
+patch release does not imply a new KTP specification version.
 
 **Product**: The consuming system that owns source authenticity/completeness,
 configuration, credentials, storage, retention, transport, retries,
 reconciliation, observability, deployment, execution, enforcement, and human
-interaction.
+interaction. The v3 Library documents sometimes call it "the Service", "the
+host" or "the caller". See [who owns each duty](docs/duties.md).
+
+**Invocation**: One v3 request with its proof, readiness and geometry artifacts
+and the trusted invocation evidence that the product supplies.
+
+**Local adapters**: `kinetic_trust_service.v3.local`, an offline simulation of a
+product's sources, Oracle, replay ledger, target and Flight Recorder for
+integration tests. It is not a product.
+
+**Flight Recorder anchor**: The newest record sequence and digest of a target,
+kept in a database that the target's writers do not control. A shortened or
+rebuilt history no longer matches it.
+
+The remaining terms describe the version 2.1 helpers.
 
 **Core Capacity Result**: The capacity fact returned separately as
 `evaluation.core_capacity`, not Envelope supervision or permission.

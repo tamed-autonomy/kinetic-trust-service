@@ -1,130 +1,83 @@
 # Kinetic Trust Service
 
-## Native v3 prerelease
+Synchronous Python helpers for composing
+[Kinetic Trust Library](https://github.com/tamed-autonomy/kinetic-trust-library).
+This checkout is the prerelease `3.0.0.dev0`. It implements against
+[KTP v3.0.0](https://github.com/nmcitra/ktp-rfc/tree/v3.0.0) and requires the
+matching `kinetic-trust-library[v3-proofs]==3.0.0.dev0` build.
 
-Import `Invocation`, `evaluate_invocation`, and `revalidate_invocation`
-from `kinetic_trust_service`. This prerelease requires the matching
-`kinetic-trust-library[v3-proofs]==3.0.0.dev0` build. The
-[native wiring guide](docs/native-v3.md) shows how to supply an installed Library
-evaluator and authenticated invocation evidence. The separate
-`kinetic-trust-reference` project configures the public
-`kinetic_trust_service.v3.local` adapters and tests the installed packages together.
+Despite its name, Service is not a server or daemon. Library owns the KTP
+semantics, and you can call it directly without losing any. This is an
+independently maintained package. It is not an official KTP SDK and is not
+certified, maintained, or endorsed by NMCITRA.
 
-
-`kinetic-trust-service` 2.1.0 is a synchronous library of KTP v2.1.0
-evidence and issuance composition helpers. It is not a product or a runtime
-service. Library owns RFC-faithful semantics and `DecisionRecord`; Service
-provides replaceable conveniences for invoking product-supplied evidence
-adapters and one-evaluation issuance. Consumers may call Library directly
-without losing KTP semantics.
-
-This is an independently maintained composition package. It is not an official
-KTP SDK and is not certified, maintained, or endorsed by NMCITRA. Passing
-tests, package checks, vectors, or scans is evidence limited to the behavior
-exercised; it is not deployment or application conformance.
-
-## Historical v2.1.0 usage
-
-### Choosing Library or Service
-
-[Kinetic Trust Library](https://github.com/tamed-autonomy/kinetic-trust-library)
-is the semantic layer. Service is an optional Python package of synchronous
-composition helpers built on Library; despite its name, it is not a server or
-daemon. There is no Service-only path: Service depends on Library and delegates
-KTP semantics to it.
-
-| Scenario | Use |
+| Module | Use it for |
 |---|---|
-| You need deterministic KTP validation and evaluation, Decision Record projection, Trust Proof operations, Soul Constraint document parsing, or Trajectory parsing and adjacent-pair assessment. | **Library directly** |
-| You want Service's ordered, fail-first `EvidenceHost` for product-supplied adapters and/or its `Issuer` to compose one evaluation with Decision Record projection and, when Soul-clear, proof issuance. | **Library plus Service** |
-| You need networking, storage, retries, source authentication, key lifecycle, observability, human workflows, action execution, or enforcement. | **Product-owned code around Library or Library plus Service.** Neither package supplies these capabilities. |
+| `kinetic_trust_service` | `Invocation`, `evaluate_invocation` and `revalidate_invocation`: evaluate one v3 request with your installed Library policy. See the [native wiring guide](docs/native-v3.md). |
+| `kinetic_trust_service.v3.local` | Offline adapters for integration tests, used by the separate `kinetic-trust-reference` project. Evidence, clock and credentials are simulated. Do not use them in production. |
+| `kinetic_trust_service.evidence`, `kinetic_trust_service.issuance` | The [version 2.1 helpers](#version-21-helpers). |
 
-If you are unsure, start with Library and add Service only when `EvidenceHost`
-or `Issuer` removes composition code you would otherwise maintain. Service is
-replaceable without changing KTP semantics. Neither package alone establishes
-application or deployment conformance, and neither is an enforcement point. A
-Trust Proof is not permission to perform an action.
+## Who does what
+
+Library decides. Your application supplies the evidence and acts on the
+decision. Service only joins the two. It provides no network server, background
+process, discovery, configuration system, persistence, retry loop or action
+execution. The offline adapters use local SQLite files to show what a real
+application must provide.
+
+[Who owns each duty](docs/duties.md) lists every duty that the v3 documents
+leave outside Library. See also the
+[project terminology](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/CONTEXT.md).
 
 ## Building a conforming KTP application
 
-Conformance applies to a named, versioned application and its deployment, not
-to Library or Service by themselves. Neither package has a Basic, Standard, or
-Full mode, and the levels are cumulative: Standard includes Basic, and Full
-includes Standard. The [Library contract
-matrix](https://github.com/tamed-autonomy/kinetic-trust-library/blob/main/docs/traceability/library-contracts.md)
-states what Library actually implements; the immutable [KTP-Conformance
-v2.1.0](https://github.com/nmcitra/ktp-rfc/blob/v2.1.0/rfc-src/ktp-conformance.md)
-defines the controlling requirements. This table is orientation, not a
-complete requirements, certification, or remaining-gap checklist.
+Basic, Standard and Full name whole deployments. A calculation library or
+composition package cannot claim one, and neither this package nor Library does.
+[KTP-Conformance v3.0.0](https://github.com/nmcitra/ktp-rfc/blob/v3.0.0/rfcs-md/ktp-conformance.md)
+defines the requirements. This table is orientation, not a checklist.
 
-| Target | Capabilities the assembled application and deployment must provide |
+| Target | What the deployment must add |
 |---|---|
-| **Basic** | An operational Oracle interface and product-owned evidence sources; secure key and Trust Proof lifecycle; a real PEP that intercepts every protected request, validates proofs, enforces the Zeroth Law before the protected effect, and logs the result; queryable decision records retained for at least 30 days; unique agent identities and proof obtain, present, refresh, and denial behavior; conservative failure handling; and published evidence for the required Basic tests. |
-| **Standard** | Everything in Basic, plus a three-or-more-node Oracle mesh with 2-of-3 threshold signing; all six weighted Risk Factors and the independent Soul veto across three risk domains; velocity, lineage, Proof of Resilience, sponsorship, and federation behavior; five-tier and Soul enforcement with graceful degradation; tamper-evident Decision Geometry, audit queries, one-year decision retention, and seven-year Soul-veto retention; full trajectory behavior; automated key rotation; and published Standard test evidence. |
-| **Full** | Everything in Standard, plus at least five Oracle nodes across at least three regions, 3-of-5 threshold signing, real-time consensus, and sub-second proof refresh; redundant failover sensing and Indigenous Data Sovereignty controls; all-zone layered enforcement within the required latency; externally anchored, multi-region records with seven-year retention and forensic reconstruction; HSM-backed keys and complete identity, attestation, and extended-proof behavior; formal security review, penetration testing, incident-response and recovery procedures; and third-party certification. |
+| **Basic** | A Trust Oracle that computes trust and signs proofs that last at most 10 seconds, all five weighted Risk Factors, a Soul query for every action, an enforcement point that checks every protected request, and decision logging with a declared retention policy. |
+| **Standard** | Basic, plus an Oracle mesh of at least four members, 2-of-3 threshold signatures, a chained Flight Recorder with audit queries, full trajectory chains, and federation. |
+| **Full** | Standard, plus at least five geographically distributed Oracle nodes, 3-of-5 threshold signatures, external anchoring and multi-region replication of records, a formal security review, and penetration testing. |
 
-Service can reduce synchronous composition code; it does not satisfy or waive
-any conformance obligation. Package tests and released vectors establish only
-the named package behaviors. An unqualified Basic, Standard, or Full claim
-requires satisfying every applicable requirement and passing 100% of the
-required tests for that level. Under v2.1.0, documented deviations support
-only a clearly identified partial-compliance claim.
-
-The tagged v2.1.0 corpus has cross-document inconsistencies affecting level
-boundaries, including Basic inputs and Soul, recorder chaining, proof
-lifetimes, Standard HSM requirements, Full post-quantum timing, and the
-relationship between six weighted factors and the independent Soul veto.
-Upstream issues [#154](https://github.com/nmcitra/ktp-rfc/issues/154) and
-[#155](https://github.com/nmcitra/ktp-rfc/issues/155) propose a single Core
-semantic contract and component-scoped conformance claims. Until those
-proposals are adopted in an immutable specification, an application must
-assess the complete v2.1.0 tag, document its interpretations, and avoid
-representing this summary as certification evidence.
-
-> **Looking ahead (non-normative):** Upstream issue
-> [#182](https://github.com/nmcitra/ktp-rfc/issues/182) is an open proposal for
-> KTP v3.0.0 ("Ostrom"), with a planned—not committed—tag date of December 10,
-> 2026. Its proposed release set includes the still-open #154 and #155 work.
-> The tag is intended to wait until applicable review floors clear, required
-> pull requests are green, and required release evidence is complete. Until an
-> immutable v3 tag exists and these projects separately review and adopt it,
-> they remain pinned to KTP v2.1.0.
+Passing tests are evidence about the behavior they exercise. A Trust Proof is
+not permission to act.
 
 ## Install
 
-Python 3.11 or newer is required; the routinely tested support set is
-CPython 3.11 through 3.15. When version 2.1.0 appears on the
-[PyPI project page](https://pypi.org/project/kinetic-trust-service/), install
-it in a local virtual environment; its compatible Library dependency is
-installed automatically:
+Python 3.11 or newer is required. The routinely tested support set is
+CPython 3.11 through 3.15. Use sibling checkouts of both projects and run from
+the Service checkout:
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install 'kinetic-trust-service==2.1.0'
+.venv/bin/python -m pip install '../kinetic-trust-library[v3-proofs]' .
 ```
 
-For unreleased changes—or until the first release appears on PyPI—use sibling
-`kinetic-trust-service` and `kinetic-trust-library` checkouts. Run from the
-Service checkout, installing Library first:
+Library and Service share a `major.minor` series that follows the KTP release
+they implement. Patch versions advance independently.
+
+## Test a checkout
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install ../kinetic-trust-library
-.venv/bin/python -m pip install .
+PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -t . -v
 ```
 
-Library and Service package `major.minor` versions track the implemented KTP
-RFC series, while each package advances patch versions independently. Service
-2.1.0 depends on `kinetic-trust-library>=2.1.0,<2.2.0` and adds no other runtime
-dependencies or optional crypto dependency. Both packages remain pinned to the
-immutable KTP v2.1.0 specification tag; a package patch release does not imply
-a new KTP specification version.
-PyCA Cryptography is needed only when a consumer chooses Library's optional
-PyCA crypto adapter. The Python
-interpreter running the library is sufficient; no separate interpreter
-component is required.
+The suite issues, evaluates and records real v3 requests through the installed
+Library. Its evidence sources and clock are fixtures.
 
-## Direct evidence injection
+Maintainers preparing a package publication must follow the
+[PyPI release procedure](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/releasing.md).
+
+## Version 2.1 helpers
+
+These modules compose Library's KTP v2.1.0 evaluation. They do not evaluate v3
+requests. Import them from their own modules: the package root no longer exports
+them. The published 2.1 packages stay pinned to the immutable KTP v2.1.0 tag.
+
+### Direct evidence injection
 
 The product supplies `product_declarations`: a tuple of complete, product- or
 adapter-owned Library `ObservationDeclaration` values. These include source
@@ -140,7 +93,7 @@ evidence.
 from datetime import datetime, timezone
 
 from kinetic_trust_library.models.evidence import ObservationDeclaration
-from kinetic_trust_service import EvidenceHost, EvidenceQuery
+from kinetic_trust_service.evidence import EvidenceHost, EvidenceQuery
 
 
 class ProductEvidenceAdapter:
@@ -179,7 +132,7 @@ identifies an integration and is never inferred as a declaration's `source_id`.
 failure, raising `EvidenceAdapterError` with that adapter's ID. It provides no
 retry, evidence repair, or source-health inference.
 
-## One-evaluation issuance
+### One-evaluation issuance
 
 The product assembles a complete Library `EvaluationRequest` as `request`, a
 `ProofIntent` as `proof_intent`, and a configured Library `TrustProofs` facade as
@@ -190,7 +143,7 @@ requested lifetime; Library derives decision identity and issuance time from the
 evaluation and bounds expiry.
 
 ```python
-from kinetic_trust_service import (
+from kinetic_trust_service.issuance import (
     EvaluatedWithoutProof,
     IssuedProof,
     Issuer,
@@ -236,44 +189,6 @@ A Soul-clear evaluation can receive a proof even when Envelope supervision is
 returned records do not establish storage, acceptance, execution, or
 enforcement. The product decides whether and how to store results, recover
 from operational errors, enforce policy, or execute actions.
-
-## Ownership boundary
-
-Library owns RFC-faithful KTP-Core semantics, deterministic evaluation and proof
-rules, and the returned `DecisionRecord`. Service owns only replaceable synchronous
-composition. The product owns source authenticity/completeness,
-configuration/credentials, storage/retention/transport, retry/reconciliation,
-observability, deployment, execution, enforcement, and human interaction.
-
-Library provides independent Trajectory parsing and assessment; Service does
-not wrap it or operate a chain, and products may call Library directly.
-
-Service provides no network server, background process, discovery mechanism,
-configuration system, persistence, retry loop, or action execution. See
-[project terminology](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/CONTEXT.md)
-for the vocabulary and boundary.
-
-## Test a checkout
-
-The supported checkout test installs a wheel built from the Library checkout
-under review; it does not add sibling Library source to PYTHONPATH:
-
-    LIBRARY_CHECKOUT=/absolute/path/to/kinetic-trust-library
-    WORK_DIR=$(mktemp -d)
-    python3 -m venv "$WORK_DIR/venv"
-    "$WORK_DIR/venv/bin/python" -m pip install build==1.5.0
-    "$WORK_DIR/venv/bin/python" -m build --wheel \
-      --outdir "$WORK_DIR/library-dist" "$LIBRARY_CHECKOUT"
-    "$WORK_DIR/venv/bin/python" -m pip install --no-index --no-deps \
-      "$WORK_DIR/library-dist/kinetic_trust_library-2.1.0-py3-none-any.whl"
-    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src \
-      "$WORK_DIR/venv/bin/python" -m unittest discover -s tests -t . -v
-
-The suite does not require PyCA. Products choosing Library's optional PyCA
-provider install and test it separately.
-
-Maintainers preparing a package publication must follow the
-[PyPI release procedure](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/releasing.md).
 
 ## Contributing and security
 
