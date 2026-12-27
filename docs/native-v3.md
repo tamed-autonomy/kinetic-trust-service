@@ -54,7 +54,20 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
 * `PendingAction.dispatch(target, now=...)` evaluates again with the current
   source. Only a stable, current, request-bound result with the supported
   constraints can write. `Outcome.dispatched` reports the actual effect.
-  `recover_reports(target)` checks the local journal against stored effects.
+  `recover_reports(target, ledger=...)` checks the journal against the stored
+  effects and against its newest digest, which the replay database holds. It
+  raises when records are missing, changed, rebuilt or taken from another target.
+  Each dispatch runs the same check first, so an altered history also stops new
+  writes. Someone who can change or replace both databases can still rewrite
+  both. A target's writers usually need access to its directory, so keep the
+  replay database in a directory that they cannot change. Production needs an
+  anchor in separate custody.
+  The anchor belongs to the target's path. A target that was moved, opened through
+  another link or letter case, given extra tables or triggers, or written before
+  the anchor existed is refused. Use a new target path with the same replay
+  database. A new replay database would forget which requests were already used.
+  Neither file may use SQLite's WAL mode, because a crash could then commit one
+  without the other.
   A reservation survives a failed effect. Retry requires fresh identifiers.
 * These tools simulate a single-zone product with a clock at 1000, generated
   keys, modeled credentials, a fixed local report grant and optional loopback
@@ -62,6 +75,11 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   sources, policy, clock, key custody and target enforcement.
 
 The local profile refuses declared enclosures because it lacks authenticated
-parent evidence. It rechecks current margins with Library's envelope projector.
-Library still requires an unreleased geometry profile and can reject history
-that cannot be represented exactly on the wire. No fallback proof is issued.
+parent evidence. Library compares the live margin with the signed decision and
+returns `SOFTWARE_SUPERVISION_RAISED` when conditions have worsened. It returns
+`SOFTWARE_SOURCE_UNAVAILABLE` when the live source fails. Every denial at
+dispatch is recorded, unless the recorder itself refuses its history. A veto or
+outage during `prepare_action` raises `IssuanceFailure` and leaves no record. No
+fallback proof is issued.
+
+[Who owns each duty](duties.md) lists what your application must supply.

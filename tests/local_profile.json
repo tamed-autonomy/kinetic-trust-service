@@ -1,0 +1,277 @@
+{
+  "operation": {
+    "subject": "urn:ktp:requester:fixture",
+    "actor": "agent:guarantor:7gen:optimized:a1b2c3d4",
+    "audience": "urn:ktp:zone:fixture",
+    "operation": "urn:ktp:operation:append",
+    "resource": "urn:ktp:resource:report",
+    "parameters": {
+      "path": "/reports/2026",
+      "overwrite": false,
+      "format": "json"
+    },
+    "request_id": "operation-1",
+    "replay_domain": "urn:ktp:replay:epoch-1"
+  },
+  "deployment": {
+    "profile_id": "example-minimal",
+    "version": 2,
+    "risk_factors": {
+      "evidence_density": {
+        "signals": [
+          "soul.temporal.action_rate",
+          "relational.trust.outbound_mean"
+        ],
+        "aggregation": {
+          "method": "weighted_average",
+          "parameters": {
+            "weights": [
+              0.6,
+              0.4
+            ]
+          }
+        },
+        "weight": 0.29
+      },
+      "trust_trend": {
+        "signals": [
+          "soul.temporal.pattern_stability"
+        ],
+        "aggregation": {
+          "method": "weighted_average"
+        },
+        "weight": 0.18
+      },
+      "adversarial_pressure": {
+        "signals": [
+          "world.security.anomaly_score"
+        ],
+        "aggregation": {
+          "method": "max"
+        },
+        "weight": 0.24
+      },
+      "update_resistance": {
+        "signals": [
+          "soul.consistency.behavioral_drift_rate"
+        ],
+        "aggregation": {
+          "method": "weighted_average"
+        },
+        "weight": 0.12
+      },
+      "attestation_coverage": {
+        "signals": [
+          "body.hardware.bmc_reachable"
+        ],
+        "aggregation": {
+          "method": "min"
+        },
+        "weight": 0.17
+      }
+    },
+    "soul_veto": {
+      "frameworks": [
+        "example-sovereignty-registry"
+      ]
+    },
+    "demand_inputs": {
+      "moment_criticality": {
+        "supplier": "urn:ktp:supplier:calendar",
+        "supplier_profile": {
+          "id": "urn:ktp:supplier-profile:calendar-v1",
+          "digest": "sha256:83885c62a7e9c3ae469a260a50b15315f5ecac2f4940b19c8972dc998bfa1c69"
+        },
+        "unit": "urn:ktp:unit:criticality-0-1",
+        "range": [
+          0,
+          1
+        ],
+        "source": "urn:ktp:source:calendar",
+        "freshness": {
+          "clock": "authenticated-utc",
+          "basis": "observed_at",
+          "max_age_seconds": 60
+        },
+        "verification_profile": {
+          "id": "urn:ktp:verification:calendar-v1",
+          "digest": "sha256:466cbe590d3abdbbfd65ce30edad2df6773be467c5a8bb99b0bcbdd0b781c32c"
+        },
+        "authoritative_location": "demand-input-value-v1"
+      }
+    },
+    "feeds": {
+      "feed-01": {
+        "populates": [
+          "world.security.anomaly_score"
+        ]
+      }
+    },
+    "aliases": {
+      "business_hours_active": "time.window.business_hours_active"
+    },
+    "normalization": {
+      "world.security.anomaly_score": {
+        "method": "min-max",
+        "parameters": {
+          "source_range": [
+            0,
+            100
+          ]
+        }
+      },
+      "soul.temporal.pattern_stability": {
+        "method": "vendor-documented",
+        "parameters": {
+          "reference": "example"
+        }
+      },
+      "relational.trust.outbound_mean": {
+        "method": "min-max",
+        "parameters": {
+          "source_range": [
+            0,
+            1
+          ],
+          "edge_value_normalization": "declared with the edge value it averages \u2014 a derived statistic inherits the obligation of the quantity it summarizes"
+        }
+      }
+    },
+    "peer_share": 0,
+    "external_root": {
+      "hop_bound": 3,
+      "adjudicator": "example-adjudicator"
+    },
+    "boundary": {
+      "resources": [
+        "urn:ktp:resource:report"
+      ],
+      "entitled_subjects": [
+        "guarantor"
+      ],
+      "affected_outside": [
+        {
+          "class": "customer",
+          "review_route": "urn:review:customer"
+        }
+      ],
+      "jurisdictions": [
+        "test"
+      ],
+      "authority_limits": [
+        "test approved scope"
+      ]
+    },
+    "envelope_thresholds": {
+      "m_veto": 0.0,
+      "m_allow": 0.2
+    }
+  },
+  "human_profile": {
+    "profile_version": "ktp-human-eligibility-profile-v1",
+    "profile_id": "human-test",
+    "version": 2,
+    "conformance_level": 2,
+    "issuer_registry_digest": "sha256:7e4c6657246826323eae2f10fdb0603e77bc0be5b4a19e48c68b4949f59ba8e6",
+    "governance_authority_id": "governance",
+    "review_route_id": "review",
+    "retention_policy_id": "retention",
+    "operations": [
+      {
+        "operation_id": "urn:ktp:operation:append",
+        "scope": {
+          "zone_id": "zone:alpha",
+          "resource_id": "urn:ktp:resource:report",
+          "parameters_digest": "sha256:148470801b4656eb3231672b3a760ad5bae441d25fcb5bfd28b6e915a4eaedb7",
+          "purpose_id": "service-recovery"
+        },
+        "requirements": [
+          {
+            "requirement_id": "recovery-training",
+            "assessment_spec_digest": "sha256:feab92113bed0989e2e9062a8c049447388ebbcb9c48c3249c5d9747d039970d",
+            "issuer_ids": [
+              "qualified-issuer"
+            ],
+            "max_age_seconds": 300
+          },
+          {
+            "requirement_id": "current-assignment",
+            "assessment_spec_digest": "sha256:7947082929b6d4e61ae6cf5748206e1b720a123eb950cde8214bb84e1c250d42",
+            "issuer_ids": [
+              "qualified-issuer"
+            ],
+            "max_age_seconds": 300
+          }
+        ],
+        "grant_issuer_ids": [
+          "grant-authority"
+        ],
+        "allow_delegation": true
+      }
+    ]
+  },
+  "supplier_profile_payload": {
+    "id": "urn:ktp:supplier-profile:calendar-v1",
+    "unit": "urn:ktp:unit:criticality-0-1",
+    "range": [
+      0,
+      1
+    ],
+    "contract": "fixture calendar; no supplier formula specified"
+  },
+  "verification_profile_payload": {
+    "id": "urn:ktp:verification:calendar-v1",
+    "issuer_role": "demand-supplier",
+    "trusted_kid": "TEST-demand-supplier",
+    "purpose": "ktp-demand-input-test-v1",
+    "source": "urn:ktp:source:calendar",
+    "provenance_required": true
+  },
+  "proof_id": "proof-1",
+  "action_class": "Write (logs)",
+  "classifier": {
+    "id": "urn:ktp:classifier:report",
+    "version": "test",
+    "unit": "urn:ktp:unit:action-risk-points",
+    "formula": "constant report demand",
+    "value": 24
+  },
+  "geometry_profile": {
+    "id": "urn:ktp:profile:geometry-v1-draft",
+    "release": "v3.0.0",
+    "evaluator": "urn:ktp:evaluator:local",
+    "input_order": "layer-then-name-v1",
+    "numeric_convention": "exact-decimal-boundaries-binary64-margin-v1",
+    "constraint_policy": "retain-grant-and-prior-v1",
+    "sources": {
+      "soul": "urn:test:source:soul",
+      "core": "urn:test:source:core",
+      "environment": "urn:test:source:environment",
+      "demand": "urn:test:source:demand",
+      "authority": "urn:test:source:authority"
+    },
+    "magnitudes": {
+      "max_calls": {
+        "unit": "calls",
+        "direction": "maximum"
+      }
+    },
+    "thresholds": {
+      "assisted_floor": 0.05,
+      "metacognitive_floor": 0.1
+    }
+  },
+  "authority": {
+    "prior": {
+      "state": "observed",
+      "supervision": "stable",
+      "ceilings": {}
+    },
+    "grant": {
+      "state": "observed",
+      "ceilings": {
+        "max_calls": 8
+      }
+    }
+  }
+}

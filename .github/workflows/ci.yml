@@ -34,7 +34,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: tamed-autonomy/kinetic-trust-library
-          ref: 1b82ec8499bed963c75ec2658f283e2e4cefb493
+          ref: 856357de70c4733d917614054609bd56c089662e
           path: _library
           persist-credentials: false
       - name: Install build frontend
@@ -44,8 +44,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/library-dist"
           python -m build --wheel --outdir "$RUNNER_TEMP/library-dist" _library
           test -f "$RUNNER_TEMP/library-dist/kinetic_trust_library-3.0.0.dev0-py3-none-any.whl"
-          python -m pip install --no-index --no-deps \
-            "$RUNNER_TEMP/library-dist/kinetic_trust_library-3.0.0.dev0-py3-none-any.whl"
+          python -m pip install \
+            "$RUNNER_TEMP/library-dist/kinetic_trust_library-3.0.0.dev0-py3-none-any.whl[v3-proofs]"
       - name: Run Service tests
         run: PYTHONPATH=src python -m unittest discover -s tests -t . -v
 
@@ -67,7 +67,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: tamed-autonomy/kinetic-trust-library
-          ref: 1b82ec8499bed963c75ec2658f283e2e4cefb493
+          ref: 856357de70c4733d917614054609bd56c089662e
           path: _library
           persist-credentials: false
       - name: Install build frontend

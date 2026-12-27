@@ -2,24 +2,92 @@
 
 import hashlib
 import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 
 import rfc8785
 
+REPORT_TABLE = """
+    CREATE TABLE IF NOT EXISTS report (
+        replay_domain TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        PRIMARY KEY (replay_domain, request_id)
+    )
+"""
+_RECORD_TABLE = """
+    CREATE TABLE IF NOT EXISTS flight_record (
+        sequence INTEGER PRIMARY KEY,
+        previous_digest TEXT,
+        record_digest TEXT NOT NULL,
+        record_bytes BLOB NOT NULL
+    )
+"""
+_SCHEMA = "SELECT type, name, tbl_name, sql FROM main.sqlite_master ORDER BY name"
+
+
+class _Connection(sqlite3.Connection):
+    """A connection that remembers which target the caller asked for."""
+
+    target: str
+
 
 class FlightRecorder:
-    """Record decisions and local effects in the target's transaction."""
+    """Record decisions and local effects in the target's transaction.
+
+    The digest chain shows edits and gaps. It cannot show a shortened or rebuilt
+    history, because whoever can write the target can recompute the chain. So
+    each target's newest sequence and digest also go to ``anchor``, a database
+    that the target's writers must not control. SQLite commits both files
+    together while neither uses WAL mode, so WAL is refused.
+
+    Every dispatch checks the whole history first. That suits this example. A
+    long-lived recorder needs verified checkpoints instead.
+    """
+
+    def __init__(self, anchor):
+        self.anchor = Path(anchor).resolve()
+
+    def connect(self, database, *, create=True):
+        """Open the target with its anchor attached to the same transactions."""
+        named = Path(database)
+        database = named.resolve()
+        if database == self.anchor:
+            raise ValueError("Flight Recorder needs an anchor outside its target")
+        mode = "?mode=rwc" if create else "?mode=rw"
+        connection = sqlite3.connect(
+            database.as_uri() + mode, uri=True, factory=_Connection
+        )
+        # Key the anchor by the caller's path. The target's writers control its
+        # contents and could replace the file itself with a link.
+        connection.target = str(named.parent.resolve() / named.name)
+        try:
+            connection.execute(
+                "ATTACH DATABASE ? AS anchor", (self.anchor.as_uri() + mode,)
+            )
+            for name in ("main", "anchor"):
+                ((journal,),) = connection.execute(f"PRAGMA {name}.journal_mode")
+                if journal == "wal":
+                    raise RuntimeError(
+                        "Flight Recorder cannot commit both files together in WAL mode"
+                    )
+        except (sqlite3.Error, RuntimeError):
+            connection.close()
+            raise
+        return connection
 
     def install(self, connection):
         connection.execute("""
-            CREATE TABLE IF NOT EXISTS flight_record (
-                sequence INTEGER PRIMARY KEY,
-                previous_digest TEXT,
-                record_digest TEXT NOT NULL,
-                record_bytes BLOB NOT NULL
+            CREATE TABLE IF NOT EXISTS anchor.flight_head (
+                target TEXT PRIMARY KEY,
+                sequence INTEGER NOT NULL,
+                record_digest TEXT NOT NULL
             )
         """)
+        connection.execute(_RECORD_TABLE)
 
     def record(self, connection, result, *, operation, now, outcome):
+        """Append one decision. Call ``recover`` first, in the same transaction."""
         previous = connection.execute(
             "SELECT sequence, record_digest FROM flight_record ORDER BY sequence DESC LIMIT 1"
         ).fetchone()
@@ -39,6 +107,7 @@ class FlightRecorder:
                 "supervision": result.supervision,
                 "expires_at": result.expires_at,
                 "outcome": outcome,
+                "checks_not_installed": list(result.checks_not_installed),
                 "request_digest": self._digest(association.canonical_request_bytes),
                 "proof_digest": self._digest(
                     association.compact_proof.encode("ascii")
@@ -54,9 +123,22 @@ class FlightRecorder:
             "INSERT INTO flight_record VALUES (?, ?, ?, ?)",
             (sequence, previous_digest, self._digest(raw), raw),
         )
+        connection.execute(
+            """INSERT INTO anchor.flight_head VALUES (?, ?, ?)
+               ON CONFLICT (target) DO UPDATE SET
+               sequence=excluded.sequence, record_digest=excluded.record_digest""",
+            (connection.target, sequence, self._digest(raw)),
+        )
 
     def recover(self, connection):
         """Rebuild the local effect view and require it to match persisted rows."""
+        try:
+            return self._recover(connection)
+        except (ValueError, KeyError, TypeError) as error:
+            raise RuntimeError("Flight Recorder holds an unreadable record") from error
+
+    def _recover(self, connection):
+        self._check_schema(connection)
         previous = None
         records, committed = [], set()
         for sequence, previous_digest, digest, raw in connection.execute(
@@ -79,10 +161,28 @@ class FlightRecorder:
                 committed.add(key)
             records.append(record)
             previous = digest
-        actual = set(connection.execute("SELECT replay_domain, request_id FROM report"))
-        if actual != committed:
+        self._check_anchor(connection, (len(records), previous) if records else None)
+        actual = list(connection.execute("SELECT replay_domain, request_id FROM report"))
+        if len(actual) != len(committed) or set(actual) != committed:
             raise RuntimeError("Flight Recorder does not match the target")
         return records
+
+    @staticmethod
+    def _check_schema(connection):
+        """Refuse views, triggers or other tables that could disguise a change."""
+        with closing(sqlite3.connect(":memory:")) as expected:
+            expected.execute(REPORT_TABLE)
+            expected.execute(_RECORD_TABLE)
+            if list(connection.execute(_SCHEMA)) != list(expected.execute(_SCHEMA)):
+                raise RuntimeError("Flight Recorder target has an unexpected schema")
+
+    def _check_anchor(self, connection, head):
+        anchored = connection.execute(
+            "SELECT sequence, record_digest FROM anchor.flight_head WHERE target=?",
+            (connection.target,),
+        ).fetchone()
+        if anchored != head:
+            raise RuntimeError("Flight Recorder history does not match its anchor")
 
     @staticmethod
     def _text(raw):

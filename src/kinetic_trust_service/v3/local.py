@@ -6,6 +6,7 @@ credentials, simulated source authentication or local grants in production.
 
 import hashlib
 import json
+import logging
 import subprocess
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -49,6 +50,8 @@ __all__ = [
     "recover_reports",
 ]
 
+_LOG = logging.getLogger("kinetic_trust_service.v3")
+
 
 class IssuanceFailure(ValueError):
     """Local evidence could not produce a verified proof."""
@@ -74,12 +77,18 @@ class Outcome:
     assurance: str | None
 
 
-def recover_reports(database: Path):
-    import sqlite3
+def recover_reports(database: Path, *, ledger: Path):
+    """Return the target's records once they match its effects and the ledger.
+
+    ``ledger`` is the replay database that the target's actions used. It holds
+    the newest record digest, so a shortened or rebuilt history raises.
+    """
     from contextlib import closing
 
-    with closing(sqlite3.connect(database)) as db:
-        return FlightRecorder().recover(db)
+    recorder = FlightRecorder(ledger)
+    with closing(recorder.connect(database, create=False)) as db:
+        db.execute("BEGIN")
+        return recorder.recover(db)
 
 
 @dataclass(frozen=True)
@@ -87,6 +96,7 @@ class PendingAction:
     """Each dispatch goes through a fresh receiver check and shared reservation."""
 
     invocation: Invocation
+    _ledger: Path
     _evaluate: Callable
     _carrier: str | None
 
@@ -120,7 +130,9 @@ class PendingAction:
                     raise RuntimeError("Carrier binding lost")
         else:
             result = receive(self.invocation)
-        report = ReportTarget(target, self.invocation.request_bytes, FlightRecorder())
+        report = ReportTarget(
+            target, self.invocation.request_bytes, FlightRecorder(self._ledger)
+        )
         written = report.dispatch(result, now=now)
         return Outcome(
             written,
@@ -220,11 +232,33 @@ def prepare_action(
     operation = inputs["operation"]
     readiness = install_readiness(inputs, level, algorithm)
     pv, signer, kid = oracle.install(operation, algorithm)
-    software, bv = install_sources(inputs, algorithm, readiness.digest, read)
+    failures = []
+
+    def observe():
+        try:
+            return read()
+        except ValidationError:
+            raise
+        except Exception as error:
+            failures.append(type(error).__name__)
+            raise
+
+    software, bv = install_sources(inputs, algorithm, readiness.digest, observe)
+    computed = None
     try:
-        core, context, standing = software.compute(
-            rfc8785.dumps(operation), evaluated_at=1000
-        )
+        computed = software.compute(rfc8785.dumps(operation), evaluated_at=1000)
+    except ValidationError as exc:
+        raise IssuanceFailure(str(exc)) from exc
+    except Exception:
+        # Library handles a source failure at dispatch. Other errors are defects.
+        if not failures:
+            raise
+    if computed is None:
+        # Raised here so that no traceback carries the source's private message.
+        _LOG.warning("software source is unavailable: %s", failures[0])
+        raise IssuanceFailure("source unavailable")
+    core, context, standing = computed
+    try:
         metadata = rfc8785.dumps(
             dict(
                 iss=oracle.issuer,
@@ -402,4 +436,4 @@ def prepare_action(
             native, received, now=now, clock_healthy=clock_healthy
         )
 
-    return PendingAction(invocation, receive, carrier)
+    return PendingAction(invocation, ledger, receive, carrier)

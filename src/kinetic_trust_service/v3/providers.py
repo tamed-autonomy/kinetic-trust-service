@@ -4,7 +4,6 @@ import json
 
 import rfc8785
 from kinetic_trust_library import ValidationError
-from kinetic_trust_library.v3 import NativeEnvelopeThresholds, project_native_envelope
 
 
 def install_sources(inputs, algorithm, digest, read):
@@ -146,31 +145,13 @@ def install_sources(inputs, algorithm, digest, read):
 
     deployment_bytes = rfc8785.dumps(deployment)
 
-    bands = inputs["geometry_profile"]["thresholds"]
-    limits = deployment["envelope_thresholds"]
-    thresholds = NativeEnvelopeThresholds(
-        limits["m_veto"],
-        bands["assisted_floor"],
-        bands["metacognitive_floor"],
-        limits["m_allow"],
-    )
-
     class Software:
         def assess(self, operation_bytes, *, evaluated_at):
             core, _, _ = self.compute(operation_bytes, evaluated_at=evaluated_at)
-            # A stored stable decision cannot authorize a newly restricted operation.
-            # Leave Soul and the actual action tier to the native evaluator.
-            if core.capacity is not None:
-                live = project_native_envelope(core.capacity, thresholds=thresholds)
-                if live.supervision != "stable":
-                    raise ValidationError("current operation requires more supervision")
             return core, inputs["action_class"]
 
         def compute(self, operation_bytes, *, evaluated_at):
-            try:
-                snapshot = read()
-            except OSError as exc:
-                raise ValidationError("source unavailable") from exc
+            snapshot = read()
             actual_operation = json.loads(operation_bytes)
             roots = select_assessed_roots(
                 (),
