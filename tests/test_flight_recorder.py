@@ -103,6 +103,52 @@ class FlightRecorderTests(LocalCase):
                 self.refused()
         self.assertEqual(len(self.recover(other)), 1)
 
+    def test_duplicate_effects_cannot_hide_behind_one_record(self):
+        """Hiding the unique index lets a writer repeat an effect."""
+        with closing(sqlite3.connect(self.target)) as db:
+            schema = list(db.execute("SELECT * FROM sqlite_master WHERE tbl_name='report'"))
+        remove = ("DELETE FROM sqlite_master WHERE tbl_name='report'",)
+        add = "INSERT INTO sqlite_master VALUES (?, ?, ?, ?, ?)"
+        ((page,),) = [row[3:4] for row in schema if row[0] == "table"]
+        plain = "CREATE TABLE report (replay_domain, request_id)"
+        self.edit(
+            ("PRAGMA writable_schema=ON",),
+            remove,
+            (add, ("table", "report", "report", page, plain)),
+        )
+        self.edit(("INSERT INTO report SELECT * FROM report",))
+        self.edit(
+            ("PRAGMA writable_schema=ON",), remove, *((add, row) for row in schema)
+        )
+        self.assertEqual(self.written(), ["one", "one"])
+        self.refused()
+
+    def test_target_holds_only_the_expected_tables(self):
+        """A view or trigger could answer the recorder and the reader differently."""
+        intact = copy(self.target, self.root / "intact.sqlite")
+        view = """CREATE VIEW report AS SELECT replay_domain, request_id FROM effects"""
+        for name, statements in {
+            "view": ("ALTER TABLE report RENAME TO effects", view),
+            "definition": (
+                "ALTER TABLE report RENAME TO effects",
+                """CREATE TABLE report (replay_domain TEXT NOT NULL,
+                   request_id TEXT NOT NULL COLLATE NOCASE,
+                   PRIMARY KEY (replay_domain, request_id))""",
+                "INSERT INTO report SELECT * FROM effects",
+                "DROP TABLE effects",
+            ),
+            "trigger": (
+                """CREATE TRIGGER extra AFTER INSERT ON flight_record
+                   BEGIN SELECT 1; END""",
+            ),
+        }.items():
+            with self.subTest(changed=name):
+                copy(intact, self.target)
+                self.edit(*((statement,) for statement in statements))
+                self.refused()
+        copy(intact, self.target)
+        self.assertEqual(len(self.recover()), 2)
+
     def test_target_cannot_be_replaced_by_a_link(self):
         used, fresh = self.root / "used.sqlite", self.root / "fresh.sqlite"
         self.action("other").dispatch(used, now=1000)
@@ -114,6 +160,7 @@ class FlightRecorderTests(LocalCase):
                 self.refused()
 
     def test_altered_older_history_stops_the_next_dispatch(self):
+        intact = copy(self.target, self.root / "intact.sqlite")
         for name, statements in {
             "oldest record and its effect": (
                 "DELETE FROM flight_record WHERE sequence=1",
@@ -134,11 +181,10 @@ class FlightRecorderTests(LocalCase):
             ),
         }.items():
             with self.subTest(changed=name):
-                intact = self.root / "intact.sqlite"
-                copy(self.target, intact)
+                copy(intact, self.target)
                 self.edit(*((statement,) for statement in statements))
                 self.refused()
-                copy(intact, self.target)
+        copy(intact, self.target)
         self.assertEqual(len(self.recover()), 2)
 
     def test_wal_mode_is_refused_because_it_splits_the_commit(self):

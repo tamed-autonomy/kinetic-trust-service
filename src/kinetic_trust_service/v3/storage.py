@@ -4,6 +4,8 @@ import json
 import sqlite3
 from contextlib import closing
 
+from .flight_recorder import REPORT_TABLE
+
 __all__ = ["ReplayLedger", "ReportTarget"]
 
 
@@ -69,14 +71,7 @@ class ReportTarget:
         self.allowed_request = allowed_request
         self.recorder = recorder
         with closing(self._connect()) as connection, connection:
-            connection.execute("""
-                CREATE TABLE IF NOT EXISTS report (
-                    replay_domain TEXT NOT NULL,
-                    request_id TEXT NOT NULL,
-                    PRIMARY KEY (replay_domain, request_id)
-                )
-            """)
-
+            connection.execute(REPORT_TABLE)
             if self.recorder is not None:
                 self.recorder.install(connection)
 

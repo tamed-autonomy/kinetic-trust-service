@@ -58,12 +58,16 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   effects and against its newest digest, which the replay database holds. It
   raises when records are missing, changed, rebuilt or taken from another target.
   Each dispatch runs the same check first, so an altered history also stops new
-  writes. Someone who can write both databases can still rewrite both, so
-  production needs an anchor in separate custody.
+  writes. Someone who can change or replace both databases can still rewrite
+  both. A target's writers usually need access to its directory, so keep the
+  replay database in a directory that they cannot change. Production needs an
+  anchor in separate custody.
   The anchor belongs to the target's path. A target that was moved, opened through
-  another link or letter case, or written before the anchor existed is refused.
-  Use a new target and ledger instead. Neither file may use SQLite's WAL mode,
-  because a crash could then commit one without the other.
+  another link or letter case, given extra tables or triggers, or written before
+  the anchor existed is refused. Use a new target path with the same replay
+  database. A new replay database would forget which requests were already used.
+  Neither file may use SQLite's WAL mode, because a crash could then commit one
+  without the other.
   A reservation survives a failed effect. Retry requires fresh identifiers.
 * These tools simulate a single-zone product with a clock at 1000, generated
   keys, modeled credentials, a fixed local report grant and optional loopback

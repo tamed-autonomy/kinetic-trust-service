@@ -3,9 +3,27 @@
 import hashlib
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import rfc8785
+
+REPORT_TABLE = """
+    CREATE TABLE IF NOT EXISTS report (
+        replay_domain TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        PRIMARY KEY (replay_domain, request_id)
+    )
+"""
+_RECORD_TABLE = """
+    CREATE TABLE IF NOT EXISTS flight_record (
+        sequence INTEGER PRIMARY KEY,
+        previous_digest TEXT,
+        record_digest TEXT NOT NULL,
+        record_bytes BLOB NOT NULL
+    )
+"""
+_SCHEMA = "SELECT type, name, tbl_name, sql FROM main.sqlite_master ORDER BY name"
 
 
 class _Connection(sqlite3.Connection):
@@ -66,14 +84,7 @@ class FlightRecorder:
                 record_digest TEXT NOT NULL
             )
         """)
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS flight_record (
-                sequence INTEGER PRIMARY KEY,
-                previous_digest TEXT,
-                record_digest TEXT NOT NULL,
-                record_bytes BLOB NOT NULL
-            )
-        """)
+        connection.execute(_RECORD_TABLE)
 
     def record(self, connection, result, *, operation, now, outcome):
         """Append one decision. Call ``recover`` first, in the same transaction."""
@@ -127,6 +138,7 @@ class FlightRecorder:
             raise RuntimeError("Flight Recorder holds an unreadable record") from error
 
     def _recover(self, connection):
+        self._check_schema(connection)
         previous = None
         records, committed = [], set()
         for sequence, previous_digest, digest, raw in connection.execute(
@@ -150,10 +162,19 @@ class FlightRecorder:
             records.append(record)
             previous = digest
         self._check_anchor(connection, (len(records), previous) if records else None)
-        actual = set(connection.execute("SELECT replay_domain, request_id FROM report"))
-        if actual != committed:
+        actual = list(connection.execute("SELECT replay_domain, request_id FROM report"))
+        if len(actual) != len(committed) or set(actual) != committed:
             raise RuntimeError("Flight Recorder does not match the target")
         return records
+
+    @staticmethod
+    def _check_schema(connection):
+        """Refuse views, triggers or other tables that could disguise a change."""
+        with closing(sqlite3.connect(":memory:")) as expected:
+            expected.execute(REPORT_TABLE)
+            expected.execute(_RECORD_TABLE)
+            if list(connection.execute(_SCHEMA)) != list(expected.execute(_SCHEMA)):
+                raise RuntimeError("Flight Recorder target has an unexpected schema")
 
     def _check_anchor(self, connection, head):
         anchored = connection.execute(
