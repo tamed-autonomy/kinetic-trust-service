@@ -232,17 +232,30 @@ def prepare_action(
     operation = inputs["operation"]
     readiness = install_readiness(inputs, level, algorithm)
     pv, signer, kid = oracle.install(operation, algorithm)
-    software, bv = install_sources(inputs, algorithm, readiness.digest, read)
+    failures = []
+
+    def observe():
+        try:
+            return read()
+        except ValidationError:
+            raise
+        except Exception as error:
+            failures.append(type(error).__name__)
+            raise
+
+    software, bv = install_sources(inputs, algorithm, readiness.digest, observe)
     computed = None
     try:
         computed = software.compute(rfc8785.dumps(operation), evaluated_at=1000)
     except ValidationError as exc:
         raise IssuanceFailure(str(exc)) from exc
-    except Exception as error:
-        # Library treats a live source failure the same way at dispatch.
-        _LOG.warning("software source is unavailable: %s", type(error).__name__)
+    except Exception:
+        # Library handles a source failure at dispatch. Other errors are defects.
+        if not failures:
+            raise
     if computed is None:
         # Raised here so that no traceback carries the source's private message.
+        _LOG.warning("software source is unavailable: %s", failures[0])
         raise IssuanceFailure("source unavailable")
     core, context, standing = computed
     try:

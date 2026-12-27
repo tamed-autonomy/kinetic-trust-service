@@ -164,6 +164,11 @@ class LocalEvaluationTests(LocalCase):
             self.assertIsNone(failed.exception.__context__)
             self.assertIn(failure.__name__, logged.output[0])
 
+    def test_configuration_mistake_is_not_reported_as_a_source_outage(self):
+        del self.profile["deployment"]["external_root"]["hop_bound"]
+        with self.assertRaisesRegex(KeyError, "hop_bound"):
+            self.action()
+
     def test_signing_failure_is_not_reported_as_a_source_outage(self):
         oracle = local.LocalOracle()
         install = oracle.install
