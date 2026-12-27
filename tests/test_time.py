@@ -1,23 +1,34 @@
 """Every deadline follows the installed clock, from issuance to the write."""
 
 import os
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
+from time import sleep
 from unittest import main, skipUnless
+from unittest.mock import patch
 
 from kinetic_trust_service.v3 import local
+from kinetic_trust_service.v3.flight_recorder import FlightRecorder
 from tests.test_local_v3 import LocalCase
 
 FROST = os.environ.get("KTP_FROST_TOOLS")
 
 
 class DeadlineTests(LocalCase):
+    def begin(self, start=1000):
+        """Start a new clock with a new target, whose history it cannot precede."""
+        self.clock = local.SimulatedClock(start)
+        self.target = self.root / f"target-{len(list(self.root.iterdir()))}.sqlite"
+
     def test_action_works_until_its_earliest_deadline(self):
         """The local evaluation profile lasts six seconds, the proof eight."""
         cases = [(False, 1000, waited) for waited in range(6)]
         cases += [(True, 1000, 1), (True, 1000, 5), (False, 1_800_000_000, 5)]
         for cross_zone, start, waited in cases:
             with self.subTest(cross_zone=cross_zone, start=start, waited=waited):
-                self.clock = local.SimulatedClock(start)
+                self.begin(start)
                 action = self.action(
                     f"act-{cross_zone}-{start}-{waited}", cross_zone=cross_zone
                 )
@@ -34,7 +45,7 @@ class DeadlineTests(LocalCase):
             (100, "RB_PROOF", "TP_TIME"),
         ):
             with self.subTest(waited=waited):
-                self.clock = local.SimulatedClock(1000)
+                self.begin()
                 action = self.action(f"late-{waited}")
                 self.clock.advance(waited)
                 outcome = action.dispatch(self.target)
@@ -43,7 +54,7 @@ class DeadlineTests(LocalCase):
                     (False, reason, proof_reason),
                 )
                 self.assertEqual(self.recover()[-1]["reason"], reason)
-        self.assertEqual(self.written(), [])
+                self.assertEqual(self.written(), [])
 
     def test_an_expired_carrier_is_refused_and_recorded(self):
         action = self.action(cross_zone=True)
@@ -79,7 +90,7 @@ class DeadlineTests(LocalCase):
         ):
             for waited in range(6):
                 with self.subTest(level=level, waited=waited):
-                    self.clock = local.SimulatedClock(1000)
+                    self.begin()
                     action = self.action(
                         f"threshold-{level}-{waited}",
                         oracle=local.LocalOracle(level, clock=self.clock),
@@ -96,7 +107,7 @@ class DeadlineTests(LocalCase):
             for fault in ("missing", "swapped"):
                 for waited in (0, 3):
                     with self.subTest(level=level, fault=fault, waited=waited):
-                        self.clock = local.SimulatedClock(1000)
+                        self.begin()
                         action = self.action(
                             f"fault-{level}-{fault}-{waited}",
                             oracle=local.LocalOracle(level, clock=self.clock),
@@ -108,6 +119,101 @@ class DeadlineTests(LocalCase):
                             action.dispatch(self.target).reason,
                             "READINESS_THRESHOLD_UNVERIFIED",
                         )
+
+
+class WriteTests(LocalCase):
+    """The target reads the clock again once nothing else can delay its write."""
+
+    delay = 0
+
+    def setUp(self):
+        super().setUp()
+        self.action("first").dispatch(self.target)
+
+    def read(self):
+        self.clock.advance(self.delay)
+        return super().read()
+
+    def dispatch(self, action, change):
+        """Change the clock after the target is locked and before it writes."""
+        recover = FlightRecorder.recover
+
+        def during(recorder, connection):
+            change()
+            return recover(recorder, connection)
+
+        with patch.object(FlightRecorder, "recover", during):
+            return action.dispatch(self.target)
+
+    def refused(self, outcome, reason):
+        self.assertEqual(
+            (outcome.dispatched, outcome.reason, outcome.supervision),
+            (False, reason, "silent_veto"),
+        )
+        record = self.recover()[-1]
+        self.assertEqual((record["outcome"], record["reason"]), ("denied", reason))
+        self.assertEqual(self.written(), ["first"])
+        return record
+
+    def test_write_within_the_deadline_may_follow_the_check(self):
+        outcome = self.dispatch(self.action("second"), lambda: self.clock.advance(5))
+        self.assertTrue(outcome.dispatched)
+        self.assertEqual(self.recover()[-1]["recorded_at"], 1005)
+
+    def test_write_at_or_after_expiry_is_refused(self):
+        for waited in (6, 100):
+            with self.subTest(waited=waited):
+                action = self.action(f"late-{waited}")
+                start = self.clock.time
+                outcome = self.dispatch(action, lambda: self.clock.advance(waited))
+                record = self.refused(outcome, "NATIVE_EVALUATION_EXPIRED")
+                self.assertEqual(record["recorded_at"], start + waited)
+
+    def test_time_spent_waiting_for_the_target_counts(self):
+        action = self.action("second")
+        with (
+            closing(sqlite3.connect(self.target, isolation_level=None)) as other,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            other.execute("BEGIN IMMEDIATE")
+            waiting = pool.submit(action.dispatch, self.target)
+            sleep(0.5)
+            self.assertFalse(waiting.done())
+            self.clock.advance(100)
+            other.execute("ROLLBACK")
+            self.refused(waiting.result(), "NATIVE_EVALUATION_EXPIRED")
+
+    def test_time_spent_evaluating_counts(self):
+        action = self.action("second")
+        self.delay = 100
+        self.refused(action.dispatch(self.target), "NATIVE_EVALUATION_EXPIRED")
+
+    def test_untrusted_clock_at_the_write_is_refused(self):
+        def fails():
+            self.clock.healthy = False
+
+        def goes_back():
+            self.clock.advance(-1)
+
+        for name, change in (("fails", fails), ("goes-back", goes_back)):
+            with self.subTest(clock=name):
+                self.clock = local.SimulatedClock(1000)
+                action = self.action(name)
+                record = self.refused(self.dispatch(action, change), "CLOCK_UNTRUSTED")
+                self.assertIs(record["clock_healthy"], False)
+
+    def test_rollback_does_not_restore_an_expired_action(self):
+        action = self.action("second")
+        self.clock.advance(100)
+        self.refused(action.dispatch(self.target), "RB_PROOF")
+        self.clock.advance(-100)
+        self.refused(action.dispatch(self.target), "RB_PROOF")
+
+    def test_clock_behind_the_recorded_history_is_refused(self):
+        """A restarted product forgets its clock, but its records remain."""
+        self.clock = local.SimulatedClock(999)
+        outcome = self.action("second").dispatch(self.target)
+        self.refused(outcome, "CLOCK_UNTRUSTED")
 
 
 if __name__ == "__main__":

@@ -4,9 +4,13 @@ import json
 import sqlite3
 from contextlib import closing
 
+from .clock import ClockReading
 from .flight_recorder import REPORT_TABLE
+from .refusal import refuse
 
 __all__ = ["ReplayLedger", "ReportTarget"]
+
+_VALID = "NATIVE_PREREQUISITES_VALID"
 
 
 class ReplayLedger:
@@ -63,6 +67,13 @@ class ReplayLedger:
             return "RB_REPLAY_STATE"
 
 
+def _is_current(result, now):
+    """Allow time to pass between the check and the write, up to the expiry."""
+    return result.expires_at is not None and (
+        result.checked_at <= now < result.expires_at
+    )
+
+
 class ReportTarget:
     """Local report target with durable, atomic duplicate admission."""
 
@@ -89,11 +100,9 @@ class ReportTarget:
 
     def _permits(self, result, now):
         if (
-            result.reason != "NATIVE_PREREQUISITES_VALID"
+            result.reason != _VALID
             or result.supervision != "stable"
-            or result.checked_at != now
-            or result.expires_at is None
-            or now >= result.expires_at
+            or not _is_current(result, now)
             or result.association.canonical_request_bytes != self.allowed_request
         ):
             return False
@@ -106,17 +115,34 @@ class ReportTarget:
         raw = result.tightened_constraints_bytes
         return raw is not None and json.loads(raw) == expected_constraints
 
-    def dispatch(self, result, *, now):
-        allowed = self._permits(result, now)
-        if not allowed and self.recorder is None:
-            return False
+    @staticmethod
+    def _read(clock, records):
+        """Distrust a clock that is behind the history: it was set back."""
+        reading = clock.read()
+        known = (r["recorded_at"] for r in records if r.get("clock_healthy"))
+        if reading.time < max(known, default=0):
+            return ClockReading(reading.time, False)
+        return reading
+
+    def dispatch(self, result, *, clock):
+        """Write once, if ``result`` still holds when the write can happen.
+
+        Return whether it wrote, and the decision it recorded.
+        """
         request = json.loads(self.allowed_request)
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            if self.recorder is not None:
-                self.recorder.recover(connection)
+            records = [] if self.recorder is None else self.recorder.recover(connection)
+            # Nothing slow may follow this reading. Waiting for the lock and
+            # checking the history both take time that counts against the expiry.
+            reading = self._read(clock, records)
+            if result.reason == _VALID:
+                if not reading.healthy:
+                    result = refuse(result, "CLOCK_UNTRUSTED")
+                elif not _is_current(result, reading.time):
+                    result = refuse(result, "NATIVE_EVALUATION_EXPIRED")
             outcome = "denied"
-            if allowed:
+            if self._permits(result, reading.time):
                 inserted = connection.execute(
                     """INSERT INTO report (replay_domain, request_id) VALUES (?, ?)
                        ON CONFLICT (replay_domain, request_id) DO NOTHING""",
@@ -125,6 +151,10 @@ class ReportTarget:
                 outcome = "appended" if inserted.rowcount == 1 else "duplicate"
             if self.recorder is not None:
                 self.recorder.record(
-                    connection, result, operation=request, now=now, outcome=outcome
+                    connection,
+                    result,
+                    operation=request,
+                    reading=reading,
+                    outcome=outcome,
                 )
-            return outcome == "appended"
+            return outcome == "appended", result

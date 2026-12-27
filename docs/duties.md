@@ -19,7 +19,7 @@ packages**. None of them means the `kinetic-trust-service` package.
 | Hold signing keys, rotate them and revoke old ones | [usage: Live proof keys and rotation][usage] | `LocalOracle`, with keys in memory |
 | Reserve each request and proof ID once, in durable state shared by every receiver | [evaluation: Flow, step 7][evaluation] | `ReplayLedger`, one SQLite file per replay domain |
 | Intercept every protected request and refuse it unless a current decision allows it | [usage: Installed graph][usage] | `ReportTarget` checks one kind of write |
-| Commit the effect only while its grant, constraints and deadline still hold | [usage: release checks][usage] | `ReportTarget` checks supervision, constraints and deadline, then writes in one SQLite transaction. The grant is a fixture. |
+| Commit the effect only while its grant, constraints and deadline still hold | [usage: release checks][usage] | `ReportTarget` locks its database, reads the clock again, checks supervision, constraints and deadline, and writes in the same SQLite transaction. The grant is a fixture. |
 | Record every decision, including refusals and source outages | [evaluation: Source outages][evaluation] | `FlightRecorder`, for decisions at dispatch. A refused issuance raises `IssuanceFailure` and is not recorded. |
 | Name the optional checks that were not installed | [evaluation: Checks that were not installed][evaluation] | `checks_not_installed` in each flight record |
 | Keep the newest record digest where the recorded system cannot change it | [KTP-AUDIT, Tamper Detection][audit] | An anchor in the replay database. Production needs separate custody. |

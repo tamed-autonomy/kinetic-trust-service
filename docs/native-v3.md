@@ -75,6 +75,10 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   caller. An action works from issuance until its earliest deadline: the local
   evaluation lasts six seconds and the proof eight. After that it is refused and
   recorded.
+* The target reads the clock again once it holds its database lock, so time spent
+  evaluating or waiting counts against the deadline. It refuses a late write as
+  `NATIVE_EVALUATION_EXPIRED`. It refuses as `CLOCK_UNTRUSTED` if the clock is
+  unhealthy or reads earlier than the newest record made with a healthy clock.
 * These tools simulate a single-zone product with generated keys, modeled
   credentials, a fixed local report grant and optional loopback mTLS. They are
   for integration testing. Real products supply authenticated sources, policy,

@@ -130,7 +130,7 @@ class PendingAction:
         report = ReportTarget(
             target, self.invocation.request_bytes, FlightRecorder(self._ledger)
         )
-        written = report.dispatch(result, now=self._clock.read().time)
+        written, result = report.dispatch(result, clock=self._clock)
         return Outcome(
             written,
             result.reason,

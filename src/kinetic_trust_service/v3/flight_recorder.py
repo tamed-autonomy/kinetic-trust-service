@@ -86,7 +86,7 @@ class FlightRecorder:
         """)
         connection.execute(_RECORD_TABLE)
 
-    def record(self, connection, result, *, operation, now, outcome):
+    def record(self, connection, result, *, operation, reading, outcome):
         """Append one decision. Call ``recover`` first, in the same transaction."""
         previous = connection.execute(
             "SELECT sequence, record_digest FROM flight_record ORDER BY sequence DESC LIMIT 1"
@@ -102,7 +102,8 @@ class FlightRecorder:
                 "previous_digest": previous_digest,
                 "request_id": operation["request_id"],
                 "replay_domain": operation["replay_domain"],
-                "recorded_at": now,
+                "recorded_at": reading.time,
+                "clock_healthy": reading.healthy,
                 "reason": result.reason,
                 "supervision": result.supervision,
                 "expires_at": result.expires_at,
