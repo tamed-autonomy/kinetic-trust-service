@@ -1,0 +1,199 @@
+"""What a caller sees over HTTP when its action is refused."""
+
+import json
+from dataclasses import replace
+from unittest import main
+from unittest.mock import patch
+
+from kinetic_trust_service.v3 import local, transport
+from tests.test_local_v3 import LocalCase, history
+
+ACTION = "urn:ktp:operation:append"
+HAND_BACK = {
+    "default_endpoint": "urn:ktp:endpoint:default",
+    "recipients": [
+        {"recipient": "urn:ktp:person:one", "capacity_binding": "urn:ktp:binding:one"}
+    ],
+    "classes": dict.fromkeys(
+        ("logistics", "coordination", "relational"),
+        {
+            "reissue_min_seconds": 1,
+            "escalation_cap": 1,
+            "window_seconds": 1,
+            "ack_sla_seconds": 1,
+        },
+    ),
+    "decision_review": {
+        "sampling_rate": 1,
+        "triggers": ["complaint"],
+        "uniform_approval_threshold": 10,
+    },
+    "ledger": {"owner": "urn:ktp:owner:one", "retention_days": 1},
+}
+
+
+class ReplyTests(LocalCase):
+    def setUp(self):
+        super().setUp()
+        replies = self.replies = []
+
+        class Observed(transport.HTTPSConnection):
+            def getresponse(self):
+                reply = super().getresponse()
+                read = reply.read
+
+                def keep(*args):
+                    body = read(*args)
+                    replies.append((reply.status, reply.headers, body))
+                    return body
+
+                reply.read = keep
+                return reply
+
+        observing = patch.object(transport, "HTTPSConnection", Observed)
+        observing.start()
+        self.addCleanup(observing.stop)
+
+    def send(self, action):
+        outcome = action.dispatch(self.target, transport=True)
+        status, headers, body = self.replies[-1]
+        return outcome, status, headers, body
+
+    def refused(self, pending, status, code, **details):
+        outcome, *seen, headers, raw = self.send(pending)
+        self.assertEqual(seen, [status])
+        self.assertFalse(outcome.dispatched)
+        self.assertEqual(headers["X-KTP-Veto"], "true")
+        self.assertEqual(headers["Content-Type"], "application/json")
+        body = json.loads(raw)
+        self.assertEqual(body["error"], code)
+        self.assertTrue(body["message"])
+        self.assertTrue(body["details"]["remediation"])
+        self.assertEqual(body["request_id"], self.profile["operation"]["request_id"])
+        self.assertIsNone(body["retry_after"])
+        self.assertEqual(
+            {name: body["details"].get(name, "missing") for name in details}, details
+        )
+        # Any other reason belongs in the record, not in the reply.
+        if outcome.reason != code:
+            self.assertNotIn(outcome.reason, raw.decode())
+        return headers, body
+
+    def test_permitted_action_is_no_veto(self):
+        outcome, status, headers, body = self.send(self.action())
+        self.assertTrue(outcome.dispatched)
+        self.assertEqual((status, headers["X-KTP-Veto"]), (200, None))
+        self.assertEqual(json.loads(body)["supervision"], "stable")
+
+    def test_invalid_proof(self):
+        oracle = local.LocalOracle(clock=self.clock)
+        action = self.action("revoked", oracle=oracle)
+        oracle.rotate()
+        nothing_verified = dict(
+            action=ACTION,
+            action_risk=24,
+            e_trust=None,
+            tier=None,
+            de_dt=None,
+            soul_clear=None,
+        )
+        self.refused(action, 401, "INVALID_TRUST_PROOF", **nothing_verified)
+        action = self.action("expired")
+        self.clock.advance(8)
+        self.refused(action, 401, "INVALID_TRUST_PROOF", **nothing_verified)
+
+    def test_sovereignty_names_its_source(self):
+        action = self.action()
+        self.current = replace(history(), veto=True)
+        headers, body = self.refused(
+            action,
+            403,
+            "SOVEREIGNTY_CONSTRAINT",
+            action_risk=24,
+            e_trust=30,
+            tier="observer",
+            de_dt=None,
+            soul_clear=False,
+        )
+        self.assertEqual(headers["X-KTP-Veto-Type"], "sovereignty")
+        (source,) = body["details"]["constraints"]
+        self.assertEqual(source["authority"], "urn:ktp:authority:fixture")
+        self.assertEqual(source["constraint_type"], "ocap")
+
+    def test_trust_that_fell_shows_the_current_score(self):
+        for stress, score, tier, code in (
+            (0.1, 27, "observer", "TRUST_INSUFFICIENT"),
+            (0.25, 22.5, "observer", "TRUST_INSUFFICIENT"),
+            (0.5, 15, "hibernation", "TIER_RESTRICTION"),
+        ):
+            with self.subTest(stress=stress):
+                self.current = history()
+                action = self.action(f"stress-{score}")
+                self.current = replace(history(), stress=stress)
+                headers, _ = self.refused(
+                    action,
+                    403,
+                    code,
+                    action_risk=24,
+                    e_trust=score,
+                    tier=tier,
+                    de_dt=None,
+                    soul_clear=True,
+                )
+                self.assertIsNone(headers["X-KTP-Veto-Type"])
+
+    def test_other_refusals(self):
+        action = self.action("changed")
+        altered = replace(
+            action, invocation=replace(action.invocation, association_bytes=b"{}")
+        )
+        self.refused(altered, 403, "POLICY_VIOLATION", e_trust=None, soul_clear=None)
+        action = self.action("outage")
+        self.current = None
+        with self.assertLogs("kinetic_trust_library.v3", "WARNING"):
+            _, body = self.refused(
+                action, 403, "POLICY_VIOLATION", e_trust=30, soul_clear=None
+            )
+        self.assertIn("unavailable", body["message"])
+
+    def test_error_in_the_receiver(self):
+        def defect(*args, **options):
+            raise LookupError("private evidence")
+
+        action = self.action()
+        with (
+            patch.object(local, "evaluate_invocation", defect),
+            self.assertLogs("kinetic_trust_service.v3", "ERROR"),
+        ):
+            _, body = self.refused(action, 403, "POLICY_VIOLATION", e_trust=None)
+        self.assertNotIn("private", json.dumps(body))
+
+    def test_hand_back_withholds_the_numbers(self):
+        self.profile["deployment"]["hand_back"] = HAND_BACK
+        action = self.action()
+        self.current = replace(history(), stress=0.1)
+        self.refused(
+            action,
+            403,
+            "TRUST_INSUFFICIENT",
+            action=ACTION,
+            soul_clear=True,
+            action_risk="missing",
+            e_trust="missing",
+            de_dt="missing",
+        )
+        self.assertEqual(self.recover()[-1]["live_e_trust"], 27)
+
+    def test_cross_zone_refusals(self):
+        self.assertTrue(self.action(cross_zone=True).dispatch(self.target).dispatched)
+        (_, _, wrong_carrier), (status, _, receipt) = self.replies[-2:]
+        self.assertEqual(self.replies[-2][0], 403)
+        self.assertEqual(json.loads(wrong_carrier)["error"], "POLICY_VIOLATION")
+        self.assertEqual((status, json.loads(receipt)), (200, {"received": True}))
+        action = self.action("late", cross_zone=True)
+        self.clock.advance(8)
+        self.refused(action, 401, "INVALID_TRUST_PROOF", e_trust=None)
+
+
+if __name__ == "__main__":
+    main()

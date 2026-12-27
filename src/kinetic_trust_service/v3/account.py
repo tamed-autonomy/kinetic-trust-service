@@ -18,8 +18,10 @@ _CONSTRAINT = ("constraint_type", "constraint_id", "authority")
 class Account:
     """The facts that a record or a reply may repeat about one action."""
 
+    request_id: str
     agent: str
     action: str
+    action_class: str
     resource: str
     # A in the Zeroth Law, A <= E.
     action_risk: int | float | None = None
@@ -31,13 +33,17 @@ class Account:
     soul_constraints: list[dict] = field(default_factory=list)
     # Owed to the parties outside the zone if the action is denied.
     review_routes: list[dict] = field(default_factory=list)
+    # Whether the deployment declares the hand-back.
+    hand_back: bool = False
 
 
 class Accounts:
     """Give an account of each attempt at one installed operation."""
 
-    def __init__(self, operation, deployment, affected_outside):
+    def __init__(self, operation, action_class, deployment, affected_outside):
         self._operation = operation
+        self._action_class = action_class
+        self._hand_back = "hand_back" in deployment
         routes = {
             party["class"]: party["review_route"]
             for party in deployment.get("boundary", {}).get("affected_outside", ())
@@ -51,8 +57,10 @@ class Accounts:
         """Use only verified proof ``claims`` and this attempt's live ``core``."""
         capacity = None if core is None else core.capacity
         return Account(
+            request_id=self._operation["request_id"],
             agent=self._operation["actor"],
             action=self._operation["operation"],
+            action_class=self._action_class,
             resource=self._operation["resource"],
             action_risk=action_risk,
             e_trust=None if claims is None else claims["e_trust"],
@@ -66,6 +74,7 @@ class Accounts:
             ),
             soul_constraints=_soul_constraints(core),
             review_routes=self._review_routes,
+            hand_back=self._hand_back,
         )
 
 

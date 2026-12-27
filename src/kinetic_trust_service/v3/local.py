@@ -323,7 +323,7 @@ def prepare_action(
         raise UnsupportedDeployment("Level 3 requires local geometry and 3-of-5 FROST")
     algorithm = "sha384" if level == 3 else "sha256"
     operation = inputs["operation"]
-    accounts = Accounts(operation, deployment, AFFECTED_OUTSIDE)
+    accounts = Accounts(operation, inputs["action_class"], deployment, AFFECTED_OUTSIDE)
     journal = IssuanceJournal(ledger)
 
     def record(outcome, reason, *, core=None, issued=None):
