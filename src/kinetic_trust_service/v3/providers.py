@@ -99,28 +99,33 @@ def install_sources(inputs, algorithm, digest, read):
                 )
             )
 
+    constraint = rfc8785.dumps(
+        dict(
+            soul=1,
+            constraint_type="ocap",
+            authority="urn:ktp:authority:fixture",
+        )
+    )
+
     class Soul:
         def __init__(self, snapshot):
             self.snapshot = snapshot
 
         def query(self, *, required_frameworks, **kwargs):
-            if self.snapshot.veto:
-                evidence = rfc8785.dumps(
-                    dict(
-                        soul=1,
-                        constraint_type="ocap",
-                        authority="urn:ktp:authority:fixture",
-                    )
-                )
-                return tuple(
-                    AuthenticatedSoulResponse(
-                        name, "veto", b"fixture-authenticated", evidence
-                    )
-                    for name in required_frameworks
-                )
+            answers = self.snapshot.soul
+            if self.snapshot.veto or answers is None:
+                state = "veto" if self.snapshot.veto else "clear"
+                answers = dict.fromkeys(required_frameworks, state)
+            # Library counts a framework without an answer as a stop, and refuses
+            # an answer from a framework that the deployment did not declare.
             return tuple(
-                AuthenticatedSoulResponse(name, "clear", b"fixture-authenticated")
-                for name in required_frameworks
+                AuthenticatedSoulResponse(
+                    name,
+                    state,
+                    b"fixture-authenticated",
+                    constraint if state == "veto" else None,
+                )
+                for name, state in answers.items()
             )
 
     class Environment:

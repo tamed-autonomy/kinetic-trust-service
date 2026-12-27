@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Mapping
 
 import rfc8785
 from kinetic_trust_library import InstalledNativeEvaluationVerifier, ValidationError
@@ -76,9 +76,17 @@ class UnsupportedDeployment(ValueError):
 
 @dataclass(frozen=True)
 class Observation:
+    """What the product's sources say now.
+
+    ``soul`` gives each declared sovereignty framework's own answer: "clear",
+    "veto", or "unanswered". A framework that is left out has not answered. Without
+    ``soul``, ``veto`` answers for every framework. A true ``veto`` always stops.
+    """
+
     history: tuple[dict, ...]
     stress: float = 0
     veto: bool = False
+    soul: Mapping[str, str] | None = None
 
 
 @dataclass(frozen=True)

@@ -52,6 +52,9 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   proofs with one ID, every action is refused as `RB_REPLAY_STATE`. So is an action
   whose proof was issued with another replay database: the file was then lost or
   replaced, and nothing shows which requests were used.
+* `Observation.soul` holds each declared sovereignty framework's own answer. One
+  veto stops the action. So does one framework that does not answer or is left
+  out. `Observation.veto` is the simple form: it answers for every framework.
 * Service composes Library standing, classification, boundary, proof issuance,
   geometry, readiness and optional threshold verification. Library creates the
   Trust Proof and signed geometry carrier. Local assessor and decision adapters
