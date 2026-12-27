@@ -55,8 +55,13 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
 * Service composes Library standing, classification, boundary, proof issuance,
   geometry, readiness and optional threshold verification. Library creates the
   Trust Proof and signed geometry carrier. Local assessor and decision adapters
-  sign separate readiness evidence. `LocalOracle.rotate()` replaces the active
-  signing key and revokes its predecessor.
+  sign separate readiness evidence.
+* `LocalOracle.rotate()` replaces the signing key as planned. This Oracle
+  stops signing with the former key, and proofs that it signed stay valid. The key
+  itself is valid for seven days of overlap, then only verifies old signatures for
+  thirty more. If a key may be compromised, `LocalOracle.revoke()` stops it and
+  its proofs at once and installs a new one. Pass a key ID to revoke a key that
+  was already replaced.
 * `PendingAction.dispatch(target)` evaluates again with the current
   source. Only a stable, current, request-bound result with the supported
   constraints can write. Nobody supervises this example, so an action that needs
@@ -117,10 +122,10 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   evaluation lasts six seconds and the proof eight. After that it is refused and
   recorded.
 * The target first waits until nobody else reads or writes its database or the
-  replay database. Then it evaluates the action once more, so a veto or a lost
-  source that arrived during the wait still stops the write. Last, it reads the
-  clock, so time spent evaluating or waiting counts against the deadline. It
-  refuses a late write as `NATIVE_EVALUATION_EXPIRED`. It refuses as
+  replay database. Then it evaluates the action once more, so a revoked key, a
+  veto or a lost source that arrived during the wait still stops the write. Last,
+  it reads the clock, so time spent evaluating or waiting counts against the
+  deadline. It refuses a late write as `NATIVE_EVALUATION_EXPIRED`. It refuses as
   `CLOCK_UNTRUSTED` if the clock is unhealthy or reads earlier than the newest
   record made with a healthy clock.
 * Both databases stay locked during that last evaluation, so `read` must not use

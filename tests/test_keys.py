@@ -1,0 +1,134 @@
+"""Planned rotation keeps valid proofs. Emergency revocation stops them at once."""
+
+import json
+import os
+from base64 import urlsafe_b64decode, urlsafe_b64encode
+from pathlib import Path
+from unittest import main, skipUnless
+
+import rfc8785
+
+from kinetic_trust_service.v3 import local
+from tests.test_local_v3 import LocalCase
+
+DAY = 24 * 60 * 60
+FROST = os.environ.get("KTP_FROST_TOOLS")
+
+
+def decode(segment):
+    return json.loads(urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
+
+
+def encode(raw):
+    return urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+class KeyTests(LocalCase):
+    def setUp(self):
+        super().setUp()
+        self.oracle = local.LocalOracle(clock=self.clock)
+
+    def issue(self, request_id, **options):
+        return self.action(request_id, oracle=self.oracle, **options)
+
+    def kid(self, action):
+        return decode(action.invocation.compact_proof.split(".")[0])["kid"]
+
+    def refused(self, action, proof_reason):
+        outcome = action.dispatch(self.target)
+        self.assertEqual(
+            (outcome.dispatched, outcome.reason, outcome.proof_reason),
+            (False, "RB_PROOF", proof_reason),
+        )
+
+    def test_planned_rotation_keeps_valid_proofs(self):
+        before = self.issue("before")
+        self.oracle.rotate()
+        after = self.issue("after")
+        self.assertNotEqual(self.kid(before), self.kid(after))
+        self.assertTrue(before.dispatch(self.target).dispatched)
+        self.assertTrue(after.dispatch(self.target).dispatched)
+
+    def test_replaced_key_never_signs_again(self):
+        before = self.kid(self.issue("before"))
+        self.oracle.rotate()
+        with self.assertRaisesRegex(ValueError, "inactive key"):
+            self.oracle.sign(b"input", algorithm="EdDSA", kid=before)
+
+    def test_replaced_key_follows_the_overlap_and_grace_periods(self):
+        """KTP-CRYPTO: seven days of overlap, then thirty days to verify only."""
+        first = self.issue("first").invocation.compact_proof
+        header, payload, _ = first.split(".")
+        former = self.oracle._private
+        self.oracle.rotate()
+        verifier, _, _ = self.oracle.install(self.profile["operation"], "sha256")
+
+        def verify(proof, now):
+            return verifier.verify(proof, now=now, clock_healthy=True).reason
+
+        def signed_at(now):
+            claims = {**decode(payload), "iat": now, "exp": now + 8}
+            signed = header + "." + encode(rfc8785.dumps(claims))
+            return signed + "." + encode(former.sign(signed.encode()))
+
+        overlap = 1000 + 7 * DAY
+        grace = overlap + 30 * DAY
+        self.assertEqual(verify(signed_at(overlap - 8), overlap - 8), "TP_CLEAR")
+        # The key no longer covers a proof that ends after the overlap.
+        self.assertEqual(verify(signed_at(overlap - 7), overlap - 7), "TP_TIME")
+        # An old proof has expired, but its signature can still be verified.
+        self.assertEqual(verify(first, grace - 1), "TP_TIME")
+        self.assertEqual(verify(first, grace), "TP_KEY_UNTRUSTED")
+
+    def test_emergency_revocation_stops_valid_proofs_at_once(self):
+        before = self.issue("before")
+        self.oracle.revoke()
+        self.refused(before, "TP_KEY_REVOKED")
+        after = self.issue("after")
+        self.assertNotEqual(self.kid(before), self.kid(after))
+        self.assertTrue(after.dispatch(self.target).dispatched)
+
+    def test_replaced_key_can_still_be_revoked(self):
+        before = self.issue("before")
+        self.oracle.rotate()
+        after = self.issue("after")
+        self.oracle.revoke(self.kid(before))
+        self.refused(before, "TP_KEY_REVOKED")
+        self.assertTrue(after.dispatch(self.target).dispatched)
+        self.assertEqual(self.kid(self.issue("later")), self.kid(after))
+
+    def test_planned_rotation_needs_a_healthy_clock(self):
+        """The overlap could not be measured. An emergency does not wait for it."""
+        before = self.kid(self.issue("before"))
+        self.clock.healthy = False
+        with self.assertRaisesRegex(ValueError, "healthy clock"):
+            self.oracle.rotate()
+        self.clock.healthy = True
+        self.assertEqual(self.kid(self.issue("after")), before)
+        self.clock.healthy = False
+        self.oracle.revoke()
+        self.clock.healthy = True
+        self.assertNotEqual(self.kid(self.issue("later")), before)
+
+    def test_signing_key_lasts_a_year(self):
+        self.clock.advance(365 * DAY - 8)
+        self.assertTrue(self.issue("last").dispatch(self.target).dispatched)
+        self.clock.advance(1)
+        with self.assertRaisesRegex(local.IssuanceFailure, "TP_TIME"):
+            self.issue("late")
+        self.oracle.rotate()
+        self.assertTrue(self.issue("next").dispatch(self.target).dispatched)
+
+    @skipUnless(FROST, "set KTP_FROST_TOOLS to the built FROST tools")
+    def test_level_3_rotation_and_revocation(self):
+        self.oracle = local.LocalOracle(3, clock=self.clock)
+        before = self.issue("before", frost_tools=Path(FROST))
+        revoked = self.issue("revoked", frost_tools=Path(FROST))
+        self.oracle.rotate()
+        self.assertTrue(before.dispatch(self.target).dispatched)
+        self.oracle.revoke(self.kid(revoked))
+        self.refused(revoked, "TP_KEY_REVOKED")
+
+
+if __name__ == "__main__":
+    main()

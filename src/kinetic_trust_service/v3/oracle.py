@@ -18,8 +18,16 @@ from .clock import ForwardClock, SystemClock
 from .readiness import segment
 
 
+_DAY = 24 * 60 * 60
+# KTP-CRYPTO, Key Rotation: an Oracle signing key is replaced every year. The
+# former key stays valid for the overlap, then only verifies during the grace.
+_LIFETIME = 365 * _DAY
+_OVERLAP = 7 * _DAY
+_GRACE = 30 * _DAY
+
+
 class LocalOracle:
-    """Generate and rotate short-lived local credentials.
+    """Generate, rotate and revoke local signing keys, which live in memory.
 
     The Oracle and every receiver of its proofs share ``clock``. It is the
     operating system's clock unless a test installs another.
@@ -33,13 +41,34 @@ class LocalOracle:
         self.level = level
         self.clock = ForwardClock(clock or SystemClock())
         self._keys = {}
+        self._forgotten_at = {}
         self._companions = {}
-        self.rotate()
+        self._replace_key(self.clock.read().time)
 
     def rotate(self):
-        now = self.clock.read().time
-        if self._keys:
-            self._keys[self._kid]["revoked"] = True
+        """Replace the signing key as planned, so that valid proofs still verify."""
+        reading = self.clock.read()
+        if not reading.healthy:
+            raise ValueError("planned rotation requires a healthy clock")
+        former = self._keys[self._kid]
+        overlap_ends = reading.time + _OVERLAP
+        former["not_after"] = min(former["not_after"], overlap_ends)
+        self._forgotten_at[self._kid] = overlap_ends + _GRACE
+        self._replace_key(reading.time)
+
+    def revoke(self, kid=None):
+        """Stop trusting a key at once, by default the one that signs now.
+
+        Use this when a key may be compromised. Its unexpired proofs also stop.
+        """
+        kid = kid or self._kid
+        self._keys[kid]["revoked"] = True
+        # A revoked key stays listed, so that its proofs fail as revoked.
+        self._forgotten_at.pop(kid, None)
+        if kid == self._kid:
+            self._replace_key(self.clock.read().time)
+
+    def _replace_key(self, now):
         self._kid = f"local-{len(self._keys) + 1}"
         if self.level == 3:
             from cryptography.hazmat.primitives.asymmetric.ed448 import Ed448PrivateKey
@@ -59,8 +88,8 @@ class LocalOracle:
             alg="EdDSA",
             kty="OKP",
             crv="Ed448" if self.level == 3 else "Ed25519",
-            not_before=now - 200,
-            not_after=now + 1000,
+            not_before=now,
+            not_after=now + _LIFETIME,
             revoked=False,
             x=segment(
                 self._private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
@@ -84,10 +113,19 @@ class LocalOracle:
             )
         return signature
 
+    def _lists(self, kid, now):
+        forgotten_at = self._forgotten_at.get(kid)
+        return forgotten_at is None or now < forgotten_at
+
     def install(self, operation, algorithm):
         def registry(*, issuer, zone, evaluated_at):
+            keys = {
+                kid: key
+                for kid, key in self._keys.items()
+                if self._lists(kid, evaluated_at)
+            }
             return AuthenticatedProofKeys(
-                issuer, zone, evaluated_at, rfc8785.dumps(self._keys), self._kid
+                issuer, zone, evaluated_at, rfc8785.dumps(keys), self._kid
             )
 
         def companion(raw, *, evaluated_at):

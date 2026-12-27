@@ -88,7 +88,7 @@ class ReplyTests(LocalCase):
     def test_invalid_proof(self):
         oracle = local.LocalOracle(clock=self.clock)
         action = self.action("revoked", oracle=oracle)
-        oracle.rotate()
+        oracle.revoke()
         nothing_verified = dict(
             action=ACTION,
             action_risk=24,

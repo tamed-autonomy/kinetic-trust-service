@@ -248,6 +248,9 @@ class WriteTests(LocalCase):
     def test_what_changes_during_the_wait_stops_the_write(self):
         """Authority must still hold when the write happens."""
 
+        def revoke():
+            self.oracle.revoke()
+
         def veto():
             self.current = replace(self.current, veto=True)
 
@@ -258,13 +261,15 @@ class WriteTests(LocalCase):
             self.current = replace(self.current, stress=0.5)
 
         for name, change, reason in (
+            ("revoke", revoke, "RB_PROOF"),
             ("veto", veto, "SOVEREIGNTY_CONSTRAINT"),
             ("worse", worse, "SOFTWARE_TIER_RESTRICTED"),
             ("outage", outage, "SOFTWARE_SOURCE_UNAVAILABLE"),
         ):
             with self.subTest(change=name):
                 self.current = history()
-                action = self.action(name)
+                self.oracle = local.LocalOracle(clock=self.clock)
+                action = self.action(name, oracle=self.oracle)
                 with self.assertLogs(level="WARNING") as logged:
                     logging.warning("the check needs one line")
                     self.refused(self.dispatch(action, change), reason)
