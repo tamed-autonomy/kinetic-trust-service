@@ -51,7 +51,7 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   Trust Proof and signed geometry carrier. Local assessor and decision adapters
   sign separate readiness evidence. `LocalOracle.rotate()` replaces the active
   signing key and revokes its predecessor.
-* `PendingAction.dispatch(target, now=...)` evaluates again with the current
+* `PendingAction.dispatch(target)` evaluates again with the current
   source. Only a stable, current, request-bound result with the supported
   constraints can write. `Outcome.dispatched` reports the actual effect.
   `recover_reports(target, ledger=...)` checks the journal against the stored
@@ -69,10 +69,16 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   Neither file may use SQLite's WAL mode, because a crash could then commit one
   without the other.
   A reservation survives a failed effect. Retry requires fresh identifiers.
-* These tools simulate a single-zone product with a clock at 1000, generated
-  keys, modeled credentials, a fixed local report grant and optional loopback
-  mTLS. They are for integration testing. Real products supply authenticated
-  sources, policy, clock, key custody and target enforcement.
+* Every deadline follows one clock, which the Oracle and its receivers share. It
+  is `SystemClock` unless you pass `clock=` to `prepare_action` or `LocalOracle`.
+  Tests pass a `SimulatedClock` and move it. `dispatch` takes no time from its
+  caller. An action works from issuance until its earliest deadline: the local
+  evaluation lasts six seconds and the proof eight. After that it is refused and
+  recorded.
+* These tools simulate a single-zone product with generated keys, modeled
+  credentials, a fixed local report grant and optional loopback mTLS. They are
+  for integration testing. Real products supply authenticated sources, policy,
+  clock, key custody and target enforcement.
 
 The local profile refuses declared enclosures because it lacks authenticated
 parent evidence. Library compares the live margin with the signed decision and

@@ -15,7 +15,7 @@ packages**. None of them means the `kinetic-trust-service` package.
 | Duty | Library document | What `v3.local` shows |
 |---|---|---|
 | Authenticate every source, key, registry and measurement before returning it as `Authenticated…` | [usage: Installed graph][usage] | Fixtures only. Nothing is authenticated. |
-| Supply a trusted clock and its health | [evaluation: Flow][evaluation] | A fixed clock at 1000 |
+| Supply a trusted clock and its health | [evaluation: Flow][evaluation] | `SystemClock`, which notices being set back but does not check that the time is right. Tests install `SimulatedClock`. |
 | Hold signing keys, rotate them and revoke old ones | [usage: Live proof keys and rotation][usage] | `LocalOracle`, with keys in memory |
 | Reserve each request and proof ID once, in durable state shared by every receiver | [evaluation: Flow, step 7][evaluation] | `ReplayLedger`, one SQLite file per replay domain |
 | Intercept every protected request and refuse it unless a current decision allows it | [usage: Installed graph][usage] | `ReportTarget` checks one kind of write |

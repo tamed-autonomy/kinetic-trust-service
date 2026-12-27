@@ -21,9 +21,12 @@ class FlightRecorderTests(LocalCase):
     def setUp(self):
         super().setUp()
         self.earlier = self.root / "earlier.sqlite"
-        self.action("one").dispatch(self.target, now=1000)
+        self.action("one").dispatch(self.target)
         copy(self.target, self.earlier)
-        self.action("two").dispatch(self.target, now=1000, clock_healthy=False)
+        second = self.action("two")
+        self.clock.healthy = False
+        second.dispatch(self.target)
+        self.clock.healthy = True
 
     def edit(self, *statements, target=None):
         with closing(sqlite3.connect(target or self.target)) as db, db:
@@ -37,14 +40,14 @@ class FlightRecorderTests(LocalCase):
             self.recover(target)
         before = self.written(target)
         with self.assertRaisesRegex(RuntimeError, "Flight Recorder"):
-            self.action("next").dispatch(target, now=1000)
+            self.action("next").dispatch(target)
         self.assertEqual(self.written(target), before)
 
     def test_intact_history_recovers_and_continues(self):
         self.assertEqual(
             [r["outcome"] for r in self.recover()], ["appended", "denied"]
         )
-        self.action("three").dispatch(self.target, now=1000)
+        self.action("three").dispatch(self.target)
         self.assertEqual(self.recover()[-1]["outcome"], "appended")
 
     def test_newest_record_cannot_be_deleted(self):
@@ -78,14 +81,14 @@ class FlightRecorderTests(LocalCase):
 
     def test_history_of_another_target_cannot_be_substituted(self):
         other = self.root / "other.sqlite"
-        self.action("other").dispatch(other, now=1000)
+        self.action("other").dispatch(other)
         copy(other, self.target)
         self.refused()
 
     def test_target_cannot_choose_which_anchor_is_checked(self):
         """A table in the target can shadow SQLite's list of open databases."""
         other = self.root / "other.sqlite"
-        self.action("other").dispatch(other, now=1000)
+        self.action("other").dispatch(other)
         for named in (self.root / "never-anchored.sqlite", other):
             with self.subTest(named=named.name):
                 copy(other, self.target)
@@ -151,7 +154,7 @@ class FlightRecorderTests(LocalCase):
 
     def test_target_cannot_be_replaced_by_a_link(self):
         used, fresh = self.root / "used.sqlite", self.root / "fresh.sqlite"
-        self.action("other").dispatch(used, now=1000)
+        self.action("other").dispatch(used)
         ReportTarget(fresh, b"{}", FlightRecorder(self.ledger))
         for other in (used, fresh):
             with self.subTest(other=other.name):
@@ -194,7 +197,7 @@ class FlightRecorderTests(LocalCase):
                 with self.assertRaisesRegex(RuntimeError, "WAL"):
                     self.recover()
                 with self.assertRaisesRegex(RuntimeError, "WAL"):
-                    self.action("next").dispatch(self.target, now=1000)
+                    self.action("next").dispatch(self.target)
                 self.edit(("PRAGMA journal_mode=delete",), target=database)
         self.assertEqual(len(self.recover()), 2)
 
@@ -202,7 +205,7 @@ class FlightRecorderTests(LocalCase):
         actions = [self.action(f"parallel-{index}") for index in range(24)]
         with ThreadPoolExecutor(8) as pool:
             outcomes = list(
-                pool.map(lambda a: a.dispatch(self.target, now=1000), actions)
+                pool.map(lambda a: a.dispatch(self.target), actions)
             )
         self.assertTrue(all(outcome.dispatched for outcome in outcomes))
         self.assertEqual(len(self.recover()), 2 + len(actions))
@@ -243,7 +246,7 @@ class FlightRecorderTests(LocalCase):
             target=self.ledger,
         )
         with self.assertRaisesRegex(sqlite3.IntegrityError, "anchor unavailable"):
-            self.action("three").dispatch(self.target, now=1000)
+            self.action("three").dispatch(self.target)
         self.assertEqual(self.written(), ["one"])
         self.assertEqual(len(self.recover()), 2)
 

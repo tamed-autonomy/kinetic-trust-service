@@ -1,0 +1,72 @@
+"""Local clocks never let time run backwards unnoticed."""
+
+from unittest import TestCase, main
+from unittest.mock import patch
+
+from kinetic_trust_service.v3.clock import (
+    ClockReading,
+    ForwardClock,
+    SimulatedClock,
+    SystemClock,
+)
+
+
+class ClockTests(TestCase):
+    def test_simulated_clock_moves_by_hand(self):
+        clock = SimulatedClock(1000)
+        clock.advance(7)
+        clock.healthy = False
+        self.assertEqual(clock.read(), ClockReading(1007, False))
+
+    def test_system_clock_reads_whole_seconds(self):
+        with patch("time.time", lambda: 1000.9), patch("time.monotonic", lambda: 5.0):
+            self.assertEqual(SystemClock().read(), ClockReading(1000, True))
+
+    def test_system_clock_is_unhealthy_while_it_lags_after_being_set_back(self):
+        wall, steady = [1000.0], [0.0]
+        with (
+            patch("time.time", lambda: wall[0]),
+            patch("time.monotonic", lambda: steady[0]),
+        ):
+            clock = SystemClock()
+            # Twelve seconds pass, but the clock was set back by ten.
+            wall[0], steady[0] = 1002.0, 12.0
+            self.assertEqual(clock.read(), ClockReading(1002, False))
+            self.assertFalse(clock.read().healthy)
+            wall[0] = 1012.0
+            self.assertTrue(clock.read().healthy)
+
+    def test_forward_clock_distrusts_a_rollback_until_time_catches_up(self):
+        source = SimulatedClock(1009)
+        clock = ForwardClock(source)
+        self.assertEqual(clock.read(), ClockReading(1009, True))
+        source.time = 1003
+        self.assertEqual(clock.read(), ClockReading(1003, False))
+        source.time = 1010
+        self.assertEqual(clock.read(), ClockReading(1010, True))
+
+    def test_forward_clock_ignores_the_time_of_an_unhealthy_clock(self):
+        source = SimulatedClock(9999, healthy=False)
+        clock = ForwardClock(source)
+        self.assertEqual(clock.read(), ClockReading(9999, False))
+        source.time, source.healthy = 1000, True
+        self.assertEqual(clock.read(), ClockReading(1000, True))
+
+    def test_forward_clock_distrusts_a_clock_that_fails(self):
+        class Broken:
+            def read(self):
+                raise OSError("private time server")
+
+        with self.assertLogs("kinetic_trust_service.v3", "WARNING") as logged:
+            self.assertEqual(ForwardClock(Broken()).read(), ClockReading(0, False))
+        self.assertNotIn("private", logged.output[0])
+
+        class Imprecise:
+            def read(self):
+                return ClockReading(1000.5, True)
+
+        self.assertFalse(ForwardClock(Imprecise()).read().healthy)
+
+
+if __name__ == "__main__":
+    main()
