@@ -108,13 +108,13 @@ class FlightRecorder:
                 "supervision": result.supervision,
                 "expires_at": result.expires_at,
                 "outcome": outcome,
-                "checks_not_installed": list(result.checks_not_installed),
-                "request_digest": self._digest(association.canonical_request_bytes),
-                "proof_digest": self._digest(
-                    association.compact_proof.encode("ascii")
-                    if association.compact_proof
-                    else None
+                "checks_not_installed": (
+                    None
+                    if result.checks_not_installed is None
+                    else list(result.checks_not_installed)
                 ),
+                "request_digest": self._digest(association.canonical_request_bytes),
+                "proof_digest": self._proof_digest(association.compact_proof),
                 "geometry": self._text(result.canonical_geometry_bytes),
                 "constraints": self._text(result.tightened_constraints_bytes),
                 "carrier": None if carrier is None else carrier.compact_carrier,
@@ -188,6 +188,13 @@ class FlightRecorder:
     @staticmethod
     def _text(raw):
         return None if raw is None else raw.decode("utf-8")
+
+    @classmethod
+    def _proof_digest(cls, proof):
+        """A substitute can hold text that is no compact proof and has no digest."""
+        if type(proof) is not str or not proof or not proof.isascii():
+            return None
+        return cls._digest(proof.encode("ascii"))
 
     @staticmethod
     def _digest(raw):

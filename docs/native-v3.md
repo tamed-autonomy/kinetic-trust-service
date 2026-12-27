@@ -69,6 +69,11 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   Neither file may use SQLite's WAL mode, because a crash could then commit one
   without the other.
   A reservation survives a failed effect. Retry requires fresh identifiers.
+* The receiver accepts only the exact artifacts that were issued. It refuses and
+  records a substitute, over transport as well, without using up the real
+  request's reservation. If the evaluation itself fails, the action is refused as
+  `EVALUATION_ERROR`. The log then shows the error's type and place but not its
+  message, which can quote private evidence.
 * Every deadline follows one clock, which the Oracle and its receivers share. It
   is `SystemClock` unless you pass `clock=` to `prepare_action` or `LocalOracle`.
   Tests pass a `SimulatedClock` and move it. `dispatch` takes no time from its

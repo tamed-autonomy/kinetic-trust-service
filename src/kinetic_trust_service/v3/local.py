@@ -28,6 +28,7 @@ from kinetic_trust_library.v3.readiness_decision import (
 )
 from kinetic_trust_library.v3.request_association import (
     InstalledRequestAssociationVerifier,
+    RequestContextFailure,
 )
 
 from kinetic_trust_service import Invocation, evaluate_invocation
@@ -37,6 +38,7 @@ from .flight_recorder import FlightRecorder
 from .oracle import LocalOracle
 from .providers import install_sources
 from .readiness import install_readiness
+from .refusal import VALID, refuse, refuse_error
 from .storage import ReplayLedger, ReportTarget
 from .transport import exercise_authenticated_transport
 
@@ -104,6 +106,7 @@ class PendingAction:
     """Each dispatch goes through a fresh receiver check and shared reservation."""
 
     invocation: Invocation
+    _operation: bytes
     _ledger: Path
     _receive: Callable
     _carrier: str | None
@@ -119,17 +122,17 @@ class PendingAction:
             )
             if self._carrier is not None:
                 wrong, result = result
-                if result.reason == "NATIVE_PREREQUISITES_VALID":
-                    if wrong.reason != "RB_CARRIER":
-                        raise RuntimeError("Wrong-purpose carrier reached evaluation")
-                    binding = result.association.carrier_binding
-                    if binding.compact_carrier != self._carrier:
-                        raise RuntimeError("Carrier binding lost")
+                if result.reason == VALID and (
+                    wrong.reason != "RB_CARRIER"
+                    or result.association.carrier_binding.compact_carrier
+                    != self._carrier
+                ):
+                    _LOG.error("carrier verification did not refuse a wrong carrier")
+                    result = refuse(result, "RB_CARRIER")
         else:
             result = self._receive(self.invocation)
-        report = ReportTarget(
-            target, self.invocation.request_bytes, FlightRecorder(self._ledger)
-        )
+        # The invocation may be a substitute. The record names the real operation.
+        report = ReportTarget(target, self._operation, FlightRecorder(self._ledger))
         written, result = report.dispatch(result, clock=self._clock)
         return Outcome(
             written,
@@ -138,6 +141,13 @@ class PendingAction:
             result.association.proof_reason,
             getattr(result.readiness, "verified_signature_scope", None),
         )
+
+
+class _NoReservation:
+    """Let a substitute be judged without using up the real request's identifiers."""
+
+    def reserve(self, **scope):
+        return "RB_BOUND"
 
 
 def _install_demo_threshold(tools, invocation, now, level, fault):
@@ -341,7 +351,7 @@ def prepare_action(
     class InvocationSource:
         def reconstruct(self, evidence, *, evaluated_at):
             if evidence != b"fixture-actual-invocation":
-                raise ValidationError("unrecognized invocation")
+                raise RequestContextFailure("RB_CONTEXT")
             return actual_bytes
 
     invocation = Invocation(
@@ -430,11 +440,9 @@ def prepare_action(
         carrier = issued.compact
         invocation = replace(invocation, geometry_body_bytes=None)
 
-    def receive(received, signed_carrier=None):
-        reading = clock.read()
-        if received != invocation:
-            raise ValueError("unexpected invocation")
-        replay = ReplayLedger(ledger)
+    def evaluate(received, signed_carrier, reading):
+        substituted = received != invocation or signed_carrier != carrier
+        replay = _NoReservation() if substituted else ReplayLedger(ledger)
         if cross_zone:
             protected = InstalledRequestAssociationVerifier(
                 InvocationSource(),
@@ -460,8 +468,18 @@ def prepare_action(
                 boundary_verifier=bv,
                 software_source=software,
             )
-        return evaluate_invocation(
+        result = evaluate_invocation(
             native, received, now=reading.time, clock_healthy=reading.healthy
         )
+        if substituted and result.reason == VALID:
+            # Even another spelling of the same request is not what was issued.
+            return refuse(result, "RB_CONTEXT")
+        return result
 
-    return PendingAction(invocation, ledger, receive, carrier, clock)
+    def receive(received, signed_carrier=None):
+        try:
+            return evaluate(received, signed_carrier, clock.read())
+        except Exception as error:
+            return refuse_error(received, error)
+
+    return PendingAction(invocation, actual_bytes, ledger, receive, carrier, clock)

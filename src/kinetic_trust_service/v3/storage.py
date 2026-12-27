@@ -6,11 +6,9 @@ from contextlib import closing
 
 from .clock import ClockReading
 from .flight_recorder import REPORT_TABLE
-from .refusal import refuse
+from .refusal import VALID, refuse
 
 __all__ = ["ReplayLedger", "ReportTarget"]
-
-_VALID = "NATIVE_PREREQUISITES_VALID"
 
 
 class ReplayLedger:
@@ -100,7 +98,7 @@ class ReportTarget:
 
     def _permits(self, result, now):
         if (
-            result.reason != _VALID
+            result.reason != VALID
             or result.supervision != "stable"
             or not _is_current(result, now)
             or result.association.canonical_request_bytes != self.allowed_request
@@ -136,7 +134,7 @@ class ReportTarget:
             # Nothing slow may follow this reading. Waiting for the lock and
             # checking the history both take time that counts against the expiry.
             reading = self._read(clock, records)
-            if result.reason == _VALID:
+            if result.reason == VALID:
                 if not reading.healthy:
                     result = refuse(result, "CLOCK_UNTRUSTED")
                 elif not _is_current(result, reading.time):
