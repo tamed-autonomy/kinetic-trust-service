@@ -73,6 +73,17 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   Neither file may use SQLite's WAL mode, because a crash could then commit one
   without the other.
   A reservation survives a failed effect. Retry requires fresh identifiers.
+* Each record names the agent, the action and its risk, the reason, the proof's own
+  failure reason, and the frameworks behind a Soul stop. A denial also names the
+  review route owed to the parties outside the zone whom it affects. `e_trust` is
+  the score in the proof, if the receiver verified who signed it. `live_e_trust`
+  is the score computed from live evidence. A value that was not established is
+  null.
+* `recover_issuances(ledger)` returns a record of every proof that was issued or
+  refused, including refusals for a veto, an outage or an unhealthy clock. A proof
+  is not released until its record is committed. This history is a digest chain in
+  the replay database. Nothing outside that database shows when its newest records
+  are missing, so the database itself needs separate custody.
 * The receiver accepts only the exact artifacts that were issued. It refuses and
   records a substitute, over transport as well, without using up the real
   request's reservation. If the evaluation itself fails, the action is refused as
@@ -105,8 +116,8 @@ parent evidence. Library compares the live margin with the signed decision and
 returns `SOFTWARE_SUPERVISION_RAISED` when conditions have worsened. It returns
 `SOFTWARE_SOURCE_UNAVAILABLE` when the live source fails. Every denial at
 dispatch is recorded, unless the recorder itself refuses its history or cannot
-lock its databases. A veto or outage during `prepare_action` raises
-`IssuanceFailure` and leaves no record. No
+lock its databases. A veto or outage during `prepare_action` is recorded and
+raises `IssuanceFailure`. No
 fallback proof is issued.
 
 [Who owns each duty](duties.md) lists what your application must supply.

@@ -237,6 +237,7 @@ class WriteTests(LocalCase):
         with patch.object(sqlite3, "connect", observed):
             self.assertTrue(self.action("second").dispatch(self.target).dispatched)
             self.recover()
+            local.recover_issuances(self.ledger)
         self.assertEqual(set(waits), {30})
 
     def test_time_spent_evaluating_counts(self):

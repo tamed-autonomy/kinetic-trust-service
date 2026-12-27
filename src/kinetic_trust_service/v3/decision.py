@@ -1,17 +1,22 @@
-"""Refusals that the local deployment makes after or outside Library's checks."""
+"""The local deployment's decision on one action, from Library's or its own checks."""
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from traceback import extract_tb
 
-__all__ = ["VALID", "Refusal", "refuse", "refuse_error"]
+from .account import Account
+
+__all__ = ["VALID", "Decision", "decide", "decide_error"]
 
 VALID = "NATIVE_PREREQUISITES_VALID"
 
 _LOG = logging.getLogger("kinetic_trust_service.v3")
-_EVIDENCE = (
+_RESULT = (
+    "reason",
+    "supervision",
     "association",
+    "checked_at",
     "expires_at",
     "checks_not_installed",
     "canonical_geometry_bytes",
@@ -31,25 +36,36 @@ class _Presented:
 
 
 @dataclass(frozen=True)
-class Refusal:
-    """A final refusal with the same evidence that an evaluation result carries."""
+class Decision:
+    """An evaluation result with an account of the action that it judged.
+
+    Only Library can create its own results, so a refusal made after or outside
+    Library's checks also needs this type.
+    """
 
     reason: str
+    supervision: str
     association: object
+    account: Account
+    checked_at: int | None = None
     expires_at: int | None = None
     checks_not_installed: tuple[str, ...] | None = None
     canonical_geometry_bytes: bytes | None = None
     tightened_constraints_bytes: bytes | None = None
     readiness: object = None
-    supervision: str = "silent_veto"
+
+    def refuse(self, reason):
+        """Refuse the action, keeping the evidence that was evaluated."""
+        return replace(self, reason=reason, supervision="silent_veto")
 
 
-def refuse(result, reason):
-    """Refuse an evaluated action, keeping the evidence that was evaluated."""
-    return Refusal(reason, **{name: getattr(result, name) for name in _EVIDENCE})
+def decide(result, account):
+    return Decision(
+        account=account, **{name: getattr(result, name) for name in _RESULT}
+    )
 
 
-def refuse_error(invocation, error, reason):
+def decide_error(invocation, error, reason, account):
     """Refuse an action that an error stopped, and log where that happened.
 
     The message stays out of the log because it can quote private evidence.
@@ -59,4 +75,5 @@ def refuse_error(invocation, error, reason):
         for frame in extract_tb(error.__traceback__)
     )
     _LOG.error("%s: %s at %s", reason, type(error).__name__, trace)
-    return Refusal(reason, _Presented(invocation.compact_proof))
+    presented = _Presented(invocation.compact_proof)
+    return Decision(reason, "silent_veto", presented, account)

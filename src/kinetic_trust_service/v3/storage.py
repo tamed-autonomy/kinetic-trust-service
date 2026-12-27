@@ -6,8 +6,8 @@ import sqlite3
 from contextlib import closing
 
 from .clock import ClockReading
+from .decision import VALID
 from .flight_recorder import REPORT_TABLE, WAIT
-from .refusal import VALID, refuse
 
 __all__ = ["ReplayLedger", "ReportTarget"]
 
@@ -171,9 +171,9 @@ class ReportTarget:
         reading = self._read(clock, records)
         if result.reason == VALID:
             if not reading.healthy:
-                result = refuse(result, "CLOCK_UNTRUSTED")
+                result = result.refuse("CLOCK_UNTRUSTED")
             elif not _is_current(result, reading.time):
-                result = refuse(result, "NATIVE_EVALUATION_EXPIRED")
+                result = result.refuse("NATIVE_EVALUATION_EXPIRED")
         return result, reading
 
     def dispatch(self, result, *, clock, check_again):
