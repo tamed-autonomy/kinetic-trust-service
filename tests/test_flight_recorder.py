@@ -7,6 +7,7 @@ from contextlib import closing
 from hashlib import sha256
 from shutil import copy
 from unittest import main
+from unittest.mock import patch
 
 import rfc8785
 
@@ -159,6 +160,20 @@ class FlightRecorderTests(LocalCase):
             )
         self.assertTrue(all(outcome.dispatched for outcome in outcomes))
         self.assertEqual(len(self.recover()), 2 + len(actions))
+
+    def test_recovery_reads_target_and_anchor_in_one_state(self):
+        """A write between the two reads would look like tampering."""
+        check = FlightRecorder._check_anchor
+
+        def during(recorder, connection, head):
+            with closing(sqlite3.connect(self.target, timeout=0)) as writer:
+                with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                    with writer:
+                        writer.execute("DELETE FROM report")
+            return check(recorder, connection, head)
+
+        with patch.object(FlightRecorder, "_check_anchor", during):
+            self.assertEqual(len(self.recover()), 2)
 
     def test_unanchored_history_is_not_reported_as_intact(self):
         other = FlightRecorder(self.root / "other-ledger.sqlite")
