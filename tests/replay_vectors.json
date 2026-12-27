@@ -1,0 +1,147 @@
+{
+  "source": "ktp-rfc v3.0.0, specifications/conformance/request-binding-v1.json",
+  "source_sha256": "6be3c7624ea3ee5a08226a85025e90cf82b58cd1cb5901f181c4b8d45fd8cd32",
+  "note": "Every case with more than one step. Each digest was recomputed from the case's own request and proof.",
+  "cases": {
+    "replay": [
+      {
+        "replay_domain": "urn:ktp:replay:alpha-epoch-1",
+        "request_id": "invocation-1",
+        "request_digest": "sha256:4e9cd4560bb61fe961adbf89020daa710d5ed3ea4766fb0823f0f93b74348e3c",
+        "proof_digest": "sha256:5a032e85d97025b35bd2e89d8ba7065aefb8c9bdb4233874ffea06a0c962a775",
+        "issuer": "https://oracle.example.com",
+        "proof_jti": "proof-v3-clear",
+        "expected": "RB_BOUND"
+      },
+      {
+        "replay_domain": "urn:ktp:replay:alpha-epoch-1",
+        "request_id": "invocation-1",
+        "request_digest": "sha256:4e9cd4560bb61fe961adbf89020daa710d5ed3ea4766fb0823f0f93b74348e3c",
+        "proof_digest": "sha256:5a032e85d97025b35bd2e89d8ba7065aefb8c9bdb4233874ffea06a0c962a775",
+        "issuer": "https://oracle.example.com",
+        "proof_jti": "proof-v3-clear",
+        "expected": "RB_REPLAY"
+      }
+    ],
+    "proof-jti-reused-new-request": [
+      {
+        "replay_domain": "urn:ktp:replay:alpha-epoch-1",
+        "request_id": "invocation-1",
+        "request_digest": "sha256:4e9cd4560bb61fe961adbf89020daa710d5ed3ea4766fb0823f0f93b74348e3c",
+        "proof_digest": "sha256:5a032e85d97025b35bd2e89d8ba7065aefb8c9bdb4233874ffea06a0c962a775",
+        "issuer": "https://oracle.example.com",
+        "proof_jti": "proof-v3-clear",
+        "expected": "RB_BOUND"
+      },
+      {
+        "replay_domain": "urn:ktp:replay:alpha-epoch-1",
+        "request_id": "invocation-2",
+        "request_digest": "sha256:7e624a2268ebbc2abbdd1a185fb39a6d1ff5b19bf8408cb27bec9fc07b5257d5",
+        "proof_digest": "sha256:5a032e85d97025b35bd2e89d8ba7065aefb8c9bdb4233874ffea06a0c962a775",
+        "issuer": "https://oracle.example.com",
+        "proof_jti": "proof-v3-clear",
+        "expected": "RB_BOUND"
+      }
+    ],
+    "same-id-changed-content": [
+      {
+        "replay_domain": "urn:ktp:replay:alpha-epoch-1",
+        "request_id": "invocation-1",
+        "request_digest": "sha256:4e9cd4560bb61fe961adbf89020daa710d5ed3ea4766fb0823f0f93b74348e3c",
+        "proof_digest": "sha256:5a032e85d97025b35bd2e89d8ba7065aefb8c9bdb4233874ffea06a0c962a775",
+        "issuer": "https://oracle.example.com",
+        "proof_jti": "proof-v3-clear",
+        "expected": "RB_BOUND"
+      },
+      {
+        "replay_domain": "urn:ktp:replay:alpha-epoch-1",
+        "request_id": "invocation-1",
+        "request_digest": "sha256:b7af72471f7351c423b7731c989bc92284264cbc7979ce011b8755be2bc50ec6",
+        "proof_digest": "sha256:5a032e85d97025b35bd2e89d8ba7065aefb8c9bdb4233874ffea06a0c962a775",
+        "issuer": "https://oracle.example.com",
+        "proof_jti": "proof-v3-clear",
+        "expected": "RB_COLLISION"
+      }
+    ],
+    "same-id-changed-proof": [
+      {
+        "replay_domain": "urn:ktp:replay:alpha-epoch-1",
+        "request_id": "invocation-1",
+        "request_digest": "sha256:4e9cd4560bb61fe961adbf89020daa710d5ed3ea4766fb0823f0f93b74348e3c",
+        "proof_digest": "sha256:5a032e85d97025b35bd2e89d8ba7065aefb8c9bdb4233874ffea06a0c962a775",
+        "issuer": "https://oracle.example.com",
+        "proof_jti": "proof-v3-clear",
+        "expected": "RB_BOUND"
+      },
+      {
+        "replay_domain": "urn:ktp:replay:alpha-epoch-1",
+        "request_id": "invocation-1",
+        "request_digest": "sha256:4e9cd4560bb61fe961adbf89020daa710d5ed3ea4766fb0823f0f93b74348e3c",
+        "proof_digest": "sha256:d6b3d28df936abdfe79f55877b17815d1ca17672b636fd355fc1d7c13ace98fc",
+        "issuer": "https://oracle.example.com",
+        "proof_jti": "proof-v3-clear",
+        "expected": "RB_COLLISION"
+      }
+    ],
+    "domain-separation": [
+      {
+        "replay_domain": "urn:ktp:replay:alpha-epoch-1",
+        "request_id": "invocation-1",
+        "request_digest": "sha256:4e9cd4560bb61fe961adbf89020daa710d5ed3ea4766fb0823f0f93b74348e3c",
+        "proof_digest": "sha256:5a032e85d97025b35bd2e89d8ba7065aefb8c9bdb4233874ffea06a0c962a775",
+        "issuer": "https://oracle.example.com",
+        "proof_jti": "proof-v3-clear",
+        "expected": "RB_BOUND"
+      },
+      {
+        "replay_domain": "urn:ktp:replay:alpha-epoch-2",
+        "request_id": "invocation-1",
+        "request_digest": "sha256:58dbd30dc7d132fca12f6902e7ecd08d7f3b7254041ee142284d847f65f94a54",
+        "proof_digest": "sha256:5a032e85d97025b35bd2e89d8ba7065aefb8c9bdb4233874ffea06a0c962a775",
+        "issuer": "https://oracle.example.com",
+        "proof_jti": "proof-v3-clear",
+        "expected": "RB_BOUND"
+      }
+    ],
+    "jti-collision": [
+      {
+        "replay_domain": "urn:ktp:replay:alpha-epoch-1",
+        "request_id": "invocation-1",
+        "request_digest": "sha256:4e9cd4560bb61fe961adbf89020daa710d5ed3ea4766fb0823f0f93b74348e3c",
+        "proof_digest": "sha256:5a032e85d97025b35bd2e89d8ba7065aefb8c9bdb4233874ffea06a0c962a775",
+        "issuer": "https://oracle.example.com",
+        "proof_jti": "proof-v3-clear",
+        "expected": "RB_BOUND"
+      },
+      {
+        "replay_domain": "urn:ktp:replay:alpha-epoch-1",
+        "request_id": "invocation-2",
+        "request_digest": "sha256:8e7a7dacf49f231ad904948f65234066aa42863e352b43a797cfaeccabc06b88",
+        "proof_digest": "sha256:d6b3d28df936abdfe79f55877b17815d1ca17672b636fd355fc1d7c13ace98fc",
+        "issuer": "https://oracle.example.com",
+        "proof_jti": "proof-v3-clear",
+        "expected": "RB_JTI_COLLISION"
+      }
+    ],
+    "same-id-new-profile": [
+      {
+        "replay_domain": "urn:ktp:replay:alpha-epoch-1",
+        "request_id": "invocation-1",
+        "request_digest": "sha256:4e9cd4560bb61fe961adbf89020daa710d5ed3ea4766fb0823f0f93b74348e3c",
+        "proof_digest": "sha256:5a032e85d97025b35bd2e89d8ba7065aefb8c9bdb4233874ffea06a0c962a775",
+        "issuer": "https://oracle.example.com",
+        "proof_jti": "proof-v3-clear",
+        "expected": "RB_BOUND"
+      },
+      {
+        "replay_domain": "urn:ktp:replay:alpha-epoch-1",
+        "request_id": "invocation-1",
+        "request_digest": "sha256:f868fc3fc409d554b72fb31f4fe281c6db212ab6be0c6d1caf90d6f0fb5c300c",
+        "proof_digest": "sha256:5a032e85d97025b35bd2e89d8ba7065aefb8c9bdb4233874ffea06a0c962a775",
+        "issuer": "https://oracle.example.com",
+        "proof_jti": "proof-v3-clear",
+        "expected": "RB_COLLISION"
+      }
+    ]
+  }
+}

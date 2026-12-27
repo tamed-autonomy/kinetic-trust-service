@@ -45,7 +45,11 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
 
 * `prepare_action(configuration, read=..., ledger=...)` takes the product profile,
   a callback returning an `Observation` with raw action history, and one durable
-  SQLite replay database shared by every receiver in a replay domain.
+  SQLite replay database. Every receiver and every replay domain under one
+  authority must share that database, because a proof ID may name only one proof
+  across all of them. Several requests may use one valid proof. A database from
+  an earlier release is upgraded in place on first use. If it already holds two
+  proofs with one ID, every action is refused as `RB_REPLAY_STATE`.
 * Service composes Library standing, classification, boundary, proof issuance,
   geometry, readiness and optional threshold verification. Library creates the
   Trust Proof and signed geometry carrier. Local assessor and decision adapters

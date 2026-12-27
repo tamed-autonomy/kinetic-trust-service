@@ -1,6 +1,7 @@
-"""Local SQLite adapters. Share one replay ledger across all targets in a domain."""
+"""Local SQLite adapters. Share one replay ledger across all targets and domains."""
 
 import json
+import logging
 import sqlite3
 from contextlib import closing
 
@@ -10,16 +11,41 @@ from .refusal import VALID, refuse
 
 __all__ = ["ReplayLedger", "ReportTarget"]
 
+_LOG = logging.getLogger("kinetic_trust_service.v3")
+_RESERVATIONS = """
+    CREATE TABLE IF NOT EXISTS reservations (
+        domain TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        request_digest TEXT NOT NULL,
+        proof_digest TEXT NOT NULL,
+        issuer TEXT NOT NULL,
+        jti TEXT NOT NULL,
+        PRIMARY KEY (domain, request_id)
+    )
+"""
+_PROOF_INDEX = """
+    CREATE INDEX IF NOT EXISTS reserved_proofs
+    ON reservations (issuer, jti, proof_digest)
+"""
+_CONFLICT = """
+    SELECT 1 FROM reservations
+    GROUP BY issuer, jti HAVING COUNT(DISTINCT proof_digest) > 1
+"""
+
+
+class _ConflictingProofs(Exception):
+    """The file cannot show which of two proofs with one ID was valid."""
+
 
 class ReplayLedger:
+    """Reserve each request once, and hold each proof ID to one complete proof.
+
+    KTP request binding, sections 4 and 6: several requests may share a valid
+    proof. One issuer's proof ID must name the same proof in every replay domain.
+    """
+
     def __init__(self, database):
         self.database = database
-        with closing(sqlite3.connect(database, timeout=WAIT)) as db, db:
-            db.execute("""CREATE TABLE IF NOT EXISTS reservations (
-                domain TEXT NOT NULL, request_id TEXT NOT NULL,
-                request_digest TEXT NOT NULL, proof_digest TEXT NOT NULL,
-                issuer TEXT NOT NULL, jti TEXT NOT NULL,
-                PRIMARY KEY(domain, request_id), UNIQUE(domain, issuer, jti))""")
 
     def reserve(
         self,
@@ -34,6 +60,7 @@ class ReplayLedger:
         try:
             with closing(sqlite3.connect(self.database, timeout=WAIT)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
+                self._install(db)
                 previous = db.execute(
                     "SELECT request_digest, proof_digest FROM reservations WHERE domain=? AND request_id=?",
                     (replay_domain, request_id),
@@ -45,8 +72,8 @@ class ReplayLedger:
                         else "RB_COLLISION"
                     )
                 if db.execute(
-                    "SELECT 1 FROM reservations WHERE domain=? AND issuer=? AND jti=?",
-                    (replay_domain, issuer, proof_jti),
+                    "SELECT 1 FROM reservations WHERE issuer=? AND jti=? AND proof_digest!=?",
+                    (issuer, proof_jti, proof_digest),
                 ).fetchone():
                     return "RB_JTI_COLLISION"
                 db.execute(
@@ -61,8 +88,25 @@ class ReplayLedger:
                     ),
                 )
             return "RB_BOUND"
-        except sqlite3.Error:
+        except (sqlite3.Error, _ConflictingProofs) as error:
+            _LOG.error("replay ledger is unusable: %s", type(error).__name__)
             return "RB_REPLAY_STATE"
+
+    @staticmethod
+    def _install(db):
+        """Create the table, or upgrade it, inside the caller's transaction."""
+        indexes = db.execute("PRAGMA index_list(reservations)").fetchall()
+        # Earlier releases allowed one request for each proof ID in a domain.
+        earlier = any(origin == "u" for _, _, _, origin, _ in indexes)
+        if earlier:
+            if db.execute(_CONFLICT).fetchone():
+                raise _ConflictingProofs
+            db.execute("ALTER TABLE reservations RENAME TO earlier_reservations")
+        db.execute(_RESERVATIONS)
+        if earlier:
+            db.execute("INSERT INTO reservations SELECT * FROM earlier_reservations")
+            db.execute("DROP TABLE earlier_reservations")
+        db.execute(_PROOF_INDEX)
 
 
 def _is_current(result, now):
