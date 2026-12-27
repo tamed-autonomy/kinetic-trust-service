@@ -163,7 +163,7 @@ jobs:
         run: |
           "$RUNNER_TEMP/installed/bin/python" -I - <<'PYTHON'
           from kinetic_trust_service.v3.local import LocalOracle, prepare_action, recover_reports
-          assert LocalOracle().level == 2
+          assert LocalOracle().level == 1
           assert callable(prepare_action) and callable(recover_reports)
           PYTHON
 

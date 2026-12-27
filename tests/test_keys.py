@@ -3,6 +3,7 @@
 import json
 import os
 from base64 import urlsafe_b64decode, urlsafe_b64encode
+from copy import copy
 from pathlib import Path
 from unittest import main, skipUnless
 
@@ -53,13 +54,15 @@ class KeyTests(LocalCase):
         before = self.kid(self.issue("before"))
         self.oracle.rotate()
         with self.assertRaisesRegex(ValueError, "inactive key"):
-            self.oracle.sign(b"input", algorithm="EdDSA", kid=before)
+            self.oracle.sign(b"input", algorithm=self.oracle.algorithm, kid=before)
 
     def test_replaced_key_follows_the_overlap_and_grace_periods(self):
         """KTP-CRYPTO: seven days of overlap, then thirty days to verify only."""
-        first = self.issue("first").invocation.compact_proof
+        action = self.issue("first")
+        first = action.invocation.compact_proof
         header, payload, _ = first.split(".")
-        former = self.oracle._private
+        # Another Oracle node that still holds the former key.
+        former = copy(self.oracle)
         self.oracle.rotate()
         verifier, _, _ = self.oracle.install(self.profile["operation"], "sha256")
 
@@ -69,7 +72,10 @@ class KeyTests(LocalCase):
         def signed_at(now):
             claims = {**decode(payload), "iat": now, "exp": now + 8}
             signed = header + "." + encode(rfc8785.dumps(claims))
-            return signed + "." + encode(former.sign(signed.encode()))
+            signature = former.sign(
+                signed.encode(), algorithm=former.algorithm, kid=self.kid(action)
+            )
+            return signed + "." + encode(signature)
 
         overlap = 1000 + 7 * DAY
         grace = overlap + 30 * DAY

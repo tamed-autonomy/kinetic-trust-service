@@ -406,8 +406,19 @@ def _issue(
     proof_expires_at = now + _PROOF_SECONDS
     evaluation_expires_at = now + _EVALUATION_SECONDS
     level = oracle.level
-    if level == 3 and (cross_zone or frost_tools is None):
-        raise UnsupportedDeployment("Level 3 requires local geometry and 3-of-5 FROST")
+    if level == 1 and frost_tools is not None:
+        raise UnsupportedDeployment(
+            "Level 1 has no threshold. Pass LocalOracle(2) or LocalOracle(3) with "
+            "the FROST tools"
+        )
+    if level != 1 and frost_tools is None:
+        threshold = "3-of-5" if level == 3 else "2-of-3"
+        raise UnsupportedDeployment(
+            f"Level {level} requires {threshold} FROST. Pass frost_tools, or use "
+            "Level 1, which needs none"
+        )
+    if level == 3 and cross_zone:
+        raise UnsupportedDeployment("Level 3 requires local geometry")
     algorithm = "sha384" if level == 3 else "sha256"
     operation = inputs["operation"]
     readiness = install_readiness(inputs, level, algorithm, now)
@@ -450,7 +461,7 @@ def _issue(
             )
         )
         claims = NativeCoreClaimsSource(core, standing, context, metadata)
-        issued = InstalledProofIssuer(claims, signer, pv, "EdDSA", kid).issue(
+        issued = InstalledProofIssuer(claims, signer, pv, oracle.algorithm, kid).issue(
             now=now, clock_healthy=True
         )
     except ValidationError as exc:

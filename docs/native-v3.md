@@ -59,6 +59,12 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   geometry, readiness and optional threshold verification. Library creates the
   Trust Proof and signed geometry carrier. Local assessor and decision adapters
   sign separate readiness evidence.
+* `LocalOracle()` works at conformance level 1, Basic: ES256 proofs, SHA-256 and
+  no threshold. `LocalOracle(2)` for Standard and `LocalOracle(3)` for Full also
+  need `frost_tools`, which `prepare_action` uses for 2-of-3 or 3-of-5 FROST
+  participation. Without those tools they raise `UnsupportedDeployment`. The level
+  selects algorithms and checks. It does not make this example a conformant
+  deployment.
 * `LocalOracle.rotate()` replaces the signing key as planned. This Oracle
   stops signing with the former key, and proofs that it signed stay valid. The key
   itself is valid for seven days of overlap, then only verifies old signatures for
