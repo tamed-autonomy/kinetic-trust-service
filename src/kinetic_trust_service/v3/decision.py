@@ -21,6 +21,7 @@ _RESULT = (
     "checks_not_installed",
     "canonical_geometry_bytes",
     "tightened_constraints_bytes",
+    "live_reading_bytes",
     "readiness",
 )
 
@@ -52,6 +53,7 @@ class Decision:
     checks_not_installed: tuple[str, ...] | None = None
     canonical_geometry_bytes: bytes | None = None
     tightened_constraints_bytes: bytes | None = None
+    live_reading_bytes: bytes | None = None
     readiness: object = None
 
     def refuse(self, reason):

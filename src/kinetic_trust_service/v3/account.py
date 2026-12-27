@@ -21,7 +21,6 @@ class Account:
     request_id: str
     agent: str
     action: str
-    action_class: str
     resource: str
     # A in the Zeroth Law, A <= E.
     action_risk: int | float | None = None
@@ -40,9 +39,8 @@ class Account:
 class Accounts:
     """Give an account of each attempt at one installed operation."""
 
-    def __init__(self, operation, action_class, deployment, affected_outside):
+    def __init__(self, operation, deployment, affected_outside):
         self._operation = operation
-        self._action_class = action_class
         self._hand_back = "hand_back" in deployment
         routes = {
             party["class"]: party["review_route"]
@@ -60,7 +58,6 @@ class Accounts:
             request_id=self._operation["request_id"],
             agent=self._operation["actor"],
             action=self._operation["operation"],
-            action_class=self._action_class,
             resource=self._operation["resource"],
             action_risk=action_risk,
             e_trust=None if claims is None else claims["e_trust"],

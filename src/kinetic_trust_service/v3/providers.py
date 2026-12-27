@@ -5,6 +5,8 @@ import json
 import rfc8785
 from kinetic_trust_library import ValidationError
 
+from .breach import install_breach_checks
+
 # A boundary reading must outlast any proof that relies on it.
 _BOUNDARY_SECONDS = 10
 
@@ -12,7 +14,7 @@ _BOUNDARY_SECONDS = 10
 AFFECTED_OUTSIDE = ("customer",)
 
 
-def install_sources(inputs, algorithm, digest, read):
+def install_sources(inputs, algorithm, digest, read, now):
     deployment = inputs["deployment"]
     operation = inputs["operation"]
     software_classifier = inputs["classifier"]
@@ -52,6 +54,10 @@ def install_sources(inputs, algorithm, digest, read):
     bv = InstalledBoundaryVerifier(
         rfc8785.dumps(deployment), BoundarySource(), algorithm
     )
+
+    def breach_checks(read):
+        return install_breach_checks(deployment, operation, algorithm, digest, now, read)
+
     from kinetic_trust_library.v3.assessed_root_selection import select_assessed_roots
     from kinetic_trust_library.v3.core_projection import (
         NativeCoreContext,
@@ -140,8 +146,7 @@ def install_sources(inputs, algorithm, digest, read):
                             name: {
                                 "signals": dict.fromkeys(
                                     config["signals"], self.stress
-                                ),
-                                "measured_stress": self.stress,
+                                )
                             }
                             for name, config in deployment["risk_factors"].items()
                         }
@@ -166,6 +171,7 @@ def install_sources(inputs, algorithm, digest, read):
 
         def compute(self, operation_bytes, *, evaluated_at):
             snapshot = read()
+            repair, ambient = breach_checks(lambda: snapshot)
             actual_operation = json.loads(operation_bytes)
             roots = select_assessed_roots(
                 (),
@@ -187,6 +193,7 @@ def install_sources(inputs, algorithm, digest, read):
                 History(snapshot),
                 algorithm,
                 require_resilience_history=True,
+                repair_verifier=repair,
             ).evaluate(
                 b"authenticated-fixture-history",
                 roots=roots,
@@ -209,7 +216,12 @@ def install_sources(inputs, algorithm, digest, read):
                 rfc8785.dumps(software_classifier),
             ).classify(demand, clock_healthy=True, **facts)
             context = NativeCoreContext(
-                deployment_bytes, operation_bytes, evaluated_at, algorithm
+                deployment_bytes,
+                operation_bytes,
+                evaluated_at,
+                algorithm,
+                repair_profile_bytes=repair.profile_bytes,
+                ambient_profile_bytes=ambient.profile_bytes,
             )
             core = project_classified_native_core(
                 InstalledSoulVerifier(
@@ -222,10 +234,11 @@ def install_sources(inputs, algorithm, digest, read):
                     deployment_bytes,
                     Environment(snapshot.stress),
                     algorithm,
+                    ambient_verifier=ambient,
                 ).evaluate(b"authenticated-environment", **facts),
                 boundary=bv.evaluate(clock_healthy=True, **facts),
             )
 
             return core, context, standing
 
-    return Software(), bv
+    return Software(), bv, *breach_checks(read)

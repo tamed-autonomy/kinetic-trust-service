@@ -94,11 +94,10 @@ class LocalEvaluationTests(LocalCase):
             record["checks_not_installed"],
             [
                 "adjudication",
-                "ambient",
                 "federation",
+                "human_eligibility",
                 "normative_demand",
                 "readiness_threshold",
-                "repair",
             ],
         )
 
@@ -112,6 +111,7 @@ class LocalEvaluationTests(LocalCase):
         for reason, change in (
             ("SOVEREIGNTY_CONSTRAINT", lambda old: replace(old, veto=True)),
             ("SOFTWARE_SUPERVISION_RAISED", lambda old: replace(old, stress=0.1)),
+            ("TRUST_INSUFFICIENT", lambda old: replace(old, stress=0.5)),
         ):
             with self.subTest(reason=reason):
                 self.current = history()
@@ -123,7 +123,7 @@ class LocalEvaluationTests(LocalCase):
         action = self.action()
         self.current = None
         with self.assertLogs("kinetic_trust_library.v3", "WARNING") as logged:
-            self.denied(action, "SOFTWARE_SOURCE_UNAVAILABLE")
+            self.denied(action, "REPAIR_UNAVAILABLE")
         self.assertNotIn("private", logged.output[0])
 
     def test_supervision_that_nobody_provides_is_refused_by_name(self):

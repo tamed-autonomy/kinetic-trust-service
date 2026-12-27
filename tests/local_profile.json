@@ -105,6 +105,23 @@
         "populates": [
           "world.security.anomaly_score"
         ]
+      },
+      "feed-02": {
+        "populates": [
+          "soul.temporal.action_rate",
+          "soul.temporal.pattern_stability",
+          "soul.consistency.behavioral_drift_rate"
+        ]
+      },
+      "feed-03": {
+        "populates": [
+          "relational.trust.outbound_mean"
+        ]
+      },
+      "feed-04": {
+        "populates": [
+          "body.hardware.bmc_reachable"
+        ]
       }
     },
     "aliases": {
@@ -227,6 +244,9 @@
     "source": "urn:ktp:source:calendar",
     "provenance_required": true
   },
+  "software_requesters": [
+    "urn:ktp:requester:fixture"
+  ],
   "proof_id": "proof-1",
   "action_class": "Write (logs)",
   "classifier": {

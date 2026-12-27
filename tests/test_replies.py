@@ -159,9 +159,10 @@ class ReplyTests(LocalCase):
 
     def test_trust_that_fell_shows_the_current_score(self):
         for stress, score, tier, code in (
-            (0.1, 27, "observer", "TRUST_INSUFFICIENT"),
+            # Within capacity, but the action now needs closer supervision.
+            (0.1, 27, "observer", "POLICY_VIOLATION"),
             (0.25, 22.5, "observer", "TRUST_INSUFFICIENT"),
-            (0.5, 15, "hibernation", "TIER_RESTRICTION"),
+            (0.5, 15, "hibernation", "TRUST_INSUFFICIENT"),
         ):
             with self.subTest(stress=stress):
                 self.current = history()
@@ -178,6 +179,19 @@ class ReplyTests(LocalCase):
                     soul_clear=True,
                 )
                 self.assertIsNone(headers["X-KTP-Veto-Type"])
+
+    def test_a_tier_that_does_not_permit_the_action(self):
+        self.profile["action_class"] = "Write (modify)"
+        self.refused(
+            self.action(), 403, "TIER_RESTRICTION", action_risk=24, tier="observer"
+        )
+
+    def test_an_open_breach_names_the_way_back(self):
+        action = self.action()
+        self.current = replace(history(), open_breach=True)
+        _, body = self.refused(action, 403, "POLICY_VIOLATION")
+        self.assertIn("breach", body["message"])
+        self.assertIn("Reconcile", body["details"]["remediation"])
 
     def test_other_refusals(self):
         action = self.action("changed")
@@ -208,7 +222,7 @@ class ReplyTests(LocalCase):
     def test_hand_back_withholds_the_numbers(self):
         self.profile["deployment"]["hand_back"] = HAND_BACK
         action = self.action()
-        self.current = replace(history(), stress=0.1)
+        self.current = replace(history(), stress=0.25)
         self.refused(
             action,
             403,
@@ -219,7 +233,7 @@ class ReplyTests(LocalCase):
             e_trust="missing",
             de_dt="missing",
         )
-        self.assertEqual(self.recover()[-1]["live_e_trust"], 27)
+        self.assertEqual(self.recover()[-1]["live_e_trust"], 22.5)
 
     def test_cross_zone_refusals(self):
         self.assertTrue(self.action(cross_zone=True).dispatch(self.target).dispatched)

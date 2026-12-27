@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 import rfc8785
-from kinetic_trust_library.v3.trust_tier import classify_trust_tier, tier_allows_action
+from kinetic_trust_library.v3.trust_tier import classify_trust_tier
 
 __all__ = ["refusal_reply"]
 
@@ -50,11 +50,24 @@ _TRUST = _Kind(
 )
 # The RFC has no code for the kinds below. This is its code for a check that the
 # zone adds, and its status 403 does not invite the caller to repeat the action.
+_SUPERVISION = _Kind(
+    403,
+    "POLICY_VIOLATION",
+    "This action now needs closer supervision than its evaluation allowed",
+    "Request a new evaluation, which sets the supervision that applies now.",
+)
 _UNSUPERVISED = _Kind(
     403,
     "POLICY_VIOLATION",
     "This action needs supervision that nobody provides here",
     "Request an action with less risk, or wait until trust recovers.",
+)
+_BREACH = _Kind(
+    403,
+    "POLICY_VIOLATION",
+    "The agent has a breach that nobody has reconciled",
+    "Reconcile the breach through the zone's repair route, then request a new "
+    "evaluation.",
 )
 _UNAVAILABLE = _Kind(
     403,
@@ -73,10 +86,15 @@ _KINDS = {
     "RB_GATE": _SOVEREIGNTY,
     "SOVEREIGNTY_CONSTRAINT": _SOVEREIGNTY,
     "SOVEREIGNTY_UNDETERMINED": _SOVEREIGNTY,
-    "SOFTWARE_TIER_RESTRICTED": _TRUST,
-    "SOFTWARE_SUPERVISION_RAISED": _TRUST,
+    "TRUST_INSUFFICIENT": _TRUST,
+    "SOFTWARE_TIER_RESTRICTED": _TIER,
+    "SOFTWARE_SUPERVISION_RAISED": _SUPERVISION,
     "SUPERVISION_UNAVAILABLE": _UNSUPERVISED,
     "NATIVE_EVALUATION_RESTRICTED": _TRUST,
+    "REPAIR_UNRECONCILED": _BREACH,
+    "REPAIR_UNAVAILABLE": _UNAVAILABLE,
+    "AMBIENT_UNAVAILABLE": _UNAVAILABLE,
+    "AMBIENT_INPUT_UNAVAILABLE": _UNAVAILABLE,
     "BOUNDARY_UNAVAILABLE": _UNAVAILABLE,
     "EVALUATION_ERROR": _UNAVAILABLE,
     "RB_REPLAY_STATE": _UNAVAILABLE,
@@ -120,11 +138,6 @@ def refusal_reply(decision, request_bytes):
         kind = _MISSING_PROOF
     trust = _current_trust(account, proof_is_current=kind.status != 401)
     tier = None if trust is None else classify_trust_tier(Decimal(str(trust)))
-    if decision.reason == "SOFTWARE_TIER_RESTRICTED" and (
-        tier is None or not tier_allows_action(tier, account.action_class)
-    ):
-        # KTP-ENFORCE, Veto Evaluation Order: the tier comes before A <= E.
-        kind = _TIER
     request_id, action = _asked_for(request_bytes)
     same = (request_id, action) == (account.request_id, account.action)
     details = {

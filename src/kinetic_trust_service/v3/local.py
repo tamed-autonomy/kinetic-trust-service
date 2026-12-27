@@ -60,6 +60,8 @@ __all__ = [
 
 _LOG = logging.getLogger("kinetic_trust_service.v3")
 
+_UNRECONCILED = "REPAIR_UNRECONCILED"
+
 # Lifetimes from the moment of issuance. The earliest one ends the action.
 _PROOF_SECONDS = 8
 _EVALUATION_SECONDS = 6
@@ -81,12 +83,16 @@ class Observation:
     ``soul`` gives each declared sovereignty framework's own answer: "clear",
     "veto", or "unanswered". A framework that is left out has not answered. Without
     ``soul``, ``veto`` answers for every framework. A true ``veto`` always stops.
+
+    ``open_breach`` tells whether the zone's audit holds a breach by this agent
+    that nobody has reconciled.
     """
 
     history: tuple[dict, ...]
     stress: float = 0
     veto: bool = False
     soul: Mapping[str, str] | None = None
+    open_breach: bool = False
 
 
 @dataclass(frozen=True)
@@ -347,10 +353,7 @@ class _Attempt:
         self.reading = oracle.read_clock()
         self.recorded = False
         self._accounts = Accounts(
-            self.operation,
-            inputs["action_class"],
-            inputs["deployment"],
-            AFFECTED_OUTSIDE,
+            self.operation, inputs["deployment"], AFFECTED_OUTSIDE
         )
         self._journal = journal
         self._issuer = oracle.issuer
@@ -434,12 +437,16 @@ def _issue(
             failures.append(type(error).__name__)
             raise
 
-    software, bv = install_sources(inputs, algorithm, readiness.digest, observe)
+    software, bv, repair, ambient = install_sources(
+        inputs, algorithm, readiness.digest, observe, now
+    )
     computed = None
     try:
         computed = software.compute(rfc8785.dumps(operation), evaluated_at=now)
     except ValidationError as exc:
-        raise refused("EVIDENCE_INVALID", str(exc)) from exc
+        # Library names an open breach by this code. Its other texts are no reasons.
+        reason = _UNRECONCILED if str(exc) == _UNRECONCILED else "EVIDENCE_INVALID"
+        raise refused(reason, str(exc)) from exc
     except Exception:
         # Library handles a source failure at dispatch. Other errors are defects.
         if not failures:
@@ -483,6 +490,9 @@ def _issue(
     ordinary_compact = issued.compact
     evaluation = inputs["geometry_profile"]
     evaluation["core_deployment_digest"] = readiness.digest(deployment)
+    evaluation["ambient_repair_profile_digest"] = readiness.digest(
+        json.loads(ambient.profile_bytes)
+    )
     limits = deployment["envelope_thresholds"]
     evaluation["thresholds"].update(veto=limits["m_veto"], allow=limits["m_allow"])
 
@@ -600,6 +610,14 @@ def _issue(
         carrier = issued_carrier.compact
         invocation = replace(invocation, geometry_body_bytes=None)
 
+    checks = dict(
+        boundary_verifier=bv,
+        repair_verifier=repair,
+        ambient_verifier=ambient,
+        # Library treats every other requester as a person.
+        software_requesters=tuple(inputs.get("software_requesters", ())),
+    )
+
     def evaluate(received, signed_carrier, live, reading, reserve):
         replay = (
             ReplayLedger(ledger, holds_issuances=True) if reserve else _NoReservation()
@@ -614,7 +632,7 @@ def _issue(
                 AssociationGeometryCarrier(signed_carrier, carrier_verifier),
             )
             native = InstalledNativeEvaluationVerifier(
-                protected, dv, boundary_verifier=bv, software_source=live
+                protected, dv, software_source=live, **checks
             )
         else:
             av = InstalledRequestAssociationVerifier(
@@ -626,8 +644,8 @@ def _issue(
                 gv,
                 now,
                 evaluation_expires_at,
-                boundary_verifier=bv,
                 software_source=live,
+                **checks,
             )
         return evaluate_invocation(
             native, received, now=reading.time, clock_healthy=reading.healthy

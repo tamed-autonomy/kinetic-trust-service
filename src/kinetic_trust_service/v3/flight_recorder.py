@@ -262,6 +262,7 @@ class FlightRecorder:
                 "proof_digest": _proof_digest(association.compact_proof),
                 "geometry": self._text(result.canonical_geometry_bytes),
                 "constraints": self._text(result.tightened_constraints_bytes),
+                "live_reading": self._text(result.live_reading_bytes),
                 "carrier": None if carrier is None else carrier.compact_carrier,
                 **_facts(result.account, denied=outcome != "appended"),
             },
