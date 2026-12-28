@@ -180,14 +180,34 @@ class KeyTests(LocalCase):
             with patch.object(self.oracle, "_public_key", slowly):
                 rotation = pool.submit(self.oracle.rotate)
                 self.assertTrue(making.wait(5))
+                # Whoever signs or lists the keys now has to wait.
+                if free := self.oracle.keys_held.acquire(blocking=False):
+                    self.oracle.keys_held.release()
                 issuance = pool.submit(self.issue, "meanwhile")
                 sleep(0.2)
                 go_on.set()
                 rotation.result(5)
                 action = issuance.result(5)
+        self.assertFalse(free)
         self.assertTrue(action.dispatch(self.target).dispatched)
         (record,) = local.recover_issuances(self.ledger)
         self.assertEqual(record["outcome"], "issued")
+
+    def test_a_key_that_cannot_be_made_changes_nothing_but_a_revocation(self):
+        earlier = self.issue("earlier")
+        broken = patch.object(self.oracle, "_public_key", side_effect=OSError("no key"))
+        with broken, self.assertRaises(OSError):
+            self.oracle.rotate()
+        self.clock.advance(1)
+        self.assertTrue(self.issue("same-key").dispatch(self.target).dispatched)
+        with broken, self.assertRaises(OSError):
+            self.oracle.revoke()
+        outcome = earlier.dispatch(self.target)
+        self.assertEqual(
+            (outcome.dispatched, outcome.proof_reason), (False, "TP_KEY_REVOKED")
+        )
+        with self.assertRaises(local.IssuanceFailure):
+            self.issue("revoked-key")
 
     def test_revocation_waits_for_a_write_that_was_already_checked(self):
         """A key is revoked either before the last check or after the commit."""

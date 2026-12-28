@@ -104,15 +104,15 @@ class LocalOracle:
             reading = self.clock.read()
             if not reading.healthy:
                 raise ValueError("planned rotation requires a healthy clock")
-            former = self._keys[self._kid]
+            former_kid, former = self._kid, self._keys[self._kid]
+            self._replace_key()
             overlap_ends = reading.time + _OVERLAP
             if former["not_after"] < overlap_ends:
                 _LOG.warning(
                     "late key rotation: the former key's year ends before the overlap"
                 )
             former["not_after"] = min(former["not_after"], overlap_ends)
-            self._forgotten_at[self._kid] = overlap_ends + _GRACE
-            self._replace_key()
+            self._forgotten_at[former_kid] = overlap_ends + _GRACE
             return former["not_after"]
 
     def revoke(self, kid=None):
@@ -133,38 +133,37 @@ class LocalOracle:
                 self._replace_key()
 
     def _replace_key(self):
-        """Install a new signing key. Nobody else may read the keys meanwhile."""
-        self._kid = f"local-{len(self._keys) + 1}"
+        """Install a new signing key, or change nothing if it cannot be made."""
+        kid, pq = f"local-{len(self._keys) + 1}", None
         if self.level == 3:
             from cryptography.hazmat.primitives.asymmetric.ed448 import Ed448PrivateKey
             from cryptography.hazmat.primitives.asymmetric.mldsa import (
                 MLDSA65PrivateKey,
             )
 
-            self._private = Ed448PrivateKey.generate()
-            self._pq = MLDSA65PrivateKey.generate()
+            private, pq = Ed448PrivateKey.generate(), MLDSA65PrivateKey.generate()
         elif self.level == 2:
-            self._private = Ed25519PrivateKey.generate()
+            private = Ed25519PrivateKey.generate()
         else:
-            self._private = ec.generate_private_key(ec.SECP256R1())
+            private = ec.generate_private_key(ec.SECP256R1())
         key = dict(
-            kid=self._kid,
+            kid=kid,
             issuer=self.issuer,
             zone="zone:alpha",
             role="trust-proof-oracle",
             alg=self.algorithm,
             revoked=False,
-            **self._public_key(),
+            **self._public_key(private.public_key()),
         )
         if self.level == 3:
             key["mldsa65_public_key"] = segment(
-                self._pq.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+                pq.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
             )
-        self._keys[self._kid] = key
+        self._keys[kid], self._kid = key, kid
+        self._private, self._pq = private, pq
         self.clock.read()
 
-    def _public_key(self):
-        public = self._private.public_key()
+    def _public_key(self, public):
         if self.level == 1:
             point = public.public_numbers()
             x, y = segment(_coordinate(point.x)), segment(_coordinate(point.y))
