@@ -1,5 +1,6 @@
 """Local mTLS HTTP binding for the reference deployment's native artifacts."""
 
+import dataclasses
 import json
 import ssl
 import subprocess
@@ -64,6 +65,18 @@ def _certificate(directory, name):
         timeout=10,
     )
     return key, cert
+
+
+def unsent_fields(invocation, *, cross_zone):
+    """Name the fields that hold something, but have no place in this transport."""
+    sent = {"compact_proof", "invocation_evidence", *_FIELDS}
+    if cross_zone:
+        sent.remove("geometry_body_bytes")
+    return [
+        field.name
+        for field in dataclasses.fields(invocation)
+        if field.name not in sent and getattr(invocation, field.name) != field.default
+    ]
 
 
 def _decode(raw, invocation_evidence, binding, *, cross_zone):

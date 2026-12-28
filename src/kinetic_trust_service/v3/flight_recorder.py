@@ -223,10 +223,17 @@ class IssuanceJournal:
         """Return every record, or raise if the journal was altered."""
         uri = self.database.as_uri() + "?mode=rw"
         with closing(sqlite3.connect(uri, uri=True, timeout=WAIT)) as connection:
-            if not connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='issuance_record'"
-            ).fetchone():
+            # Both tables are created with the first record.
+            tables = connection.execute(
+                """SELECT name FROM sqlite_master
+                   WHERE name IN ('issuance_record', 'issued_proofs')"""
+            ).fetchall()
+            if not tables:
                 return []
+            if len(tables) == 1:
+                raise RuntimeError(
+                    "Issuance journal integrity check failed on a missing table"
+                )
             try:
                 return self._recover(connection)
             except (ValueError, KeyError, TypeError) as error:

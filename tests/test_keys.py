@@ -237,6 +237,79 @@ class KeyTests(LocalCase):
             self.assertEqual(seen_after_revocation.result(5), ["first"])
         self.assertEqual(order, ["written", "revoked"])
 
+    def test_revocation_does_not_wait_for_a_slow_last_check(self):
+        """It returns at once. What the check found before then permits nothing."""
+        action = self.issue("first")
+        checked, go_on = Event(), Event()
+        check = local.PendingAction._check_again
+
+        def slowly(action):
+            result = check(action)
+            checked.set()
+            go_on.wait(5)
+            return result
+
+        with (
+            ThreadPoolExecutor(1) as pool,
+            patch.object(local.PendingAction, "_check_again", slowly),
+        ):
+            waiting = pool.submit(action.dispatch, self.target)
+            self.assertTrue(checked.wait(5))
+            started = monotonic()
+            self.oracle.revoke()
+            took = monotonic() - started
+            go_on.set()
+            outcome = waiting.result(10)
+        self.assertLess(took, 1)
+        self.assertEqual(
+            (outcome.dispatched, outcome.proof_reason), (False, "TP_KEY_REVOKED")
+        )
+        self.assertEqual(self.written(), [])
+
+    def test_a_source_that_revokes_the_key_itself_stops_the_write(self):
+        action = self.issue("first")
+        check = local.PendingAction._check_again
+        kid = self.kid(action)
+
+        def revoking(action):
+            result = check(action)
+            self.oracle.revoke(kid)
+            return result
+
+        with patch.object(local.PendingAction, "_check_again", revoking):
+            outcome = action.dispatch(self.target)
+        self.assertEqual(
+            (outcome.dispatched, outcome.proof_reason), (False, "TP_KEY_REVOKED")
+        )
+
+    def test_revoking_another_key_does_not_stop_the_write(self):
+        earlier = self.kid(self.issue("earlier"))
+        self.oracle.rotate()
+        action = self.issue("first")
+        check, checks = local.PendingAction._check_again, []
+
+        def revoking(action):
+            result = check(action)
+            if not checks:
+                self.oracle.revoke(earlier)
+            checks.append(result.reason)
+            return result
+
+        with patch.object(local.PendingAction, "_check_again", revoking):
+            self.assertTrue(action.dispatch(self.target).dispatched)
+        self.assertEqual(len(checks), 2)
+
+    def test_a_source_may_date_its_evidence_on_another_thread(self):
+        with ThreadPoolExecutor(1) as pool:
+
+            def read():
+                pool.submit(self.oracle.clock.read).result(2)
+                return self.current
+
+            with patch.object(self, "read", read):
+                action = self.issue("first")
+            self.assertTrue(action.dispatch(self.target).dispatched)
+
     def test_the_write_is_committed_while_the_keys_are_held(self):
         seen = []
 

@@ -81,6 +81,9 @@ class LocalOracle:
         self.algorithm = "ES256" if level == 1 else "EdDSA"
         # Whoever holds this sees no key change. Never wait for a database with it.
         self.keys_held = RLock()
+        # How often a key was revoked. Whoever checked a proof before the last
+        # time has to check it again.
+        self.revocations = 0
         self.clock = _KeyDatingClock(clock or SystemClock(), self._date_key)
         self._keys = {}
         self._forgotten_at = {}
@@ -118,8 +121,8 @@ class LocalOracle:
     def revoke(self, kid=None):
         """Stop trusting a key at once, by default the one that signs now.
 
-        Use this when a key may be compromised. Its unexpired proofs also stop. A
-        write that already passed its last check is committed first.
+        Use this when a key may be compromised. Its unexpired proofs also stop, even
+        during their last check. A write that already passed it is committed first.
         """
         with self.keys_held:
             if kid is None:
@@ -127,6 +130,7 @@ class LocalOracle:
             if kid not in self._keys:
                 raise ValueError("this Oracle has no key with that ID")
             self._keys[kid]["revoked"] = True
+            self.revocations += 1
             # A revoked key stays listed, so that its proofs fail as revoked.
             self._forgotten_at.pop(kid, None)
             if kid == self._kid:

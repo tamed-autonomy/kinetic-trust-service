@@ -45,7 +45,7 @@ from .oracle import LocalOracle
 from .providers import AFFECTED_OUTSIDE, install_sources
 from .readiness import install_readiness
 from .storage import ReplayLedger, ReportTarget, unmet_condition
-from .transport import exercise_authenticated_transport
+from .transport import exercise_authenticated_transport, unsent_fields
 
 # Library builds share one prerelease version, so the dependency accepts older ones.
 if "software_requesters" not in InstalledNativeEvaluationVerifier.__dataclass_fields__:
@@ -101,7 +101,8 @@ class Observation:
 
     ``soul`` gives each declared sovereignty framework's own answer: "clear",
     "veto", or "unanswered". A framework that is left out has not answered. Without
-    ``soul``, ``veto`` answers for every framework. A true ``veto`` always stops.
+    ``soul``, ``veto`` answers for every framework. A true ``veto`` always stops. Any
+    value of it but True or False counts as unknown, which clears nothing.
 
     ``open_breach`` tells whether the zone's audit holds a breach by this agent
     that nobody has reconciled. Any value but True or False counts as unknown.
@@ -157,6 +158,7 @@ class PendingAction:
     _carrier: str | None
     _clock: Clock
     _keys_held: ContextManager
+    _revocations: Callable[[], int]
 
     def _check_again(self):
         """Evaluate now an action whose request is already reserved."""
@@ -164,12 +166,9 @@ class PendingAction:
 
     def _send(self):
         """Evaluate over transport, which has to deliver the action and its reply."""
-        if (
-            self._carrier is not None
-            and self.invocation.geometry_body_bytes is not None
-        ):
-            # A crossing has no place for this field, so the receiver would see
-            # the real request and reserve it. Judge the substitute here instead.
+        if unsent_fields(self.invocation, cross_zone=self._carrier is not None):
+            # Without these fields the receiver would see the real request and
+            # reserve it. Judge the substitute here instead.
             return self._check_again()
         try:
             result = exercise_authenticated_transport(
@@ -197,6 +196,7 @@ class PendingAction:
             self._operation,
             FlightRecorder(self._ledger),
             keys_held=self._keys_held,
+            revocations=self._revocations,
         )
         written, result = report.dispatch(
             result, clock=self._clock, check_again=self._check_again
@@ -757,4 +757,5 @@ def _issue(
         carrier,
         clock,
         oracle.keys_held,
+        lambda: oracle.revocations,
     )
