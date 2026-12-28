@@ -19,6 +19,8 @@ STOPS = (
     ),
     ({}, "UNDETERMINED", {"one": "absent", "two": "absent"}),
 )
+# Neither True nor False, so nobody knows whether there is a veto.
+UNKNOWN = (None, 0, 1, "", "false", [], float("nan"))
 
 
 class FrameworkTests(LocalCase):
@@ -80,6 +82,35 @@ class FrameworkTests(LocalCase):
         action = self.action()
         self.answer({"one": "clear", "two": "clear"}, veto=True)
         self.assertEqual(action.dispatch(self.target).reason, "SOVEREIGNTY_CONSTRAINT")
+
+    def test_a_veto_that_is_not_known_clears_nothing(self):
+        clear, vetoed = (
+            {"one": "clear", "two": "clear"},
+            {"one": "clear", "two": "veto"},
+        )
+        cases = [(value, None, "UNDETERMINED", "absent") for value in UNKNOWN]
+        cases += [(None, clear, "UNDETERMINED", "absent")]
+        # A framework's own veto is known whatever the simple form says.
+        cases += [(None, vetoed, "CONSTRAINT", "veto")]
+        for number, (veto, soul, stop, second) in enumerate(cases):
+            with self.subTest(veto=veto, soul=soul):
+                self.current = history()
+                action = self.action(f"unknown-{number}")
+                self.answer(soul, veto=veto)
+                outcome = action.dispatch(self.target)
+                self.assertEqual(
+                    (outcome.dispatched, outcome.reason),
+                    (False, f"SOVEREIGNTY_{stop}"),
+                )
+                record = self.recover()[-1]
+                self.assertEqual(
+                    {c["framework"]: c["state"] for c in record["soul_constraints"]},
+                    {"one": "absent", "two": second},
+                )
+                reason = "TP_VETO" if stop == "CONSTRAINT" else "TP_UNDETERMINED"
+                with self.assertRaisesRegex(local.IssuanceFailure, reason):
+                    self.action(f"unknown-proof-{number}")
+        self.assertEqual(self.written(), [])
 
     def test_answer_that_cannot_be_used_is_not_clear(self):
         for number, soul in enumerate(

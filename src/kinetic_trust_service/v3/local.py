@@ -86,7 +86,8 @@ class Observation:
 
     ``soul`` gives each declared sovereignty framework's own answer: "clear",
     "veto", or "unanswered". A framework that is left out has not answered. Without
-    ``soul``, ``veto`` answers for every framework. A true ``veto`` always stops.
+    ``soul``, ``veto`` answers for every framework. A true ``veto`` always stops. Any
+    value of it but True or False counts as unknown, which clears nothing.
     """
 
     history: tuple[dict, ...]
@@ -138,6 +139,7 @@ class PendingAction:
     _carrier: str | None
     _clock: Clock
     _keys_held: ContextManager
+    _revocations: Callable[[], int]
 
     def _check_again(self):
         """Evaluate now an action whose request is already reserved."""
@@ -175,6 +177,7 @@ class PendingAction:
             self._operation,
             FlightRecorder(self._ledger),
             keys_held=self._keys_held,
+            revocations=self._revocations,
         )
         written, result = report.dispatch(
             result, clock=self._clock, check_again=self._check_again
@@ -715,4 +718,5 @@ def _issue(
         carrier,
         clock,
         oracle.keys_held,
+        lambda: oracle.revocations,
     )

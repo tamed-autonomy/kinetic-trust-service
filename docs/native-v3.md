@@ -66,6 +66,7 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
 * `Observation.soul` holds each declared sovereignty framework's own answer. One
   veto stops the action. So does one framework that does not answer or is left
   out. `Observation.veto` is the simple form: it answers for every framework.
+  Any value of it but `True` or `False` counts as unknown, and nothing is then clear.
 * Service composes Library standing, classification, boundary, proof issuance,
   geometry, readiness and optional threshold verification. Library creates the
   Trust Proof and signed geometry carrier. Local assessor and decision adapters
@@ -158,14 +159,16 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   replay database. Then it evaluates the action once more, so a revoked key, a
   veto or a lost source that arrived during the wait still stops the write. Last,
   it reads the clock, so time spent evaluating or waiting counts against the
-  deadline. A key revoked during that evaluation is revoked once the write is
-  committed: `revoke()` returns after it, and no later write can use the key. It
+  deadline. If a key is revoked during that evaluation, the target evaluates once
+  more. `revoke()` waits only for a write that already passed its last check. It
   refuses a late write as `NATIVE_EVALUATION_EXPIRED`. It refuses as
   `CLOCK_UNTRUSTED` if the clock is unhealthy or reads earlier than the newest
   record made with a healthy clock.
 * Both databases stay locked during that last evaluation, so `read` must not use
-  either of them. It must not wait for a thread that rotates or revokes a key. A dispatch that cannot lock both within 30 seconds raises
-  `sqlite3.OperationalError`. It has then written nothing and recorded nothing.
+  either of them, and it needs a time limit of its own: other actions with the same
+  target or replay database wait for it. A dispatch that cannot lock both within 30
+  seconds raises `sqlite3.OperationalError`. It has then written nothing and
+  recorded nothing.
 * These tools simulate a single-zone product with generated keys, modeled
   credentials, a fixed local report grant and optional loopback mTLS. They are
   for integration testing. Real products supply authenticated sources, policy,

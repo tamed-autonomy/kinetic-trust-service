@@ -112,10 +112,13 @@ def install_sources(inputs, algorithm, digest, read):
             self.snapshot = snapshot
 
         def query(self, *, required_frameworks, **kwargs):
-            answers = self.snapshot.soul
-            if self.snapshot.veto or answers is None:
-                state = "veto" if self.snapshot.veto else "clear"
+            answers, veto = self.snapshot.soul, self.snapshot.veto
+            if veto is True or answers is None:
+                state = "veto" if veto is True else "clear"
                 answers = dict.fromkeys(required_frameworks, state)
+            if veto is not True and veto is not False:
+                # Nobody knows whether there is a veto, so nothing is clear.
+                answers = {n: state for n, state in answers.items() if state != "clear"}
             # Library counts a framework without an answer as a stop, and refuses
             # an answer from a framework that the deployment did not declare.
             return tuple(
