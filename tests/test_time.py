@@ -180,10 +180,12 @@ class WriteTests(LocalCase):
         with (
             closing(sqlite3.connect(self.target, isolation_level=None)) as other,
             ThreadPoolExecutor(1) as pool,
+            self.arrival_at_the_target() as arrived,
         ):
             other.execute("BEGIN IMMEDIATE")
             waiting = pool.submit(action.dispatch, self.target)
-            sleep(0.5)
+            self.assertTrue(arrived.wait(30))
+            sleep(0.2)
             self.assertFalse(waiting.done())
             self.clock.advance(100)
             other.execute("ROLLBACK")
