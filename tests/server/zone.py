@@ -25,10 +25,16 @@ PASSPHRASE = "a passphrase for tests"
 SECRET = bytes(range(32))
 
 
-def free_port():
-    with socket.socket() as found:
-        found.bind(("127.0.0.1", 0))
-        return found.getsockname()[1]
+def free_ports(count):
+    """Return different ports. Asked one at a time, a system may repeat one."""
+    held = [socket.socket() for _ in range(count)]
+    try:
+        for found in held:
+            found.bind(("127.0.0.1", 0))
+        return [found.getsockname()[1] for found in held]
+    finally:
+        for found in held:
+            found.close()
 
 
 class Zone:
@@ -79,6 +85,7 @@ class Zone:
         """Sign a declaration and put it where every program looks. Return its body."""
         if not (self.directory / "operator.pem").exists():
             create_operator_key(self.directory, PASSPHRASE)
+        kinds = ("oracle", "pep", "recorder")
         body = {
             "zone": self.zone,
             "version": version,
@@ -88,9 +95,9 @@ class Zone:
                     "name": f"{kind}-1",
                     "listen": "127.0.0.1",
                     "host": "localhost",
-                    "port": free_port(),
+                    "port": port,
                 }
-                for kind in ("oracle", "pep", "recorder")
+                for kind, port in zip(kinds, free_ports(len(kinds)))
             },
             "time_servers": [],
             "limits": {"connections": 8, "requests": 100},
