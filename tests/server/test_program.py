@@ -532,15 +532,16 @@ class Remembering(ProgramCase):
         with patch("kinetic_trust_service.server.common.program._LOOK_EVERY", 0.05):
             await self.start(program)
             await asyncio.sleep(0.2)
+            log = self.home / "state.db-wal"
             with program.store.read() as reader:
                 reader.execute("SELECT * FROM floors").fetchall()
-                program.store.raise_floor("test", 1)
+                program.store.raise_floor("test", 1, "a deleted text")
+                program.store.raise_floor("test", 2)
                 program.store.shred()
-            log = self.home / "state.db-wal"
-            self.assertGreater(log.stat().st_size, 0)
-            # The program goes on writing, so this is true only for a moment.
+                self.assertIn(b"a deleted text", log.read_bytes())
+            # The program goes on writing, so the log is empty only for a moment.
             for _ in range(300):
-                if log.stat().st_size == 0:
+                if b"a deleted text" not in log.read_bytes():
                     break
                 await asyncio.sleep(0.01)
             else:
