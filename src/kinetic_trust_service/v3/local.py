@@ -41,7 +41,7 @@ from .flight_recorder import FlightRecorder, IssuanceJournal, ProofIdReused
 from .oracle import LocalOracle
 from .providers import AFFECTED_OUTSIDE, install_sources
 from .readiness import install_readiness
-from .storage import ReplayLedger, ReportTarget
+from .storage import ReplayLedger, ReportTarget, unmet_condition
 from .transport import exercise_authenticated_transport
 
 __all__ = [
@@ -630,10 +630,11 @@ def _issue(
             decision = decide(result, account(claims=claims, core=live.core))
         except Exception as error:
             return fail(received, error, "EVALUATION_ERROR", core=live.core)
-        if substituted and decision.reason == VALID:
-            # Even another spelling of the same request is not what was issued.
-            return decision.refuse("RB_CONTEXT")
-        return decision
+        if decision.reason != VALID:
+            return decision
+        # Even another spelling of the same request is not what was issued.
+        reason = "RB_CONTEXT" if substituted else unmet_condition(decision)
+        return decision if reason is None else decision.refuse(reason)
 
     return PendingAction(
         invocation, actual_bytes, ledger, receive, fail, carrier, clock

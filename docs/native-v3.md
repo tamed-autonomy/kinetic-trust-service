@@ -59,7 +59,10 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   signing key and revokes its predecessor.
 * `PendingAction.dispatch(target)` evaluates again with the current
   source. Only a stable, current, request-bound result with the supported
-  constraints can write. `Outcome.dispatched` reports the actual effect.
+  constraints can write. Nobody supervises this example, so an action that needs
+  supervision is refused as `SUPERVISION_UNAVAILABLE`. Any limit other than its one
+  ceiling is refused as `CONSTRAINTS_UNSUPPORTED`. `Outcome.dispatched` reports the
+  actual effect.
   `recover_reports(target, ledger=...)` checks the journal against the stored
   effects and against its newest digest, which the replay database holds. It
   raises when records are missing, changed, rebuilt or taken from another target.

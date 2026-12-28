@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from kinetic_trust_service import evaluate_invocation, revalidate_invocation
 from kinetic_trust_service.v3 import local, transport
+from kinetic_trust_service.v3.decision import Decision
 from kinetic_trust_service.v3.storage import ReportTarget
 
 PROFILE = Path(__file__).with_name("local_profile.json")
@@ -125,17 +126,28 @@ class LocalEvaluationTests(LocalCase):
             self.denied(action, "SOFTWARE_SOURCE_UNAVAILABLE")
         self.assertNotIn("private", logged.output[0])
 
-    def test_valid_result_below_stable_supervision_does_not_write(self):
+    def test_supervision_that_nobody_provides_is_refused_by_name(self):
         self.current = replace(history(), stress=0.1)
-        action = self.action()
-        self.denied(action, "NATIVE_PREREQUISITES_VALID")
-        self.assertEqual(self.recover()[-1]["supervision"], "metacognitive")
+        self.denied(self.action(), "SUPERVISION_UNAVAILABLE")
+        record = self.recover()[-1]
+        self.assertEqual(record["supervision"], "silent_veto")
+        evaluated = json.loads(record["geometry"])["result"]
+        self.assertEqual(evaluated["supervision"], "metacognitive")
 
-    def test_target_refuses_a_result_at_its_expiry(self):
-        request, seen = b"{}", dict(
+    def test_constraint_that_the_target_cannot_enforce_is_refused_by_name(self):
+        self.profile["authority"]["grant"]["ceilings"]["max_calls"] = 7
+        self.denied(self.action(), "CONSTRAINTS_UNSUPPORTED")
+
+    def test_target_checks_the_result_itself(self):
+        """The receiver checked it too, but the target owns the effect."""
+        request = b'{"replay_domain":"domain","request_id":"request"}'
+        result = Decision(
             reason="NATIVE_PREREQUISITES_VALID",
             supervision="stable",
-            association=SimpleNamespace(canonical_request_bytes=b"{}"),
+            association=SimpleNamespace(canonical_request_bytes=request),
+            account=None,
+            checked_at=1000,
+            expires_at=1001,
             tightened_constraints_bytes=json.dumps(
                 {
                     "profile": "urn:ktp:profile:geometry-v1-draft",
@@ -143,10 +155,34 @@ class LocalEvaluationTests(LocalCase):
                 }
             ).encode(),
         )
-        target = ReportTarget(self.target, request)
-        for expires_at, permitted in ((1001, True), (1000, False), (None, False)):
-            result = SimpleNamespace(**seen, checked_at=1000, expires_at=expires_at)
-            self.assertIs(target._permits(result, 1000), permitted)
+        expired, changed = "NATIVE_EVALUATION_EXPIRED", "RB_CONTEXT"
+        other = SimpleNamespace(canonical_request_bytes=b"{}")
+        for number, (now, changes, reason) in enumerate(
+            (
+                (1000, {}, "NATIVE_PREREQUISITES_VALID"),
+                (999, {}, expired),
+                (1001, {}, expired),
+                (1000, dict(expires_at=None), expired),
+                (1000, dict(association=other), changed),
+                (1000, dict(supervision="assisted"), "SUPERVISION_UNAVAILABLE"),
+                (
+                    1000,
+                    dict(tightened_constraints_bytes=None),
+                    "CONSTRAINTS_UNSUPPORTED",
+                ),
+            )
+        ):
+            with self.subTest(now=now, **changes):
+                target = ReportTarget(self.root / f"{number}.sqlite", request)
+                given = replace(result, **changes)
+                written, seen = target.dispatch(
+                    given, clock=local.SimulatedClock(now), check_again=lambda: given
+                )
+                self.assertEqual(seen.reason, reason)
+                self.assertEqual(
+                    (written, target.entries),
+                    (True, ["request"]) if number == 0 else (False, []),
+                )
 
     def test_source_failure_at_issuance_hides_its_message(self):
         for failure in (ConnectionError, RuntimeError, sqlite3.OperationalError, KeyError):

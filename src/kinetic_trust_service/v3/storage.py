@@ -132,6 +132,23 @@ def _is_current(result, now):
     )
 
 
+# The example's target enforces one ceiling, and nobody here can supervise.
+_CONSTRAINTS = {
+    "profile": "urn:ktp:profile:geometry-v1-draft",
+    "ceilings": [{"magnitude": "max_calls", "max": 8}],
+}
+
+
+def unmet_condition(result):
+    """Name what a valid result requires that this deployment cannot provide."""
+    if result.supervision != "stable":
+        return "SUPERVISION_UNAVAILABLE"
+    raw = result.tightened_constraints_bytes
+    if raw is None or json.loads(raw) != _CONSTRAINTS:
+        return "CONSTRAINTS_UNSUPPORTED"
+    return None
+
+
 class ReportTarget:
     """Local report target with durable, atomic duplicate admission."""
 
@@ -156,22 +173,15 @@ class ReportTarget:
                 row[0] for row in connection.execute("SELECT request_id FROM report")
             ]
 
-    def _permits(self, result, now):
-        if (
-            result.reason != VALID
-            or result.supervision != "stable"
-            or not _is_current(result, now)
-            or result.association.canonical_request_bytes != self.allowed_request
-        ):
-            return False
-
-        # This target implements only the example's max_calls ceiling.
-        expected_constraints = {
-            "profile": "urn:ktp:profile:geometry-v1-draft",
-            "ceilings": [{"magnitude": "max_calls", "max": 8}],
-        }
-        raw = result.tightened_constraints_bytes
-        return raw is not None and json.loads(raw) == expected_constraints
+    def _refusal(self, result, reading):
+        """Return why a valid result does not permit the write now, or None."""
+        if not reading.healthy:
+            return "CLOCK_UNTRUSTED"
+        if not _is_current(result, reading.time):
+            return "NATIVE_EVALUATION_EXPIRED"
+        if result.association.canonical_request_bytes != self.allowed_request:
+            return "RB_CONTEXT"
+        return unmet_condition(result)
 
     @staticmethod
     def _read(clock, records):
@@ -182,15 +192,11 @@ class ReportTarget:
             return ClockReading(reading.time, False)
         return reading
 
-    def _check_time(self, result, clock, records):
-        """Return ``result``, refused if its time is over, and the reading."""
+    def _check(self, result, clock, records):
+        """Return ``result``, refused if it permits no write now, and the reading."""
         reading = self._read(clock, records)
-        if result.reason == VALID:
-            if not reading.healthy:
-                result = result.refuse("CLOCK_UNTRUSTED")
-            elif not _is_current(result, reading.time):
-                result = result.refuse("NATIVE_EVALUATION_EXPIRED")
-        return result, reading
+        reason = self._refusal(result, reading) if result.reason == VALID else None
+        return (result if reason is None else result.refuse(reason)), reading
 
     def dispatch(self, result, *, clock, check_again):
         """Write once, if ``result`` still holds when the write can happen.
@@ -206,13 +212,13 @@ class ReportTarget:
             # Wait for other readers here too. They would delay the commit.
             connection.execute("BEGIN EXCLUSIVE")
             records = [] if self.recorder is None else self.recorder.recover(connection)
-            result, reading = self._check_time(result, clock, records)
+            result, reading = self._check(result, clock, records)
             if result.reason == VALID:
                 # Nothing slow may follow the last reading. The check takes time,
                 # as the wait did, and all of it counts against the expiry.
-                result, reading = self._check_time(check_again(), clock, records)
+                result, reading = self._check(check_again(), clock, records)
             outcome = "denied"
-            if self._permits(result, reading.time):
+            if result.reason == VALID:
                 inserted = connection.execute(
                     """INSERT INTO report (replay_domain, request_id) VALUES (?, ?)
                        ON CONFLICT (replay_domain, request_id) DO NOTHING""",

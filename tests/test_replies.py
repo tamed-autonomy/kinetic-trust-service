@@ -102,6 +102,13 @@ class ReplyTests(LocalCase):
         self.clock.advance(8)
         self.refused(action, 401, "INVALID_TRUST_PROOF", **nothing_verified)
 
+    def test_supervision_that_this_deployment_cannot_provide(self):
+        self.current = replace(history(), stress=0.1)
+        _, body = self.refused(
+            self.action(), 403, "POLICY_VIOLATION", e_trust=27, soul_clear=True
+        )
+        self.assertIn("supervision", body["message"])
+
     def test_sovereignty_names_its_source(self):
         action = self.action()
         self.current = replace(history(), veto=True)

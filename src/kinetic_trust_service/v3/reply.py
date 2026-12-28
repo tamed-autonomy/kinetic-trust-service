@@ -41,8 +41,14 @@ _TRUST = _Kind(
     "Current trust no longer supports an action of this risk",
     "Request an action with less risk, or wait until trust recovers.",
 )
-# The RFC has no code for the two kinds below. This is its code for a check that
-# the zone adds, and its status 403 does not invite the caller to repeat the action.
+# The RFC has no code for the kinds below. This is its code for a check that the
+# zone adds, and its status 403 does not invite the caller to repeat the action.
+_UNSUPERVISED = _Kind(
+    403,
+    "POLICY_VIOLATION",
+    "This action needs supervision that nobody provides here",
+    "Request an action with less risk, or wait until trust recovers.",
+)
 _UNAVAILABLE = _Kind(
     403,
     "POLICY_VIOLATION",
@@ -62,6 +68,7 @@ _KINDS = {
     "SOVEREIGNTY_UNDETERMINED": _SOVEREIGNTY,
     "SOFTWARE_TIER_RESTRICTED": _TRUST,
     "SOFTWARE_SUPERVISION_RAISED": _TRUST,
+    "SUPERVISION_UNAVAILABLE": _UNSUPERVISED,
     "NATIVE_EVALUATION_RESTRICTED": _TRUST,
     "BOUNDARY_UNAVAILABLE": _UNAVAILABLE,
     "EVALUATION_ERROR": _UNAVAILABLE,
