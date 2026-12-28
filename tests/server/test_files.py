@@ -1,0 +1,244 @@
+"""Private files: who can read them, and what is inside them."""
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from kinetic_trust_service.server.common.files import (
+    FileRefused,
+    read_private,
+    read_public,
+    write_private,
+    write_public,
+)
+from kinetic_trust_service.server.common.sealed import (
+    SealRefused,
+    create_secret,
+    load_secret,
+    seal,
+    unseal,
+)
+
+SECRET = bytes(range(32))
+PHRASE = "correct horse battery"
+
+
+class Files(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        self.path = self.home / "file"
+
+    def test_a_private_file_is_for_its_owner_only(self):
+        old = os.umask(0)
+        self.addCleanup(os.umask, old)
+        write_private(self.path, b"key")
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(read_private(self.path), b"key")
+
+    def test_a_public_file_can_be_read_by_all_and_written_by_its_owner(self):
+        old = os.umask(0o077)
+        self.addCleanup(os.umask, old)
+        write_public(self.path, b"list")
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(read_public(self.path), b"list")
+
+    def test_a_private_file_that_others_can_open_is_refused(self):
+        write_private(self.path, b"key")
+        for mode in (0o640, 0o620, 0o604, 0o602, 0o610, 0o601):
+            with self.subTest(mode=oct(mode)):
+                self.path.chmod(mode)
+                with self.assertRaisesRegex(FileRefused, "other users"):
+                    read_private(self.path)
+
+    def test_a_directory_that_others_can_write_is_refused(self):
+        write_private(self.path, b"key")
+        write_public(self.home / "list", b"list")
+        for mode in (0o720, 0o702):
+            with self.subTest(mode=oct(mode)):
+                self.home.chmod(mode)
+                with self.assertRaisesRegex(FileRefused, "directory"):
+                    read_private(self.path)
+                with self.assertRaisesRegex(FileRefused, "directory"):
+                    write_private(self.home / "new", b"key")
+        self.home.chmod(0o700)
+        self.assertFalse((self.home / "new").exists())
+
+    def test_only_a_plain_file_is_read(self):
+        write_private(self.path, b"key")
+        link = self.home / "link"
+        link.symlink_to(self.path)
+        pipe = self.home / "pipe"
+        os.mkfifo(pipe, 0o600)
+        for other in (link, pipe, self.home, self.home / "missing"):
+            with self.subTest(file=other.name), self.assertRaises(FileRefused):
+                read_private(other)
+            with self.subTest(file=other.name), self.assertRaises(FileRefused):
+                read_public(other)
+
+    def test_a_file_that_is_too_large_is_refused(self):
+        write_private(self.path, b"x" * 101)
+        with self.assertRaisesRegex(FileRefused, "too large"):
+            read_private(self.path, limit=100)
+        self.assertEqual(len(read_private(self.path, limit=101)), 101)
+
+    def test_an_existing_file_is_replaced_only_when_asked(self):
+        write_private(self.path, b"old")
+        with self.assertRaisesRegex(FileRefused, "exists"):
+            write_private(self.path, b"new")
+        self.assertEqual(read_private(self.path), b"old")
+        write_private(self.path, b"new", replace=True)
+        self.assertEqual(read_private(self.path), b"new")
+        self.assertEqual([p.name for p in self.home.iterdir()], ["file"])
+
+    def test_a_failed_write_leaves_the_old_file(self):
+        write_private(self.path, b"old")
+        with self.assertRaises(TypeError):
+            write_private(self.path, "text", replace=True)
+        self.assertEqual(read_private(self.path), b"old")
+        self.assertEqual([p.name for p in self.home.iterdir()], ["file"])
+
+
+class Sealed(unittest.TestCase):
+    def test_what_was_sealed_opens_again(self):
+        for secret in (SECRET, PHRASE):
+            with self.subTest(kind=type(secret).__name__):
+                raw = seal(b"private key", secret, purpose="signing-key")
+                self.assertNotIn(b"private key", raw)
+                self.assertEqual(
+                    unseal(raw, secret, purpose="signing-key"), b"private key"
+                )
+
+    def test_each_seal_is_new(self):
+        one, two = (
+            json.loads(seal(b"key", SECRET, purpose="signing-key")) for _ in range(2)
+        )
+        for member in ("salt", "nonce", "ciphertext"):
+            self.assertNotEqual(one[member], two[member])
+
+    def test_another_secret_or_purpose_is_refused(self):
+        raw = seal(b"key", SECRET, purpose="signing-key")
+        for secret, purpose in (
+            (bytes(32), "signing-key"),
+            (SECRET, "operator-key"),
+            (PHRASE, "signing-key"),
+        ):
+            with (
+                self.subTest(purpose=purpose, kind=type(secret).__name__),
+                self.assertRaises(SealRefused),
+            ):
+                unseal(raw, secret, purpose=purpose)
+        raw = seal(b"key", PHRASE, purpose="signing-key")
+        for secret, purpose in (
+            (PHRASE + " ", "signing-key"),
+            (SECRET, "signing-key"),
+            (PHRASE, "operator-key"),
+        ):
+            with self.assertRaises(SealRefused):
+                unseal(raw, secret, purpose=purpose)
+
+    def test_every_changed_member_is_refused(self):
+        for secret in (SECRET, PHRASE):
+            sealed = json.loads(seal(b"key", secret, purpose="signing-key"))
+            self.assertEqual(
+                set(sealed),
+                {"format", "purpose", "kdf", "salt", "nonce", "ciphertext"},
+            )
+            for member, value in sealed.items():
+                flipped = ("B" if value[0] == "A" else "A") + value[1:]
+                for changed in (
+                    {**sealed, member: flipped},
+                    {**sealed, member: None},
+                    {**sealed, member: ""},
+                    {k: v for k, v in sealed.items() if k != member},
+                ):
+                    with self.subTest(member=member), self.assertRaises(SealRefused):
+                        unseal(
+                            json.dumps(changed).encode(), secret, purpose="signing-key"
+                        )
+            with self.assertRaises(SealRefused):
+                unseal(
+                    json.dumps({**sealed, "more": 1}).encode(),
+                    secret,
+                    purpose="signing-key",
+                )
+
+    def test_damaged_files_are_refused(self):
+        raw = seal(b"key", SECRET, purpose="signing-key")
+        for damaged in (b"", raw[:-1], b"[]", b"null", b"\xff" + raw, b"[" * 100000):
+            with self.subTest(raw=damaged[:9]), self.assertRaises(SealRefused):
+                unseal(damaged, SECRET, purpose="signing-key")
+
+    def test_weak_secrets_are_refused(self):
+        for secret in (b"", bytes(31), bytes(33), "", "eleven char", None, 5):
+            with self.subTest(secret=secret), self.assertRaises(SealRefused):
+                seal(b"key", secret, purpose="signing-key")
+
+    def test_one_passphrase_can_be_typed_in_two_ways(self):
+        raw = seal(b"key", "caf\u00e9 au lait 12", purpose="signing-key")
+        typed = "cafe\u0301 au lait 12"
+        self.assertEqual(unseal(raw, typed, purpose="signing-key"), b"key")
+
+    def test_the_passphrase_costs_what_the_rfc_asks_for(self):
+        sealed = json.loads(seal(b"key", PHRASE, purpose="signing-key"))
+        self.assertEqual(sealed["kdf"], "argon2id-64mib-3-4")
+
+
+class Secrets(unittest.TestCase):
+    """What opens a program's own files when it starts."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "secret"
+        self.asked = []
+
+    def ask(self, answer=PHRASE):
+        self.asked.append(answer)
+        return answer
+
+    def test_a_program_can_start_alone_with_a_secret_file(self):
+        create_secret(self.path)
+        secret = load_secret(self.path, self.ask)
+        self.assertEqual((type(secret), len(secret)), (bytes, 32))
+        self.assertEqual(load_secret(self.path, self.ask), secret)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+    def test_a_passphrase_can_protect_the_secret(self):
+        create_secret(self.path, PHRASE)
+        secret = load_secret(self.path, self.ask)
+        self.assertEqual((type(secret), len(secret)), (bytes, 32))
+        self.assertEqual(self.asked, [PHRASE])
+        self.assertNotIn(secret, self.path.read_bytes())
+        with self.assertRaises(SealRefused):
+            load_secret(self.path, lambda: "another passphrase")
+
+    def test_two_secrets_differ_and_none_is_replaced(self):
+        create_secret(self.path)
+        other = self.path.with_name("other")
+        create_secret(other)
+        self.assertNotEqual(self.path.read_bytes(), other.read_bytes())
+        before = self.path.read_bytes()
+        with self.assertRaises(FileRefused):
+            create_secret(self.path)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_a_damaged_or_open_secret_is_refused(self):
+        for raw in (b"", bytes(31), bytes(33), b"{}"):
+            self.path.unlink(missing_ok=True)
+            write_private(self.path, raw)
+            with self.subTest(raw=raw[:4]), self.assertRaises(SealRefused):
+                load_secret(self.path, self.ask)
+        self.path.unlink()
+        create_secret(self.path)
+        self.path.chmod(0o644)
+        with self.assertRaises(FileRefused):
+            load_secret(self.path, self.ask)
+
+
+if __name__ == "__main__":
+    unittest.main()
