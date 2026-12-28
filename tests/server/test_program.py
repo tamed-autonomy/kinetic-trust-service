@@ -64,11 +64,16 @@ class ProgramCase(unittest.IsolatedAsyncioTestCase):
 
         self.addAsyncCleanup(end)
         self.url = f"https://localhost:{self.body['programs']['recorder']['port']}"
-        for _ in range(100):
-            if program.port is not None or task.done():
-                break
-            await asyncio.sleep(0.01)
+        await self.until(lambda: program.port is not None or task.done())
         return stop, task
+
+    async def until(self, condition):
+        """Wait for something that a slow computer needs more time for."""
+        for _ in range(1000):
+            if condition():
+                return
+            await asyncio.sleep(0.01)
+        self.fail("this has not happened within ten seconds")
 
     async def get(self, path, kind="operator", **headers):
         client = client_for(self.zone.issue(kind, "somebody"))
@@ -378,13 +383,15 @@ class SigningKeys(SigningCase):
         program.clock.latest = int(time.time()) + 1000
         with patch(f"{MODULE}._LOOK_EVERY", 0.01):
             await ProgramCase.start(self, program)
-            for ahead, records in ((1000, 0), (0, 3)):
-                program.clock.latest = int(time.time()) + ahead
-                await asyncio.sleep(0.3)
+
+            def waiting():
                 with program.store.read() as db:
-                    found = db.execute("SELECT count(*) FROM outbox").fetchone()
-                with self.subTest(ahead=ahead):
-                    self.assertEqual(found, (records,))
+                    return db.execute("SELECT count(*) FROM outbox").fetchone()[0]
+
+            await asyncio.sleep(0.3)
+            self.assertEqual(waiting(), 0)
+            program.clock.latest = int(time.time())
+            await self.until(lambda: waiting() == 3)
 
     async def post(self, path, body):
         return await self.operator.post(self.url + path, json=body)
@@ -525,8 +532,7 @@ class Remembering(ProgramCase):
             await self.start(program)
             self.zone.revoke(self.zone.issue("agent", "a"))
             await self.get("/v1/health")
-            await asyncio.sleep(0.2)
-        self.assertEqual(program.store.floor("revocations")[0], 2)
+            await self.until(lambda: program.store.floor("revocations")[0] == 2)
         self.assertLess(abs(program.store.floor("clock")[0] - time.time()), 5)
 
     async def test_the_time_servers_are_asked(self):
@@ -543,7 +549,7 @@ class Remembering(ProgramCase):
             program = self.open()
         self.assertFalse(program.clock.read().healthy)
         await self.start(program)
-        await asyncio.sleep(0.1)
+        await self.until(lambda: program.clock.checked)
         self.assertEqual(asked, [{"host": "localhost", "port": 9}])
         self.assertTrue(program.clock.read().healthy)
 
@@ -552,19 +558,15 @@ class Remembering(ProgramCase):
         with patch("kinetic_trust_service.server.common.program._LOOK_EVERY", 0.05):
             await self.start(program)
             await asyncio.sleep(0.2)
+            log = self.home / "state.db-wal"
             with program.store.read() as reader:
                 reader.execute("SELECT * FROM floors").fetchall()
-                program.store.raise_floor("test", 1)
+                program.store.raise_floor("test", 1, "a deleted text")
+                program.store.raise_floor("test", 2)
                 program.store.shred()
-            log = self.home / "state.db-wal"
-            self.assertGreater(log.stat().st_size, 0)
-            # The program goes on writing, so this is true only for a moment.
-            for _ in range(300):
-                if log.stat().st_size == 0:
-                    break
-                await asyncio.sleep(0.01)
-            else:
-                self.fail("the log still holds what was deleted")
+                self.assertIn(b"a deleted text", log.read_bytes())
+            # The program goes on writing, so the log is empty only for a moment.
+            await self.until(lambda: b"a deleted text" not in log.read_bytes())
 
     async def test_a_program_that_cannot_remember_stops(self):
         program = self.open()

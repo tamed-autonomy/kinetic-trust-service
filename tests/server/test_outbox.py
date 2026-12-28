@@ -68,6 +68,7 @@ class OutboxCase(unittest.IsolatedAsyncioTestCase):
         Store.create(self.path, owner=OWNER, upgrades=(OUTBOX_TABLES,))
         self.now = NOW
         self.recorder = FakeRecorder()
+        self.answered = 0
         self.store = None
         self.outbox = self.open()
 
@@ -77,13 +78,22 @@ class OutboxCase(unittest.IsolatedAsyncioTestCase):
             self.store.close()
         self.store = Store(self.path, owner=OWNER, upgrades=(OUTBOX_TABLES,))
         self.addCleanup(self.store.close)
-        return Outbox(
+        outbox = Outbox(
             self.store,
             recorder=recorder,
             connect=lambda: self.recorder,
             now=lambda: self.now,
             again=0.01,
         )
+        send = outbox._send
+
+        async def counted(*arguments):
+            done = await send(*arguments)
+            self.answered = len(self.recorder.asked)
+            return done
+
+        outbox._send = counted
+        return outbox
 
     def put(self, record=None):
         record = event() if record is None else record
@@ -96,17 +106,15 @@ class OutboxCase(unittest.IsolatedAsyncioTestCase):
             return db.execute("SELECT count(*) FROM outbox").fetchone()[0]
 
     async def deliver(self, count):
-        """Let the outbox work until the recorder was asked so often in all."""
+        """Let the outbox work until it has used so many answers in all."""
         task = asyncio.create_task(self.outbox.deliver())
-        for _ in range(500):
-            if task.done() or len(self.recorder.asked) >= count:
+        for _ in range(2000):
+            if task.done() or self.answered >= count:
                 break
             await asyncio.sleep(0.01)
-        # What the last answer changes comes just after it.
-        await asyncio.sleep(0.05)
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-        self.assertGreaterEqual(len(self.recorder.asked), count)
+        self.assertGreaterEqual(self.answered, count)
         self.assertTrue(self.recorder.closed)
 
     def asked(self):
