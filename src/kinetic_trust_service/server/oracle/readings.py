@@ -10,7 +10,7 @@ from threading import Lock
 from ..common.certificates import component_id
 from ..common.forms import check_object
 from ..common.records import write_time
-from ..common.web import Refusal
+from ..common.refusal import Refusal
 from .entries import bad, check_moment, checked, unknown
 
 __all__ = ["Readings"]

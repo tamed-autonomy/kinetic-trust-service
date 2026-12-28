@@ -4,7 +4,7 @@ from contextlib import contextmanager
 
 from ..common.forms import DeclarationRefused
 from ..common.records import read_time
-from ..common.web import Refusal
+from ..common.refusal import Refusal
 
 __all__ = ["bad", "checked", "check_moment", "unknown", "unknown_agent"]
 

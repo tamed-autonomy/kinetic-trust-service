@@ -14,7 +14,7 @@ from kinetic_trust_library.v3.software_por import score_software_resilience
 from ..common.documents import read_object
 from ..common.forms import WORDS, check_number, check_object, check_text
 from ..common.records import new_record, write_time
-from ..common.web import Refusal
+from ..common.refusal import Refusal
 from .entries import bad, checked, unknown_agent
 
 __all__ = ["AGENT_TABLES", "Agents", "draft"]

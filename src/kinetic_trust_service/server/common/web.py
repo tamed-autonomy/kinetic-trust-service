@@ -25,6 +25,7 @@ from .certificates import (
 )
 from .documents import moment, read_object
 from .http2 import Answer, Connection
+from .refusal import Refusal
 
 __all__ = [
     "Limits",
@@ -112,18 +113,6 @@ class Response:
 
 def json_response(value, status=200, headers=None):
     return Response(status, rfc8785.dumps(value), JSON, headers or {})
-
-
-class Refusal(Exception):
-    """Answer with an error. The caller sees every argument."""
-
-    def __init__(self, status, code, message, details=None, headers=None):
-        super().__init__(code)
-        self.status = status
-        self.code = code
-        self.message = message
-        self.details = details or {}
-        self.headers = headers or {}
 
 
 @dataclass(frozen=True)

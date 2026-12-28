@@ -16,7 +16,7 @@ from ..common.documents import read_object
 from ..common.forms import WORDS, check_object, check_text
 from ..common.records import new_record, write_time
 from ..common.rules import digest
-from ..common.web import Refusal
+from ..common.refusal import Refusal
 from .assessor import ATTESTATION, INSTRUCTIONS
 from .entries import bad, checked, unknown, unknown_agent
 
