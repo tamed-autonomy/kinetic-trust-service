@@ -31,10 +31,29 @@ _CONFLICT = """
     SELECT 1 FROM reservations
     GROUP BY issuer, jti HAVING COUNT(DISTINCT proof_digest) > 1
 """
+# Two ranges, because != would read every reservation that shares the proof.
+_OTHER_PROOF = """
+    SELECT EXISTS (SELECT 1 FROM reservations
+                   WHERE issuer={issuer} AND jti={jti} AND proof_digest<{proof})
+        OR EXISTS (SELECT 1 FROM reservations
+                   WHERE issuer={issuer} AND jti={jti} AND proof_digest>{proof})
+"""
+_OTHER_PROOF_QUERY = _OTHER_PROOF.format(issuer="?1", jti="?2", proof="?3")
+# An earlier release looks for another proof in one domain only. Once the file is
+# upgraded, this holds its insertions to the same rule.
+_GUARD = f"""
+    CREATE TRIGGER one_proof_per_id BEFORE INSERT ON reservations
+    WHEN ({_OTHER_PROOF.format(issuer="NEW.issuer", jti="NEW.jti", proof="NEW.proof_digest")})
+    BEGIN SELECT RAISE(ABORT, 'one proof ID names two proofs'); END
+"""
 
 
 class _ConflictingProofs(Exception):
     """The file cannot show which of two proofs with one ID was valid."""
+
+
+class _NoFile(Exception):
+    """SQLite would start this database empty on every connection."""
 
 
 class ReplayLedger:
@@ -59,6 +78,8 @@ class ReplayLedger:
     ):
         try:
             with closing(sqlite3.connect(self.database, timeout=WAIT)) as db, db:
+                if not db.execute("PRAGMA database_list").fetchone()[2]:
+                    raise _NoFile
                 db.execute("BEGIN IMMEDIATE")
                 self._install(db)
                 previous = db.execute(
@@ -72,9 +93,8 @@ class ReplayLedger:
                         else "RB_COLLISION"
                     )
                 if db.execute(
-                    "SELECT 1 FROM reservations WHERE issuer=? AND jti=? AND proof_digest!=?",
-                    (issuer, proof_jti, proof_digest),
-                ).fetchone():
+                    _OTHER_PROOF_QUERY, (issuer, proof_jti, proof_digest)
+                ).fetchone()[0]:
                     return "RB_JTI_COLLISION"
                 db.execute(
                     "INSERT INTO reservations VALUES (?, ?, ?, ?, ?, ?)",
@@ -88,25 +108,29 @@ class ReplayLedger:
                     ),
                 )
             return "RB_BOUND"
-        except (sqlite3.Error, _ConflictingProofs) as error:
+        except (sqlite3.Error, _ConflictingProofs, _NoFile) as error:
             _LOG.error("replay ledger is unusable: %s", type(error).__name__)
             return "RB_REPLAY_STATE"
 
     @staticmethod
     def _install(db):
         """Create the table, or upgrade it, inside the caller's transaction."""
+        names = {name for (name,) in db.execute("SELECT name FROM sqlite_master")}
+        guarded = "one_proof_per_id" in names
+        if "reservations" in names and not guarded and db.execute(_CONFLICT).fetchone():
+            raise _ConflictingProofs
         indexes = db.execute("PRAGMA index_list(reservations)").fetchall()
         # Earlier releases allowed one request for each proof ID in a domain.
         earlier = any(origin == "u" for _, _, _, origin, _ in indexes)
         if earlier:
-            if db.execute(_CONFLICT).fetchone():
-                raise _ConflictingProofs
             db.execute("ALTER TABLE reservations RENAME TO earlier_reservations")
         db.execute(_RESERVATIONS)
         if earlier:
             db.execute("INSERT INTO reservations SELECT * FROM earlier_reservations")
             db.execute("DROP TABLE earlier_reservations")
         db.execute(_PROOF_INDEX)
+        if not guarded:
+            db.execute(_GUARD)
 
 
 def _is_current(result, now):

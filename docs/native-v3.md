@@ -47,9 +47,19 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   a callback returning an `Observation` with raw action history, and one durable
   SQLite replay database. Every receiver and every replay domain under one
   authority must share that database, because a proof ID may name only one proof
-  across all of them. Several requests may use one valid proof. A database from
-  an earlier release is upgraded in place on first use. If it already holds two
-  proofs with one ID, every action is refused as `RB_REPLAY_STATE`.
+  across all of them. Several requests may use one valid proof. The database must
+  be a file: one that SQLite keeps only for a connection, such as `:memory:`, is
+  refused as `RB_REPLAY_STATE`.
+  A database from an earlier release is upgraded in place on first use, and then
+  holds receivers of that release to the same rule. If it already holds two
+  proofs with one ID, every action is refused as `RB_REPLAY_STATE`. Its
+  reservations stay as they were, but the record of the refusal still adds the
+  target's newest digest to that database.
+  The upgrade covers one file. Earlier releases asked for one database per replay
+  domain, so an authority may have several. Stop every receiver and move all the
+  reservations and all the `flight_head` rows into one file before you start them
+  again. Choosing one file forgets the requests that the others reserved, and
+  upgrading each file by itself keeps proof IDs apart that must agree.
 * Service composes Library standing, classification, boundary, proof issuance,
   geometry, readiness and optional threshold verification. Library creates the
   Trust Proof and signed geometry carrier. Local assessor and decision adapters

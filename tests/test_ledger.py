@@ -6,10 +6,12 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import sleep
 from unittest import TestCase, main
+from unittest.mock import patch
 
 from kinetic_trust_service.v3.storage import ReplayLedger
 from tests.test_local_v3 import LocalCase
@@ -91,6 +93,45 @@ class ReplayTests(LedgerCase):
             attempts = [pool.submit(self.reserve) for _ in range(2)]
         self.assertCountEqual([a.result() for a in attempts], ["RB_BOUND", "RB_REPLAY"])
 
+    def test_a_database_that_is_not_a_file_reserves_nothing(self):
+        """SQLite would start such a ledger empty each time, and admit any replay."""
+        for database in (":memory:", ""):
+            for _ in range(2):
+                with (
+                    self.subTest(database=database),
+                    self.assertLogs("kinetic_trust_service.v3", "ERROR"),
+                ):
+                    self.assertEqual(
+                        ReplayLedger(database).reserve(**self.scope), "RB_REPLAY_STATE"
+                    )
+
+    def test_a_much_used_proof_is_as_quick_to_check_as_a_new_one(self):
+        """The check must not read every reservation that shares the proof."""
+        steps = [0]
+
+        def count():
+            steps[0] += 1
+
+        class Counted(sqlite3.Connection):
+            def __init__(self, *args, **options):
+                super().__init__(*args, **options)
+                self.set_progress_handler(count, 10)
+
+        def cost(**changes):
+            steps[0] = 0
+            with patch("sqlite3.connect", partial(sqlite3.connect, factory=Counted)):
+                self.assertEqual(self.reserve(**changes), "RB_BOUND")
+            return steps[0]
+
+        self.reserve()
+        few = cost(request_id="few")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("""
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+                INSERT INTO reservations SELECT 'shared', 'used-'||i, 'a', 'p', 'oracle', 'first' FROM n
+            """)
+        self.assertLess(cost(request_id="many"), 3 * few)
+
     def test_unusable_ledger_reserves_nothing(self):
         self.path.write_bytes(b"not a database" * 100)
         with self.assertLogs("kinetic_trust_service.v3", "ERROR"):
@@ -134,6 +175,40 @@ class UpgradeTests(LedgerCase):
                 with self.assertLogs("kinetic_trust_service.v3", "ERROR"):
                     self.assertEqual(self.reserve(**changes), "RB_REPLAY_STATE")
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_an_earlier_release_cannot_add_a_second_proof_after_the_upgrade(self):
+        """Its own check looks in one domain only."""
+        self.earlier(("shared", "one", "a", "p", "oracle", "first"))
+        self.assertEqual(self.reserve(), "RB_REPLAY")
+        for digest in ("o", "q"):
+            with (
+                closing(sqlite3.connect(self.path)) as db,
+                self.assertRaises(sqlite3.IntegrityError),
+            ):
+                db.execute(
+                    "INSERT INTO reservations VALUES (?, ?, ?, ?, ?, ?)",
+                    ("other", "two", "a", digest, "oracle", "first"),
+                )
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute(
+                "INSERT INTO reservations VALUES (?, ?, ?, ?, ?, ?)",
+                ("other", "two", "a", "p", "oracle", "first"),
+            )
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_a_file_that_lost_its_guard_is_checked_again(self):
+        self.assertEqual(self.reserve(), "RB_BOUND")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            for (name,) in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger'"
+            ).fetchall():
+                db.execute(f"DROP TRIGGER {name}")
+            db.execute(
+                "INSERT INTO reservations VALUES (?, ?, ?, ?, ?, ?)",
+                ("other", "two", "a", "q", "oracle", "first"),
+            )
+        with self.assertLogs("kinetic_trust_service.v3", "ERROR"):
+            self.assertEqual(self.reserve(request_id="three"), "RB_REPLAY_STATE")
 
     def test_processes_that_open_an_earlier_file_together_lose_nothing(self):
         rows = self.earlier(
@@ -198,6 +273,24 @@ storage.ReplayLedger(sys.argv[1]).reserve(replay_domain="shared", request_id="tw
 
 
 class SharedProofTests(LocalCase):
+    def test_dispatch_with_two_proofs_for_one_id_is_refused_and_recorded(self):
+        """The refusal adds its anchor to the ledger, and changes no reservation."""
+        rows = [
+            ("shared", "one", "a", "p", "oracle", "first"),
+            ("other", "one", "a", "q", "oracle", "first"),
+        ]
+        with closing(sqlite3.connect(self.ledger)) as db, db:
+            db.execute(EARLIER_TABLE)
+            db.executemany("INSERT INTO reservations VALUES (?, ?, ?, ?, ?, ?)", rows)
+        with self.assertLogs("kinetic_trust_service.v3", "ERROR"):
+            outcome = self.action().dispatch(self.target)
+        self.assertEqual(
+            (outcome.dispatched, outcome.reason), (False, "RB_REPLAY_STATE")
+        )
+        self.assertEqual([r["reason"] for r in self.recover()], ["RB_REPLAY_STATE"])
+        with closing(sqlite3.connect(self.ledger)) as db:
+            self.assertCountEqual(db.execute("SELECT * FROM reservations"), rows)
+
     def test_upgrade_keeps_the_flight_recorder_anchor(self):
         self.action("one").dispatch(self.target)
         with closing(sqlite3.connect(self.ledger)) as db, db:
