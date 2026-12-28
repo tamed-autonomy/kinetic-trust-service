@@ -15,7 +15,6 @@ import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from functools import partial
 from urllib.parse import parse_qsl
 
@@ -37,7 +36,7 @@ from .certificates import (
     RevocationsUnavailable,
     read_caller,
 )
-from .documents import read_object
+from .documents import moment, read_object
 
 __all__ = [
     "Limits",
@@ -97,6 +96,15 @@ class Request:
             raise Refusal(
                 400, "BAD_REQUEST", "The body is not a plain JSON object"
             ) from None
+
+    def members(self, **types):
+        """Return the body, which must have exactly these members of these types."""
+        body = self.json()
+        if {name: type(value) for name, value in body.items()} != types:
+            raise Refusal(
+                400, "BAD_REQUEST", f"The body has exactly: {', '.join(types)}"
+            )
+        return body
 
 
 @dataclass(frozen=True)
@@ -600,7 +608,7 @@ class Server:
                     "message": refusal.message,
                     "details": refusal.details,
                     "request_id": request_id,
-                    "timestamp": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "timestamp": moment(time.time()),
                 }
             },
             refusal.status,

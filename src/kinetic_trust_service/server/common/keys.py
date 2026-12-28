@@ -1,0 +1,403 @@
+"""The keys with which a program signs, as KTP-CRYPTO describes them for Level 1.
+
+The program's database holds each private key encrypted, next to its dates and its
+state. So a change of keys counts as a whole or not at all.
+"""
+
+import base64
+import hashlib
+import json
+import logging
+import sqlite3
+from contextlib import contextmanager
+from dataclasses import dataclass
+from itertools import zip_longest
+from threading import Lock
+
+import rfc8785
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+from cryptography.hazmat.primitives.hashes import SHA256
+from kinetic_trust_library.v3._jws_keys import public_key
+
+from .documents import moment
+from .sealed import seal, unseal
+
+__all__ = ["KEY_TABLES", "PURPOSES", "REASONS", "Key", "KeyRefused", "Keys"]
+
+_LOG = logging.getLogger("kinetic_trust_service.server")
+
+PURPOSES = frozenset({"trust-proof", "readiness-decision", "decision-geometry"})
+# KTP-CRYPTO, Revocation Triggers. It gives only the first one a name.
+REASONS = (
+    "key_compromise",
+    "holder_left",
+    "role_changed",
+    "weak_algorithm",
+    "hardware_retired",
+)
+
+_DAY = 24 * 60 * 60
+# KTP-CRYPTO, Key Rotation, for Oracle signing keys. It has no numbers for the key
+# of an enforcement point, so that one follows the same.
+_LIFETIME = 365 * _DAY
+_OVERLAP = 7 * _DAY
+_GRACE = 30 * _DAY
+_WARNING = 30 * _DAY
+_NEXT_LIST = 60 * 60
+
+_ALGORITHM = "ES256"
+_ORDER = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+_LIST_TYPE = "ktp-key-revocation-list-v1"
+
+KEY_TABLES = (
+    # Only the key that signs now still has its private half.
+    """CREATE TABLE signing_keys (
+        number INTEGER PRIMARY KEY AUTOINCREMENT,
+        kid TEXT NOT NULL UNIQUE,
+        purpose TEXT NOT NULL,
+        jwk TEXT NOT NULL,
+        not_before INTEGER NOT NULL,
+        not_after INTEGER NOT NULL,
+        forgotten_at INTEGER,
+        revoked_at INTEGER,
+        reason TEXT,
+        sealed BLOB
+    )""",
+    """CREATE UNIQUE INDEX one_key_signs ON signing_keys (purpose)
+       WHERE sealed IS NOT NULL""",
+    """CREATE TABLE key_events (
+        number INTEGER PRIMARY KEY AUTOINCREMENT,
+        at INTEGER NOT NULL,
+        event TEXT NOT NULL,
+        kid TEXT NOT NULL REFERENCES signing_keys (kid),
+        reason TEXT,
+        by TEXT NOT NULL
+    )""",
+)
+
+
+class KeyRefused(Exception):
+    """This key does not sign now, or cannot be changed this way."""
+
+
+@dataclass(frozen=True)
+class Key:
+    kid: str
+    purpose: str
+    jwk: dict
+    not_before: int
+    not_after: int
+    forgotten_at: int | None
+    revoked_at: int | None
+    reason: str | None
+
+    @property
+    def revoked(self):
+        return self.revoked_at is not None
+
+
+@dataclass(frozen=True)
+class _State:
+    """All keys at one moment. It never changes: a change makes a new one."""
+
+    keys: dict  # for each purpose the keys by name, the oldest first
+    signing: dict  # for each purpose the key that signs, and its private half
+
+
+def _segment(raw):
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _public(private):
+    numbers = private.public_key().public_numbers()
+    return {
+        "alg": _ALGORITHM,
+        "kty": "EC",
+        "crv": "P-256",
+        "x": _segment(numbers.x.to_bytes(32, "big")),
+        "y": _segment(numbers.y.to_bytes(32, "big")),
+    }
+
+
+def _name(purpose, jwk):
+    return f"{purpose}-{hashlib.sha256(rfc8785.dumps(jwk)).hexdigest()[:16]}"
+
+
+def _sign(private, message):
+    r, s = decode_dss_signature(private.sign(message, ec.ECDSA(SHA256())))
+    # KTP accepts only the lower of the two equivalent values of s.
+    return r.to_bytes(32, "big") + min(s, _ORDER - s).to_bytes(32, "big")
+
+
+class _Signer:
+    """What Library asks for a signature, for one purpose."""
+
+    def __init__(self, keys, purpose):
+        self._keys = keys
+        self._purpose = purpose
+
+    def sign(self, signing_input, *, algorithm, kid):
+        key, private = self._keys._usable(self._purpose)
+        if key.kid != kid or algorithm != _ALGORITHM:
+            raise KeyRefused(f"{kid} does not sign {self._purpose} with {algorithm}")
+        return _sign(private, signing_input)
+
+
+class Keys:
+    """The keys of the program ``owner``: one that signs for each of ``purposes``.
+
+    A new key signs at once. The former one stays valid for 7 days, but not beyond
+    its own year, and is listed for 30 more. A revoked key stops at once and stays
+    listed, so that its signatures fail as revoked.
+    """
+
+    def __init__(self, store, secret, *, zone, owner, purposes, clock):
+        if not purposes or not PURPOSES.issuperset(purposes):
+            raise ValueError(f"purposes: use some of {', '.join(sorted(PURPOSES))}")
+        self._store = store
+        self._secret = secret
+        self._zone = zone
+        self._owner = owner
+        self._purposes = tuple(purposes)
+        self._clock = clock
+        self._loading = Lock()
+        self._load()
+
+    def _seal_purpose(self, purpose, kid):
+        """An encrypted key opens only as this key of this program."""
+        return f"signing-key:{self._owner}:{purpose}:{kid}"
+
+    def _load(self):
+        with self._loading:
+            with self._store.read() as db:
+                rows = db.execute(
+                    """SELECT kid, purpose, jwk, not_before, not_after, forgotten_at,
+                              revoked_at, reason, sealed
+                       FROM signing_keys ORDER BY number"""
+                ).fetchall()
+            keys = {purpose: {} for purpose in self._purposes}
+            signing = {}
+            for kid, purpose, jwk, *dates, sealed in rows:
+                if purpose not in keys:
+                    continue
+                key = Key(kid, purpose, json.loads(jwk), *dates)
+                if kid != _name(purpose, key.jwk):
+                    raise KeyRefused(f"{kid}: this name belongs to another key")
+                keys[purpose][kid] = key
+                if sealed is not None:
+                    signing[purpose] = key, self._unsealed(key, sealed)
+            self._state = _State(keys, signing)
+
+    def _unsealed(self, key, sealed):
+        plain = unseal(
+            sealed, self._secret, purpose=self._seal_purpose(key.purpose, key.kid)
+        )
+        return serialization.load_der_private_key(plain, None)
+
+    @contextmanager
+    def _changing(self):
+        """Change the file. What signs changes only after that."""
+        with self._store.write() as db:
+            yield db
+        try:
+            self._load()
+        except BaseException:
+            # A revoked key must not go on signing from memory.
+            self._state = _State({purpose: {} for purpose in self._purposes}, {})
+            raise
+        try:
+            self._store.shred()
+        except sqlite3.Error as error:
+            _LOG.error("a former key is not overwritten yet: %s", error)
+
+    def _create(self, db, purpose, now, by):
+        private = ec.generate_private_key(ec.SECP256R1())
+        jwk = _public(private)
+        kid = _name(purpose, jwk)
+        plain = private.private_bytes(
+            serialization.Encoding.DER,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+        db.execute(
+            """INSERT INTO signing_keys
+               (kid, purpose, jwk, not_before, not_after, sealed)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (
+                kid,
+                purpose,
+                json.dumps(jwk),
+                now,
+                now + _LIFETIME,
+                seal(plain, self._secret, purpose=self._seal_purpose(purpose, kid)),
+            ),
+        )
+        self._note(db, now, "created", kid, None, by)
+
+    @staticmethod
+    def _note(db, at, event, kid, reason, by):
+        db.execute(
+            "INSERT INTO key_events (at, event, kid, reason, by) VALUES (?, ?, ?, ?, ?)",
+            (at, event, kid, reason, by),
+        )
+        _LOG.info("key %s: %s by %s", kid, event, by)
+
+    def make_missing(self):
+        """Give each purpose without a key its first one, once the clock is trusted."""
+        reading = self._clock.read()
+        missing = [p for p in self._purposes if p not in self._state.signing]
+        if missing and reading.healthy:
+            with self._changing() as db:
+                for purpose in missing:
+                    self._create(db, purpose, reading.time, self._owner)
+
+    def rotate(self, purpose, *, by):
+        """Replace the key of this purpose as planned. Return the new one."""
+        reading = self._clock.read()
+        if not reading.healthy:
+            raise KeyRefused("a planned rotation needs a trusted clock")
+        with self._changing() as db:
+            former = db.execute(
+                "SELECT kid FROM signing_keys WHERE purpose = ? AND sealed IS NOT NULL",
+                (purpose,),
+            ).fetchone()
+            if former is None:
+                raise KeyRefused(f"{purpose}: there is no key to replace")
+            overlap_ends = reading.time + _OVERLAP
+            db.execute(
+                """UPDATE signing_keys SET sealed = NULL, forgotten_at = ?,
+                          not_after = min(not_after, ?)
+                   WHERE kid = ?""",
+                (overlap_ends + _GRACE, overlap_ends, *former),
+            )
+            self._create(db, purpose, reading.time, by)
+            self._note(db, reading.time, "retired", *former, None, by)
+        return self.current(purpose)
+
+    def revoke(self, kid, reason, *, by):
+        """Stop trusting a key at once, and replace it if it is the one that signs."""
+        if reason not in REASONS:
+            raise KeyRefused(f"reason: use one of {', '.join(REASONS)}")
+        reading = self._clock.read()
+        with self._changing() as db:
+            found = db.execute(
+                "SELECT revoked_at FROM signing_keys WHERE kid = ?", (kid,)
+            ).fetchone()
+            if found is None:
+                raise KeyRefused(f"{kid}: there is no such key")
+            if found != (None,):
+                raise KeyRefused(f"{kid}: this key is revoked already")
+            db.execute(
+                """UPDATE signing_keys SET sealed = NULL, forgotten_at = NULL,
+                          revoked_at = ?, reason = ?
+                   WHERE kid = ?""",
+                (reading.time, reason, kid),
+            )
+            self._note(db, reading.time, "revoked", kid, reason, by)
+        self.make_missing()
+
+    def current(self, purpose):
+        """Return the key that signs for this purpose, or None."""
+        return self._state.signing.get(purpose, (None,))[0]
+
+    def listed(self, purpose):
+        """Return every key by its name that a reader of signatures needs now."""
+        now = self._clock.read().time
+        return {
+            kid: key
+            for kid, key in self._state.keys[purpose].items()
+            if key.forgotten_at is None or now < key.forgotten_at
+        }
+
+    def signer(self, purpose):
+        return _Signer(self, purpose)
+
+    def _usable(self, purpose):
+        reading = self._clock.read()
+        found = self._state.signing.get(purpose)
+        if found is None or not reading.healthy:
+            raise KeyRefused(f"{purpose}: nothing can be signed now")
+        if not found[0].not_before <= reading.time < found[0].not_after:
+            raise KeyRefused(f"{found[0].kid}: this key is not valid now")
+        return found
+
+    def problem(self):
+        """Say what keeps this program from signing, or return None."""
+        now = self._clock.read().time
+        for purpose in self._purposes:
+            key = self.current(purpose)
+            if key is None:
+                return f"there is no key for {purpose} yet"
+            if now >= key.not_after:
+                return f"the key for {purpose} ended on {moment(key.not_after)}"
+        return None
+
+    def warnings(self):
+        """Name each key that ends soon and has no successor."""
+        now = self._clock.read().time
+        return [
+            f"the key for {purpose} ends on {moment(key.not_after)}: replace it"
+            for purpose, (key, _) in self._state.signing.items()
+            if now >= key.not_after - _WARNING
+        ]
+
+    def public_list(self):
+        """Return the keys in the form of KTP-TRANSPORT, without the revoked ones."""
+        now = self._clock.read().time
+        return {
+            "zone_id": self._zone,
+            "keys": [
+                {
+                    "key_id": key.kid,
+                    "purpose": purpose,
+                    "algorithm": _ALGORITHM,
+                    "public_key": base64.b64encode(
+                        public_key(key.jwk).public_bytes(
+                            serialization.Encoding.DER,
+                            serialization.PublicFormat.SubjectPublicKeyInfo,
+                        )
+                    ).decode("ascii"),
+                    "valid_from": moment(key.not_before),
+                    "valid_until": moment(key.not_after),
+                    "status": "active" if now < key.not_after else "grace_period",
+                }
+                for purpose in self._purposes
+                for key in self.listed(purpose).values()
+                if not key.revoked
+            ],
+        }
+
+    def revocation_list(self):
+        """Return the signed list in the form of KTP-CRYPTO.
+
+        KTP-CRYPTO does not say who signs it, or how. Here, the key of the program's
+        first purpose signs a compact JWS over the list without its signature.
+        """
+        now = self._clock.read().time
+        entries = []
+        for purpose in self._purposes:
+            keys = list(self._state.keys[purpose].values())
+            for key, following in zip_longest(keys, keys[1:]):
+                if key.revoked:
+                    entry = {
+                        "key_id": key.kid,
+                        "revoked_at": moment(key.revoked_at),
+                        "reason": key.reason,
+                    }
+                    if following is not None:
+                        entry["replacement_key_id"] = following.kid
+                    entries.append(entry)
+        body = {
+            "version": 1,
+            "zone_id": self._zone,
+            "issued_at": moment(now),
+            "next_update": moment(now + _NEXT_LIST),
+            "revoked_keys": entries,
+        }
+        key, private = self._usable(self._purposes[0])
+        header = {"alg": _ALGORITHM, "kid": key.kid, "typ": _LIST_TYPE}
+        message = ".".join(_segment(rfc8785.dumps(part)) for part in (header, body))
+        signature = _segment(_sign(private, message.encode("ascii")))
+        return {**body, "signature": f"{message}.{signature}"}

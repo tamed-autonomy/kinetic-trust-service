@@ -14,6 +14,7 @@ from kinetic_trust_service.server.common.declaration import (
     create_operator_key,
 )
 from kinetic_trust_service.server.common.files import FileRefused
+from kinetic_trust_service.server.common.keys import KEY_TABLES
 from kinetic_trust_service.server.common.program import (
     Program,
     ProgramRefused,
@@ -244,6 +245,7 @@ class Running(ProgramCase):
                 "time_servers": {"declared": 0, "checked": False},
                 "revoked_certificates_list": 1,
                 "problems": [],
+                "warnings": [],
             },
         )
 
@@ -286,6 +288,128 @@ class Running(ProgramCase):
         reply = await self.get("/v1/health")
         self.assertEqual(reply.headers["x-ktp-oracle-id"], "oracle:zone:test:oracle-1")
         self.assertEqual(reply.json()["oracle_id"], "oracle:zone:test:oracle-1")
+
+
+class SigningCase(ProgramCase):
+    def setUp(self):
+        super().setUp()
+        self.home = self.zone.program("oracle", upgrades=(KEY_TABLES,))
+
+    def open(self):
+        program = Program(
+            self.home,
+            self.zone.directory,
+            kind="oracle",
+            upgrades=(KEY_TABLES,),
+            purposes=("trust-proof", "readiness-decision"),
+            ask=self.fail,
+        )
+        self.addCleanup(program.close)
+        return program
+
+    async def start(self, program, routes=()):
+        found = await super().start(program, routes)
+        self.url = f"https://localhost:{self.body['programs']['oracle']['port']}"
+        self.operator = client_for(self.zone.issue("operator", "robin"))
+        self.addAsyncCleanup(self.operator.aclose)
+        return found
+
+
+class SigningKeys(SigningCase):
+    async def post(self, path, body):
+        return await self.operator.post(self.url + path, json=body)
+
+    async def test_the_first_start_makes_the_keys(self):
+        await self.start(self.open())
+        self.assertEqual((await self.get("/v1/health", "agent")).status_code, 200)
+        found = (await self.get("/v1/keys", "agent")).json()
+        self.assertEqual(
+            [key["purpose"] for key in found["keys"]],
+            ["trust-proof", "readiness-decision"],
+        )
+        info = (await self.get("/v1/status")).json()["key_info"]
+        self.assertEqual(
+            info,
+            {
+                "current_key_id": found["keys"][0]["key_id"],
+                "key_expires_at": found["keys"][0]["valid_until"],
+                "threshold": "1-of-1",
+            },
+        )
+
+    async def test_a_program_without_a_key_is_not_healthy(self):
+        program = self.open()
+        with patch.object(program.keys, "make_missing"):
+            await self.start(program)
+            self.assertEqual((await self.get("/v1/health")).status_code, 503)
+            found = (await self.get("/v1/status")).json()
+            self.assertRegex(found["problems"][0], "no key for trust-proof")
+            self.assertNotIn("key_info", found)
+            reply = await self.get("/v1/revocations")
+            self.assertEqual(reply.status_code, 503)
+
+    async def test_the_operator_replaces_a_key(self):
+        await self.start(self.open())
+        (old, _) = (await self.get("/v1/keys")).json()["keys"]
+        reply = await self.post("/v1/keys/rotate", {"purpose": "trust-proof"})
+        self.assertEqual(reply.status_code, 200, reply.text)
+        found = (await self.get("/v1/keys")).json()["keys"]
+        self.assertEqual([key["key_id"] for key in found[:1]], [old["key_id"]])
+        self.assertEqual(reply.json(), {"key_id": found[1]["key_id"]})
+
+    async def test_the_operator_revokes_a_key(self):
+        program = self.open()
+        await self.start(program)
+        (old, _) = (await self.get("/v1/keys")).json()["keys"]
+        body = {"key_id": old["key_id"], "reason": "key_compromise"}
+        reply = await self.post("/v1/keys/revoke", body)
+        self.assertEqual((reply.status_code, reply.json()), (200, {}), reply.text)
+        (entry,) = (await self.get("/v1/revocations", "agent")).json()["revoked_keys"]
+        self.assertEqual(entry["key_id"], old["key_id"])
+        with program.store.read() as db:
+            (by,) = db.execute(
+                "SELECT by FROM key_events WHERE event = 'revoked'"
+            ).fetchone()
+        self.assertEqual(by, "operator:zone:test:robin")
+        reply = await self.post("/v1/keys/revoke", body)
+        self.assertEqual(reply.status_code, 409)
+        self.assertRegex(reply.json()["error"]["message"], "revoked already")
+
+    async def test_only_the_operator_changes_keys(self):
+        await self.start(self.open())
+        body = {"purpose": "trust-proof"}
+        for kind in ("agent", "auditor", "sensor"):
+            client = client_for(self.zone.issue(kind, "somebody"))
+            self.addAsyncCleanup(client.aclose)
+            for path in ("/v1/keys/rotate", "/v1/keys/revoke"):
+                with self.subTest(kind=kind, path=path):
+                    reply = await client.post(self.url + path, json=body)
+                    self.assertEqual(reply.status_code, 403)
+
+    async def test_a_body_with_other_members_is_refused(self):
+        await self.start(self.open())
+        for body in (
+            {},
+            {"purpose": 1},
+            {"purpose": "trust-proof", "more": "x"},
+        ):
+            with self.subTest(body=body):
+                reply = await self.post("/v1/keys/rotate", body)
+                self.assertEqual(reply.status_code, 400)
+        self.assertEqual(len((await self.get("/v1/keys")).json()["keys"]), 2)
+
+    async def test_the_status_warns_before_a_key_ends(self):
+        program = self.open()
+        await self.start(program)
+        self.assertEqual((await self.get("/v1/status")).json()["warnings"], [])
+        with patch.object(program.keys, "warnings", lambda: ["replace it"]):
+            found = (await self.get("/v1/status")).json()
+        self.assertEqual(found["warnings"], ["replace it"])
+
+    async def test_a_program_that_signs_nothing_has_no_keys(self):
+        self.home = self.zone.program("recorder", upgrades=NOTES)
+        await ProgramCase.start(self, ProgramCase.open(self))
+        self.assertEqual((await self.get("/v1/keys")).status_code, 404)
 
 
 class Remembering(ProgramCase):
