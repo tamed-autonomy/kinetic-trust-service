@@ -82,8 +82,10 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   is the score computed from live evidence. A value that was not established is
   null.
 * `recover_issuances(ledger)` returns a record of every proof that was issued or
-  refused, including refusals for a veto, an outage or an unhealthy clock. A proof
-  is not released until its record is committed. A second proof with an ID that was
+  refused, including refusals for a veto, an outage, an unhealthy clock, an
+  unsupported deployment or a mistake in the profile. Only a profile that is too
+  incomplete to name its request leaves no record. A proof is not released until
+  its record is committed. A second proof with an ID that was
   already issued is refused as `PROOF_ID_REUSED`. This history is a digest chain in
   the replay database. Nothing outside that database shows when its newest records
   are missing, so the database itself needs separate custody.

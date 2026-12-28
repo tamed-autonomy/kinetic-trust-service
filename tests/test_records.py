@@ -3,11 +3,13 @@
 import json
 import sqlite3
 from contextlib import closing
+from copy import deepcopy
 from dataclasses import replace
 from unittest import main
 from unittest.mock import patch
 
 import rfc8785
+from kinetic_trust_library import ValidationError
 
 from kinetic_trust_service.v3 import local
 from tests.test_local_v3 import LocalCase, history
@@ -175,9 +177,9 @@ class IssuanceRecordTests(LocalCase):
     def recover_issuances(self):
         return local.recover_issuances(self.ledger)
 
-    def refused(self, reason, error=local.IssuanceFailure, **expected):
+    def refused(self, reason, error=local.IssuanceFailure, options={}, **expected):
         with self.assertRaises(error):
-            self.action()
+            self.action(**options)
         record = self.recover_issuances()[-1]
         expected = dict(
             expected, outcome="refused", reason=reason, review_routes=ROUTES
@@ -235,6 +237,47 @@ class IssuanceRecordTests(LocalCase):
         self.refused("TP_VETO")
         self.current = history()
         self.assertTrue(self.action().dispatch(self.target).dispatched)
+
+    def test_mistakes_in_the_profile(self):
+        def audience(profile):
+            profile["operation"]["audience"] = ""
+
+        def enclosure(profile):
+            profile["deployment"]["enclosure"] = {
+                "reach": 0.9,
+                "attenuation_per_class_step": 0.5,
+            }
+
+        for change, error, reason in (
+            (audience, ValidationError, "EVIDENCE_INVALID"),
+            (enclosure, local.UnsupportedDeployment, "UNSUPPORTED_DEPLOYMENT"),
+            (lambda p: p.pop("human_profile"), KeyError, "ISSUANCE_ERROR"),
+        ):
+            with self.subTest(reason=reason):
+                original = deepcopy(self.profile)
+                change(self.profile)
+                self.refused(reason, error=error, proof_digest=None, e_trust=None)
+                self.profile = original
+        self.assertEqual(len(self.recover_issuances()), 3)
+
+    def test_missing_threshold_tools(self):
+        options = dict(oracle=local.LocalOracle(3, clock=self.clock))
+        self.refused(
+            "UNSUPPORTED_DEPLOYMENT", local.UnsupportedDeployment, options=options
+        )
+
+    def test_error_after_issuance_does_not_deny_that_a_proof_exists(self):
+        def defect(*args, **options):
+            raise LookupError
+
+        with (
+            patch.object(local, "InstalledGeometryVerifier", defect),
+            self.assertRaises(LookupError),
+        ):
+            self.action()
+        (record,) = self.recover_issuances()
+        self.assertEqual(record["outcome"], "issued")
+        self.assertTrue(record["proof_digest"])
 
     def test_evidence_that_library_refuses(self):
         self.profile["operation"]["resource"] = "urn:ktp:resource:other"

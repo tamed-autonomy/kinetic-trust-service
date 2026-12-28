@@ -300,8 +300,92 @@ def prepare_action(
     cross_zone: bool = False,
     threshold_fault: str | None = None,
 ) -> PendingAction:
-    """Issue using the public Library pipeline and retain policy for consumption."""
+    """Issue using the public Library pipeline and retain policy for consumption.
+
+    Every attempt that names its request is recorded, whether it issues or not.
+    """
+    if oracle is None:
+        oracle = LocalOracle(clock=clock)
+    elif clock is not None:
+        raise ValueError("the Oracle already has a clock")
     inputs = deepcopy(configuration)
+    attempt = _Attempt(inputs, IssuanceJournal(ledger), oracle)
+    try:
+        return _issue(
+            inputs,
+            attempt,
+            oracle,
+            read=read,
+            ledger=ledger,
+            frost_tools=frost_tools,
+            cross_zone=cross_zone,
+            threshold_fault=threshold_fault,
+        )
+    except Exception as error:
+        if not attempt.recorded:
+            reason = {
+                UnsupportedDeployment: "UNSUPPORTED_DEPLOYMENT",
+                ValidationError: "EVIDENCE_INVALID",
+            }.get(type(error), "ISSUANCE_ERROR")
+            attempt.record("refused", reason)
+        raise
+
+
+class _Attempt:
+    """One attempt at issuance, and the record of how it ended."""
+
+    def __init__(self, inputs, journal, oracle):
+        self.operation = inputs["operation"]
+        self.reading = oracle.clock.read()
+        self.recorded = False
+        self._accounts = Accounts(
+            self.operation,
+            inputs["action_class"],
+            inputs["deployment"],
+            AFFECTED_OUTSIDE,
+        )
+        self._journal = journal
+        self._issuer = oracle.issuer
+        self._proof_id = inputs["proof_id"]
+
+    def account(self, **known):
+        return self._accounts.of(**known)
+
+    def record(self, outcome, reason, *, core=None, issued=None):
+        self.recorded = True
+        payload = None if issued is None else json.loads(issued.payload_bytes)
+        claims = None if payload is None else payload["ktp"]
+        self._journal.record(
+            self.account(action_risk=classified_risk(core), claims=claims, core=core),
+            operation=self.operation,
+            reading=self.reading,
+            outcome=outcome,
+            reason=reason,
+            issuer=self._issuer,
+            proof_id=self._proof_id,
+            compact_proof=None if issued is None else issued.compact,
+            expires_at=None if payload is None else payload["exp"],
+        )
+
+    def refused(self, reason, message, **known):
+        self.record("refused", reason, **known)
+        return IssuanceFailure(message)
+
+
+def _issue(
+    inputs,
+    attempt,
+    oracle,
+    *,
+    read,
+    ledger,
+    frost_tools,
+    cross_zone,
+    threshold_fault,
+) -> PendingAction:
+    record, refused = attempt.record, attempt.refused
+    if not attempt.reading.healthy:
+        raise refused("CLOCK_UNTRUSTED", "proof issuance requires a healthy clock")
     deployment = inputs["deployment"]
     if "enclosure" in deployment:
         raise UnsupportedDeployment(
@@ -309,13 +393,8 @@ def prepare_action(
         )
     if deployment["peer_share"] != 0:
         raise UnsupportedDeployment("This local provider has no peer evidence")
-    if oracle is None:
-        oracle = LocalOracle(clock=clock)
-    elif clock is not None:
-        raise ValueError("the Oracle already has a clock")
     clock = oracle.clock
-    reading = clock.read()
-    now = reading.time
+    now = attempt.reading.time
     proof_expires_at = now + _PROOF_SECONDS
     evaluation_expires_at = now + _EVALUATION_SECONDS
     level = oracle.level
@@ -323,29 +402,6 @@ def prepare_action(
         raise UnsupportedDeployment("Level 3 requires local geometry and 3-of-5 FROST")
     algorithm = "sha384" if level == 3 else "sha256"
     operation = inputs["operation"]
-    accounts = Accounts(operation, inputs["action_class"], deployment, AFFECTED_OUTSIDE)
-    journal = IssuanceJournal(ledger)
-
-    def record(outcome, reason, *, core=None, issued=None):
-        claims = None if issued is None else json.loads(issued.payload_bytes)["ktp"]
-        journal.record(
-            accounts.of(action_risk=classified_risk(core), claims=claims, core=core),
-            operation=operation,
-            reading=reading,
-            outcome=outcome,
-            reason=reason,
-            issuer=oracle.issuer,
-            proof_id=inputs["proof_id"],
-            compact_proof=None if issued is None else issued.compact,
-            expires_at=None if issued is None else proof_expires_at,
-        )
-
-    def refused(reason, message, **known):
-        record("refused", reason, **known)
-        return IssuanceFailure(message)
-
-    if not reading.healthy:
-        raise refused("CLOCK_UNTRUSTED", "proof issuance requires a healthy clock")
     readiness = install_readiness(inputs, level, algorithm, now)
     pv, signer, kid = oracle.install(operation, algorithm)
     failures = []
@@ -368,7 +424,6 @@ def prepare_action(
     except Exception:
         # Library handles a source failure at dispatch. Other errors are defects.
         if not failures:
-            record("refused", "ISSUANCE_ERROR")
             raise
     if computed is None:
         # Raised here so that no traceback carries the source's private message.
@@ -560,7 +615,7 @@ def prepare_action(
         )
 
     # The risk that the proof request carries is known, whatever else fails.
-    account = partial(accounts.of, action_risk=actual["demand"]["value"])
+    account = partial(attempt.account, action_risk=actual["demand"]["value"])
 
     def fail(received, error, reason, **known):
         return decide_error(received, error, reason, account(**known))
