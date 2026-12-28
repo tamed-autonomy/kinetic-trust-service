@@ -7,6 +7,7 @@ files from the operator's directory: ``authority.pem``, ``revoked.pem``,
 """
 
 import asyncio
+import logging
 import time
 from contextlib import closing, suppress
 from importlib.metadata import PackageNotFoundError, version
@@ -35,6 +36,7 @@ from .web import Limits, Refusal, Route, Server, json_response
 
 __all__ = ["Program", "ProgramRefused", "create_program"]
 
+_LOG = logging.getLogger("kinetic_trust_service.server")
 _LOOK_EVERY = 5
 _NO_STANDING = "this program's certificate is revoked or has ended"
 
@@ -77,6 +79,7 @@ class Program:
 
     Whatever is missing, damaged, older than before or meant for another program
     keeps it from starting. ``checks`` are functions that return a problem or None.
+    ``jobs`` are functions that get a turn every few seconds, one after the other.
     A program that signs names its ``purposes``, the main one first.
     """
 
@@ -148,8 +151,10 @@ class Program:
             lambda: None if self.clock.read().healthy else "the clock is not trusted",
             self._check_standing,
         ]
+        self.jobs = [self._remember]
         if self.keys is not None:
             self.checks.append(self.keys.problem)
+            self.jobs.insert(0, self.keys.make_missing)
         self._purposes = purposes
         self.port = None
         self._limits = Limits(**body["limits"])
@@ -196,6 +201,7 @@ class Program:
         )
         await server.start(self._address["listen"], self._address["port"])
         self.port = server.port
+        _LOG.info("%s listens on port %d", self.ktp_id, self.port)
         looking = asyncio.create_task(self._look())
         stopping = asyncio.create_task(stop.wait())
         try:
@@ -239,14 +245,13 @@ class Program:
         return max(self.clock.read().time, self.clock.latest)
 
     async def _look(self):
-        """Ask the time servers when it is time, and store what must not go back."""
+        """Ask the time servers when it is time, and do the jobs."""
         while True:
             if self.clock.due:
                 await self.clock.check()
             self.clock.read()
-            if self.keys is not None:
-                await asyncio.to_thread(self.keys.make_missing)
-            await asyncio.to_thread(self._remember)
+            for job in self.jobs:
+                await asyncio.to_thread(job)
             await asyncio.sleep(_LOOK_EVERY)
 
     def _remember(self):

@@ -74,7 +74,11 @@ class PublicSurfaceTests(unittest.TestCase):
             {"server": ["h2>=4.4,<5", "httpcore[asyncio,http2]>=1.0.9,<2"]},
         )
         self.assertEqual(
-            project["scripts"], {"ktp-admin": "kinetic_trust_service.server.admin:main"}
+            project["scripts"],
+            {
+                "ktp-admin": "kinetic_trust_service.server.admin:main",
+                "ktp-recorder": "kinetic_trust_service.server.recorder.app:main",
+            },
         )
         self.assertEqual(project["license"], "Apache-2.0")
         self.assertEqual(project.get("license-files"), ["LICENSE", "NOTICE"])

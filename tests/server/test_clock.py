@@ -64,6 +64,11 @@ class WithoutServers(ClockCase):
         self.assertTrusted(clock)
         self.assertFalse(clock.checked)
 
+    async def test_records_need_milliseconds(self):
+        clock = self.clock()
+        self.later(0.25)
+        self.assertEqual(clock.milliseconds(), NOW * 1000 + 250)
+
     async def test_ordinary_drift_is_allowed(self):
         clock = self.clock()
         self.later(86_400, wall=86_400 * 0.9995)

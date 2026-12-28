@@ -5,7 +5,6 @@ Most of it works on the zone's files. Only ``key`` asks a program that runs.
 
 import argparse
 import asyncio
-import getpass
 import json
 import sys
 import time
@@ -15,7 +14,6 @@ from pathlib import Path
 from .common.certificates import (
     KINDS,
     Authority,
-    CertificateRefused,
     Identity,
     Revocations,
     component_id,
@@ -23,8 +21,8 @@ from .common.certificates import (
     describe_authority,
     read_authority,
 )
+from .common.command import Mistake, ask_passphrase, passphrase_option, run_command
 from .common.declaration import (
-    DeclarationRefused,
     create_operator_key,
     load_declaration,
     open_operator_key,
@@ -32,30 +30,16 @@ from .common.declaration import (
     sign_declaration,
 )
 from .common.documents import moment, read_object
-from .common.files import FileRefused, read_private, read_public, write_public
+from .common.files import FileRefused, read_public, write_public
 from .common.keys import PURPOSES, REASONS
-from .common.sealed import SealRefused, create_secret, load_secret
-from .common.store import Store, StoreRefused
+from .common.sealed import create_secret, load_secret
+from .common.store import Store
 
 __all__ = ["main"]
 
 
-class _Mistake(Exception):
-    """The operator typed something that cannot be."""
-
-
-def _passphrase(options, prompt, *, twice=False):
-    """Ask for a passphrase, or read it from a file that only this user can open."""
-    if options.passphrase_file is not None:
-        return read_private(options.passphrase_file).decode().rstrip("\r\n")
-    typed = getpass.getpass(f"{prompt}: ")
-    if twice and getpass.getpass(f"{prompt} again: ") != typed:
-        raise _Mistake("the two passphrases do not agree")
-    return typed
-
-
 def _open(options):
-    return Authority.open(options.directory, _passphrase(options, "Zone passphrase"))
+    return Authority.open(options.directory, ask_passphrase(options, "Zone passphrase"))
 
 
 def _ends(certificate):
@@ -63,7 +47,7 @@ def _ends(certificate):
 
 
 def _zone_create(options):
-    passphrase = _passphrase(options, "New zone passphrase", twice=True)
+    passphrase = ask_passphrase(options, "New zone passphrase", twice=True)
     authority = Authority.create(options.directory, options.zone, passphrase)
     create_operator_key(options.directory, passphrase)
     print(
@@ -120,17 +104,19 @@ def _declaration_sign(options):
     try:
         body = read_object(read_public(options.body))
     except ValueError as error:
-        raise _Mistake(f"{options.body}: {error}") from None
-    key = open_operator_key(options.directory, _passphrase(options, "Zone passphrase"))
+        raise Mistake(f"{options.body}: {error}") from None
+    key = open_operator_key(
+        options.directory, ask_passphrase(options, "Zone passphrase")
+    )
     raw = sign_declaration(body, key)
     zone, authority = _authority(options)
     if body["zone"] != zone:
-        raise _Mistake(f"zone: this directory belongs to {zone}")
+        raise Mistake(f"zone: this directory belongs to {zone}")
     if body["authority"] != authority:
-        raise _Mistake(f"authority: the zone's own is {authority}")
+        raise Mistake(f"authority: the zone's own is {authority}")
     current = _current(options.directory)
     if current is not None and body["version"] <= current.version:
-        raise _Mistake(f"version: needs to be higher than {current.version}")
+        raise Mistake(f"version: needs to be higher than {current.version}")
     write_public(options.directory / "declaration.json", raw, replace=True)
     print(f"Signed version {body['version']}. Restart every program to use it.")
 
@@ -138,7 +124,7 @@ def _declaration_sign(options):
 def _secret_create(options):
     passphrase = None
     if options.with_passphrase:
-        passphrase = _passphrase(options, "New passphrase", twice=True)
+        passphrase = ask_passphrase(options, "New passphrase", twice=True)
     create_secret(options.file, passphrase)
     print(f"Created {options.file}.")
 
@@ -151,7 +137,7 @@ def _check_new(path):
 
 def _certificate_request(options):
     _check_new(options.out)
-    secret = load_secret(options.secret, lambda: _passphrase(options, "Passphrase"))
+    secret = load_secret(options.secret, lambda: ask_passphrase(options, "Passphrase"))
     write_public(options.out, create_request(options.key, secret))
     print(f"Created {options.key} and {options.out}.")
 
@@ -192,13 +178,13 @@ def _ask(options, method, path, body=None):
     directory = options.identity
     declaration = _current(options.directory)
     if declaration is None:
-        raise _Mistake("the zone has no declaration yet")
+        raise Mistake("the zone has no declaration yet")
     identity = Identity(
         zone=declaration.zone,
         certificate=directory / "tls.pem",
         key=directory / "tls.key",
         secret=load_secret(
-            directory / "secret", lambda: _passphrase(options, "Your passphrase")
+            directory / "secret", lambda: ask_passphrase(options, "Your passphrase")
         ),
         authority=read_authority(options.directory / "authority.pem"),
         revoked=options.directory / "revoked.pem",
@@ -222,10 +208,10 @@ def _ask(options, method, path, body=None):
     try:
         status, answer = asyncio.run(ask())
     except CallFailed as error:
-        raise _Mistake(str(error)) from None
+        raise Mistake(str(error)) from None
     if status != 200:
         error = answer["error"]
-        raise _Mistake(f"{server} refuses: {error['code']}: {error['message']}")
+        raise Mistake(f"{server} refuses: {error['code']}: {error['message']}")
     return answer
 
 
@@ -250,12 +236,7 @@ def _parser():
     parser = argparse.ArgumentParser(
         prog="ktp-admin", description="Set up a KTP zone on this computer."
     )
-    asks = argparse.ArgumentParser(add_help=False)
-    asks.add_argument(
-        "--passphrase-file",
-        type=Path,
-        help="read the passphrase from this private file instead of asking",
-    )
+    asks = passphrase_option()
     subjects = parser.add_subparsers(title="subjects", required=True, metavar="SUBJECT")
 
     def subject(name, text):
@@ -359,23 +340,7 @@ def _parser():
 
 
 def main(arguments=None):
-    options = _parser().parse_args(arguments)
-    try:
-        options.run(options)
-    except (
-        CertificateRefused,
-        DeclarationRefused,
-        FileRefused,
-        SealRefused,
-        StoreRefused,
-        _Mistake,
-    ) as error:
-        print(f"ktp-admin: {error}", file=sys.stderr)
-        return 1
-    except OSError as error:
-        print(f"ktp-admin: {error.filename}: {error.strerror}", file=sys.stderr)
-        return 1
-    return 0
+    return run_command(_parser(), arguments)
 
 
 if __name__ == "__main__":

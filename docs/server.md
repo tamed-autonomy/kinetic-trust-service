@@ -4,10 +4,10 @@ This is a guide to `kinetic_trust_service.server`. It will become three programs
 on one computer: the Oracle, the enforcement point and the Flight Recorder. Each
 will have its own files and its own system user.
 
-**So far** there is what all three programs will share: certificates, the signed
-zone declaration, the HTTPS server and client, the database file, the trusted clock
-and the signing keys. No program exists yet, so nothing here protects anything. Do
-not use it in production.
+**So far** there is the Flight Recorder, and what all three programs share:
+certificates, the signed zone declaration, the HTTPS server and client, the database
+file, the trusted clock and the signing keys. The Oracle and the enforcement point
+do not exist yet, so nothing here protects anything. Do not use it in production.
 
 It runs on Linux and macOS. Install it with its extra packages:
 
@@ -172,6 +172,74 @@ restart, so a random secret file or a passphrase is used. It also asks for priva
 keys that are locked in memory and wiped after use. Python cannot promise that.
 The private half of a key is deleted when its successor starts to sign.
 
+## The Flight Recorder
+
+It keeps what the other programs decided, in an order that nobody can change without
+being noticed. Make it as its own system user, get its certificate from the operator
+as described above, and run it:
+
+```bash
+ktp-recorder create /srv/ktp/recorder --zone /srv/ktp/zone
+ktp-recorder run /srv/ktp/recorder --zone /srv/ktp/zone
+```
+
+`run` stays in the foreground and ends cleanly on SIGTERM or Ctrl-C. With
+`--with-passphrase`, `create` protects the files with a passphrase. Then somebody has
+to type it at each start.
+
+| Page | For | What it does |
+|---|---|---|
+| `POST /v1/flight-recorder/records` | Oracle, enforcement point | Stores one record and answers 202 with a receipt |
+| `GET /v1/flight-recorder/records` | Operators, auditors | Searches, the oldest record first |
+| `POST /v1/flight-recorder/verify` | Operators, auditors | Checks the chain from `start_record_id` to `end_record_id`, at most 10,000 records |
+
+**A record** has exactly the members `record_id`, `record_type`, `timestamp`,
+`agent_id`, `action`, `resource`, `supervision`, `reason`, `carrier` and `content`.
+All can be null except the first three and `content`, which is an object for whatever
+else belongs to the record. `carrier` holds the signed Decision Geometry exactly as it
+was signed. The types and the identifiers are those of KTP-AUDIT. It has no schema for
+the rest, so that is this package's choice.
+
+**The chain.** A search also returns what binds each record to the one before it, so
+an auditor can compute everything again without this package:
+
+- `content_hash` is the SHA-256 of the 32 bytes in `salt`, followed by the record as
+  canonical JSON (RFC 8785).
+- `record_hash` is the SHA-256 of this object as canonical JSON: `format` with the
+  value `ktp-flight-recorder-chain-v1`, `sequence_number`, `record_id`,
+  `record_type`, `sender`, `received_at`, `previous_hash` and `content_hash`.
+
+KTP-AUDIT hashes the content itself. Here the chain covers only the content's hash,
+so that a content can be deleted one day while the chain still holds. The random salt
+keeps anyone from finding out what a deleted content was.
+
+**When something is wrong.** The recorder checks its whole chain at each start and
+every hour. If a record was changed or is missing, it takes no new records and answers
+no searches, and its health page says 503. As KTP-AUDIT asks, it repairs nothing.
+`verify` still works then, and says which record is the first wrong one.
+
+A chain cannot show that its newest records were cut off, for example because an old
+copy of the database was restored. So a sender names its newest receipt with each new
+record: `X-KTP-Last-Receipt: <chain_position> <record_hash>`. If the recorder does not
+have it, it answers 409 `RECORDER_IS_BEHIND` and stops working until its next start.
+If it has newer ones of the same sender, it answers `SENDER_IS_BEHIND`. The same
+record sent again gets the same receipt.
+
+**Searching.** The filters are `agent_id`, `record_type`, `reason`, `result`
+(`denied` for the supervision level `silent_veto`, `allowed` for the others), `start`,
+and `end`, which is not included. A page has at most 100 records (`limit`) and about
+512 KiB. `cursor` of one page gives the next one. A filter that does not exist is an
+error, so that a mistyped one does not look like a complete result. Each search is
+itself recorded, with who searched and which records they got.
+
+**Still missing:** how long records are kept, and holds. Until then, everything stays.
+`signatures_valid` is null, because the recorder does not yet know the keys of the
+other programs. `anchors_verified` is 0: KTP-AUDIT also wants anchors in another
+system, which KTP-CONFORMANCE requires only at its highest level. The records in the
+database are not encrypted, so use a computer with an encrypted disk. KTP-TRANSPORT
+also shows a page for many records at once and a filter for the environment. Neither
+exists here.
+
 ## Revoke and renew certificates
 
 ```bash
@@ -229,8 +297,8 @@ KTP-TRANSPORT requires limits but leaves the numbers open. These are this packag
 choice. Errors have the form of KTP-TRANSPORT. For the cases that its registry does
 not name, this package adds `BAD_REQUEST`, `NOT_FOUND`, `METHOD_NOT_ALLOWED`,
 `NOT_ACCEPTABLE`, `REQUEST_TIMEOUT`, `PAYLOAD_TOO_LARGE`, `UNSUPPORTED_MEDIA_TYPE`,
-`HEADERS_TOO_LARGE`, `RATE_LIMITED`, `CALLER_NOT_PERMITTED`, `INTERNAL_ERROR` and
-`UNAVAILABLE`.
+`HEADERS_TOO_LARGE`, `RATE_LIMITED`, `CALLER_NOT_PERMITTED`, `INTERNAL_ERROR`,
+`UNAVAILABLE`, `RECORD_CONFLICT`, `RECORDER_IS_BEHIND` and `SENDER_IS_BEHIND`.
 
 A handler that has begun runs to its end, even if the caller hangs up. When a
 program stops, it takes no new request and gives the running ones ten seconds.
