@@ -15,6 +15,16 @@ from tests.test_local_v3 import LocalCase
 class SubstitutionTests(LocalCase):
     """Someone alters an action between its issuance and its receiver."""
 
+    # Transport has no field for these, so its receiver would see the real request.
+    TOKENS = (
+        ("token", dict(adjudication_token=b"{}"), "EVALUATION_ERROR"),
+        (
+            "tokens",
+            dict(adjudication_tokens=(("group:other", b"{}"),)),
+            "EVALUATION_ERROR",
+        ),
+    )
+
     def substitutes(self, action):
         """Yield each altered artifact with the reason that the RFC gives it."""
         original = action.invocation
@@ -63,6 +73,7 @@ class SubstitutionTests(LocalCase):
             dict(geometry_body_bytes=other.geometry_body_bytes),
             "DG_CONTEXT",
         )
+        yield from self.TOKENS
 
     def reservations(self):
         with closing(sqlite3.connect(self.ledger)) as db:
@@ -120,6 +131,10 @@ class SubstitutionTests(LocalCase):
             ("geometry", replace(action, invocation=beside), "DG_BINDING"),
             ("carrier", replace(action, _carrier=other._carrier), "RB_CARRIER"),
             ("proof", replace(action, invocation=changed), "RB_DIGEST"),
+            *(
+                (name, replace(action, invocation=replace(action.invocation, **c)), r)
+                for name, c, r in self.TOKENS
+            ),
         ):
             with self.subTest(substituted=name):
                 self.assertEqual(altered.dispatch(self.target).reason, reason)
