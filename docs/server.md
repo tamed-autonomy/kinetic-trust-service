@@ -173,23 +173,35 @@ valid. Restart the programs after it.
 ## What the HTTPS server checks
 
 1. TLS 1.3, and a certificate of this zone. Nobody else reaches the program.
-2. The limits in the table below.
+2. HTTP/2, which is the minimum of KTP-TRANSPORT. Older versions are not spoken.
 3. On every request, the certificate is still valid and not revoked. Without that,
-   every request gets the same answer.
-4. The path in its one plain spelling. Encoded, doubled and dotted paths do not
+   the request gets the same answer as any other, and the connection ends.
+4. The limits in the table below.
+5. The path in its one plain spelling. Encoded, doubled and dotted paths do not
    exist. A header or a query parameter that occurs twice is refused.
-5. The kind of caller, and the media types.
+6. The kind of caller, and the media types.
+
+All of that comes before the server keeps any of the body.
 
 | Limit | Value | Beyond it |
 |---|---|---|
 | Connections of one caller | 8 | The new one is closed |
 | All connections | 200 | The new one is closed |
+| Unfinished TLS handshakes | 100, for 5 seconds each | The oldest one is closed |
 | Requests of one caller in a second | 100 | 429 |
-| Body | 1 MiB | 413. After 4 MiB more, the connection ends. |
-| Headers | 16 KiB | 431, or the connection ends |
-| Time for a body | 5 seconds | 408. The connection ends if more arrives. |
+| Requests of one caller at once | 64 | 429 |
 | Requests at once in one connection | 32 | HTTP/2 makes the caller wait |
+| Bodies of one caller in a second | 1 MiB | 429 |
+| HTTP/2 frames of one caller in a second | 2000 | The connection ends |
+| Body | 64 KiB, if the page has no other limit | 413. After 1 MiB more, the rest is not read. |
+| Headers | 16 KiB | 431, or the connection ends |
+| Time for a body | 5 seconds | 408 |
+| Time to take an answer | 30 seconds | The connection ends |
 | Time without a request | 30 seconds | The connection ends |
+
+A caller here means one certificate. So a stolen certificate that was revoked takes
+nothing from the one that replaced it. The operator declares the first and the
+fourth limit, and the others are fixed.
 
 KTP-TRANSPORT requires limits but leaves the numbers open. These are this package's
 choice. Errors have the form of KTP-TRANSPORT. For the cases that its registry does
@@ -210,5 +222,5 @@ program stops, it takes no new request and gives the running ones ten seconds.
   that reliably.
 - TLS keys are encrypted in the PKCS 8 format with AES-256-CBC, because Python opens
   no other kind. The other files use AES-256-GCM.
-- An unfinished TLS connection counts only in the limit for all connections, because
-  nobody knows yet who it is.
+- An unfinished TLS handshake counts for no caller, because nobody knows yet who it
+  is.

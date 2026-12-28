@@ -155,7 +155,7 @@ jobs:
           assert version("kinetic-trust-library") == "3.0.0.dev0"
           assert version("kinetic-trust-service") == "3.0.0.dev0"
           assert find_spec("kinetic_trust_core") is None
-          assert find_spec("hypercorn") is None and find_spec("httpcore") is None
+          assert find_spec("h2") is None and find_spec("httpcore") is None
           assert kinetic_trust_library is not None
           assert kinetic_trust_library.KTP_SPEC_TAG == "v3.0.0"
           assert kinetic_trust_service.__all__ == (

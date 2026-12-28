@@ -71,7 +71,7 @@ class PublicSurfaceTests(unittest.TestCase):
             )
         self.assertEqual(
             project["optional-dependencies"],
-            {"server": ["hypercorn==0.18.0", "httpcore[asyncio,http2]>=1.0.9,<2"]},
+            {"server": ["h2>=4.4,<5", "httpcore[asyncio,http2]>=1.0.9,<2"]},
         )
         self.assertEqual(
             project["scripts"], {"ktp-admin": "kinetic_trust_service.server.admin:main"}
@@ -170,7 +170,7 @@ class PublicSurfaceTests(unittest.TestCase):
     def test_the_package_works_without_the_packages_of_the_server(self):
         script = """
 import sys
-sys.modules["hypercorn"] = sys.modules["httpcore"] = None
+sys.modules["h2"] = sys.modules["httpcore"] = None
 import kinetic_trust_service, kinetic_trust_service.v3.local
 import kinetic_trust_service.server.admin
 from importlib import import_module

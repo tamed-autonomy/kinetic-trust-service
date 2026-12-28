@@ -264,14 +264,16 @@ class Running(ProgramCase):
             version=2, limits={"connections": 1, "requests": 3}
         )
         await self.start(self.open())
-        client = client_for(self.zone.issue("agent", "somebody"))
+        somebody = self.zone.issue("agent", "somebody")
+        client, second = client_for(somebody), client_for(somebody)
         self.addAsyncCleanup(client.aclose)
+        self.addAsyncCleanup(second.aclose)
         statuses = [
             (await client.get(self.url + "/v1/health")).status_code for _ in range(5)
         ]
         self.assertIn(429, statuses)
         with self.assertRaises(httpx.TransportError):
-            await self.get("/v1/health", "agent")
+            await second.get(self.url + "/v1/health")
 
     async def test_own_routes_are_served_too(self):
         async def notes(request):

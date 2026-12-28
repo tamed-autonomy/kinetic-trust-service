@@ -1,11 +1,13 @@
 """Read JSON in only one way, so that two readers never differ. Write times."""
 
 import json
+import math
 from datetime import UTC, datetime
 
-import rfc8785
-
 __all__ = ["moment", "read_object"]
+
+# Deep enough for every KTP document. Python's own limit differs by version.
+_DEPTH = 64
 
 
 def moment(seconds):
@@ -20,6 +22,32 @@ def _members(pairs):
     return found
 
 
+def _whole(text):
+    number = int(text)
+    if abs(number) >= 2**53:
+        raise ValueError("a number is too large")
+    return number
+
+
+def _real(text):
+    number = float(text)
+    if not math.isfinite(number):
+        raise ValueError("a number is too large")
+    return number
+
+
+def _constant(name):
+    raise ValueError(f"{name} is not a number")
+
+
+def _check_depth(value, left):
+    if not left:
+        raise ValueError("the JSON is nested too deeply")
+    for part in value.values() if type(value) is dict else value:
+        if type(part) in (dict, list):
+            _check_depth(part, left - 1)
+
+
 def read_object(raw):
     """Return the JSON object in ``raw``, or raise ValueError.
 
@@ -27,10 +55,19 @@ def read_object(raw):
     that has no canonical form.
     """
     try:
-        value = json.loads(raw.decode("utf-8"), object_pairs_hook=_members)
+        value = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_members,
+            parse_int=_whole,
+            parse_float=_real,
+            parse_constant=_constant,
+        )
         if type(value) is not dict:
             raise ValueError("this is not a JSON object")
-        rfc8785.dumps(value)  # refuses NaN, among others
+        _check_depth(value, _DEPTH)
+        if b"\\u" in raw:
+            # Half of a surrogate pair is no text. Encoding refuses it.
+            json.dumps(value, ensure_ascii=False).encode("utf-8")
     except RecursionError:
         raise ValueError("the JSON is nested too deeply") from None
     return value

@@ -98,7 +98,7 @@ class WrongServer(ClientCase):
         await self.assertFails(self.client(server).ask("GET", "/note"), "another")
         self.assertEqual(self.seen, [])
         await asyncio.sleep(0.1)
-        self.assertEqual(server._connections, set())
+        self.assertFalse(server._connections)
 
     async def test_a_server_of_another_zone_gets_no_request(self):
         other = type(self.zone)(self)
