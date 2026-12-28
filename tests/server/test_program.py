@@ -383,13 +383,15 @@ class SigningKeys(SigningCase):
         program.clock.latest = int(time.time()) + 1000
         with patch(f"{MODULE}._LOOK_EVERY", 0.01):
             await ProgramCase.start(self, program)
-            for ahead, records in ((1000, 0), (0, 3)):
-                program.clock.latest = int(time.time()) + ahead
-                await asyncio.sleep(0.3)
+
+            def waiting():
                 with program.store.read() as db:
-                    found = db.execute("SELECT count(*) FROM outbox").fetchone()
-                with self.subTest(ahead=ahead):
-                    self.assertEqual(found, (records,))
+                    return db.execute("SELECT count(*) FROM outbox").fetchone()[0]
+
+            await asyncio.sleep(0.3)
+            self.assertEqual(waiting(), 0)
+            program.clock.latest = int(time.time())
+            await self.until(lambda: waiting() == 3)
 
     async def post(self, path, body):
         return await self.operator.post(self.url + path, json=body)

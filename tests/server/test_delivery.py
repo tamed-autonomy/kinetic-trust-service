@@ -34,7 +34,7 @@ class DeliveryCase(SigningCase):
         await task
         program.close()
 
-    async def until(self, program, wanted):
+    async def problems_until(self, program, wanted):
         """Wait until the problems of the program are as wanted. Return them."""
         for _ in range(100):
             if wanted(problems := program.problems()):
@@ -43,7 +43,7 @@ class DeliveryCase(SigningCase):
         self.fail(f"the problems are still {problems}")
 
     async def until_well(self, program):
-        await self.until(program, lambda problems: not problems)
+        await self.problems_until(program, lambda problems: not problems)
 
     async def records(self):
         """Return who recorded which event, as an auditor sees it."""
@@ -62,7 +62,9 @@ class Delivery(DeliveryCase):
     async def test_a_program_works_when_its_start_is_confirmed(self):
         program = self.open()
         await self.start(program)
-        (problem,) = await self.until(program, lambda problems: len(problems) == 1)
+        (problem,) = await self.problems_until(
+            program, lambda problems: len(problems) == 1
+        )
         self.assertIn("has not confirmed the start", problem)
         self.assertEqual((await self.get("/v1/health")).status_code, 503)
         await self.start_recorder()
@@ -100,7 +102,7 @@ class Delivery(DeliveryCase):
         file.write_bytes(old)
         program = self.open()
         await self.start(program)
-        await self.until(
+        await self.problems_until(
             program, lambda problems: any("SENDER_IS_BEHIND" in p for p in problems)
         )
 
@@ -117,7 +119,7 @@ class Delivery(DeliveryCase):
         file.write_bytes(old)
         await self.start_recorder()
         program.keys.rotate("trust-proof", by="operator:zone:test:robin")
-        await self.until(
+        await self.problems_until(
             program, lambda problems: any("RECORDER_IS_BEHIND" in p for p in problems)
         )
         self.assertIn(ORACLE, self.recorder.program.problems()[0])
