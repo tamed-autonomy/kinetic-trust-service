@@ -3,12 +3,11 @@
 import json
 import logging
 import sqlite3
-from contextlib import closing
-from pathlib import Path
+from contextlib import closing, nullcontext
 
 from .clock import ClockReading
 from .decision import VALID
-from .flight_recorder import REPORT_TABLE, WAIT, was_issued
+from .flight_recorder import REPORT_TABLE, WAIT, find_issuance, ledger_file
 
 __all__ = ["ReplayLedger", "ReportTarget"]
 
@@ -32,6 +31,21 @@ _CONFLICT = """
     SELECT 1 FROM reservations
     GROUP BY issuer, jti HAVING COUNT(DISTINCT proof_digest) > 1
 """
+# Two ranges, because != would read every reservation that shares the proof.
+_OTHER_PROOF = """
+    SELECT EXISTS (SELECT 1 FROM reservations
+                   WHERE issuer={issuer} AND jti={jti} AND proof_digest<{proof})
+        OR EXISTS (SELECT 1 FROM reservations
+                   WHERE issuer={issuer} AND jti={jti} AND proof_digest>{proof})
+"""
+_OTHER_PROOF_QUERY = _OTHER_PROOF.format(issuer="?1", jti="?2", proof="?3")
+# An earlier release looks for another proof in one domain only. Once the file is
+# upgraded, this holds its insertions to the same rule.
+_GUARD = f"""
+    CREATE TRIGGER one_proof_per_id BEFORE INSERT ON reservations
+    WHEN ({_OTHER_PROOF.format(issuer="NEW.issuer", jti="NEW.jti", proof="NEW.proof_digest")})
+    BEGIN SELECT RAISE(ABORT, 'one proof ID names two proofs'); END
+"""
 
 
 class _UnusableLedger(Exception):
@@ -50,12 +64,12 @@ class ReplayLedger:
     """
 
     def __init__(self, database, *, holds_issuances=False):
-        self.database = Path(database).resolve()
+        self.database = database
         self.holds_issuances = holds_issuances
 
     def _connect(self):
         mode = "rw" if self.holds_issuances else "rwc"
-        uri = f"{self.database.as_uri()}?mode={mode}"
+        uri = f"{ledger_file(self.database).as_uri()}?mode={mode}"
         return sqlite3.connect(uri, uri=True, timeout=WAIT)
 
     def reserve(
@@ -72,8 +86,10 @@ class ReplayLedger:
             with closing(self._connect()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 self._install(db)
-                if self.holds_issuances and not was_issued(db, issuer, proof_jti):
-                    raise _UnusableLedger("the proof was not issued with this file")
+                if self.holds_issuances:
+                    record = find_issuance(db, issuer, proof_jti)
+                    if record is None or record["reservation_digest"] != proof_digest:
+                        raise _UnusableLedger("the proof was not issued with this file")
                 previous = db.execute(
                     "SELECT request_digest, proof_digest FROM reservations WHERE domain=? AND request_id=?",
                     (replay_domain, request_id),
@@ -85,9 +101,8 @@ class ReplayLedger:
                         else "RB_COLLISION"
                     )
                 if db.execute(
-                    "SELECT 1 FROM reservations WHERE issuer=? AND jti=? AND proof_digest!=?",
-                    (issuer, proof_jti, proof_digest),
-                ).fetchone():
+                    _OTHER_PROOF_QUERY, (issuer, proof_jti, proof_digest)
+                ).fetchone()[0]:
                     return "RB_JTI_COLLISION"
                 db.execute(
                     "INSERT INTO reservations VALUES (?, ?, ?, ?, ?, ?)",
@@ -111,18 +126,22 @@ class ReplayLedger:
     @staticmethod
     def _install(db):
         """Create the table, or upgrade it, inside the caller's transaction."""
+        names = {name for (name,) in db.execute("SELECT name FROM sqlite_master")}
+        guarded = "one_proof_per_id" in names
+        if "reservations" in names and not guarded and db.execute(_CONFLICT).fetchone():
+            raise _UnusableLedger("one proof ID names two proofs")
         indexes = db.execute("PRAGMA index_list(reservations)").fetchall()
         # Earlier releases allowed one request for each proof ID in a domain.
         earlier = any(origin == "u" for _, _, _, origin, _ in indexes)
         if earlier:
-            if db.execute(_CONFLICT).fetchone():
-                raise _UnusableLedger("one proof ID names two proofs")
             db.execute("ALTER TABLE reservations RENAME TO earlier_reservations")
         db.execute(_RESERVATIONS)
         if earlier:
             db.execute("INSERT INTO reservations SELECT * FROM earlier_reservations")
             db.execute("DROP TABLE earlier_reservations")
         db.execute(_PROOF_INDEX)
+        if not guarded:
+            db.execute(_GUARD)
 
 
 def _is_current(result, now):
@@ -152,10 +171,13 @@ def unmet_condition(result):
 class ReportTarget:
     """Local report target with durable, atomic duplicate admission."""
 
-    def __init__(self, database, allowed_request, recorder=None):
+    def __init__(
+        self, database, allowed_request, recorder=None, *, keys_held=nullcontext()
+    ):
         self.database = database
         self.allowed_request = allowed_request
         self.recorder = recorder
+        self.keys_held = keys_held
         with closing(self._connect()) as connection, connection:
             connection.execute(REPORT_TABLE)
             if self.recorder is not None:
@@ -205,6 +227,9 @@ class ReportTarget:
         vetoes may have changed while this waited for the lock. It must not use
         either database, because both stay locked until the write is done.
 
+        ``keys_held`` is entered from that evaluation until the commit, so no key
+        is revoked between the two. It is not held while this waits for a lock.
+
         Return whether it wrote, and the decision it recorded.
         """
         request = json.loads(self.allowed_request)
@@ -213,24 +238,26 @@ class ReportTarget:
             connection.execute("BEGIN EXCLUSIVE")
             records = [] if self.recorder is None else self.recorder.recover(connection)
             result, reading = self._check(result, clock, records)
-            if result.reason == VALID:
-                # Nothing slow may follow the last reading. The check takes time,
-                # as the wait did, and all of it counts against the expiry.
-                result, reading = self._check(check_again(), clock, records)
-            outcome = "denied"
-            if result.reason == VALID:
-                inserted = connection.execute(
-                    """INSERT INTO report (replay_domain, request_id) VALUES (?, ?)
-                       ON CONFLICT (replay_domain, request_id) DO NOTHING""",
-                    (request["replay_domain"], request["request_id"]),
-                )
-                outcome = "appended" if inserted.rowcount == 1 else "duplicate"
-            if self.recorder is not None:
-                self.recorder.record(
-                    connection,
-                    result,
-                    operation=request,
-                    reading=reading,
-                    outcome=outcome,
-                )
+            with self.keys_held:
+                if result.reason == VALID:
+                    # Nothing slow may follow the last reading. The check takes time,
+                    # as the wait did, and all of it counts against the expiry.
+                    result, reading = self._check(check_again(), clock, records)
+                outcome = "denied"
+                if result.reason == VALID:
+                    inserted = connection.execute(
+                        """INSERT INTO report (replay_domain, request_id) VALUES (?, ?)
+                           ON CONFLICT (replay_domain, request_id) DO NOTHING""",
+                        (request["replay_domain"], request["request_id"]),
+                    )
+                    outcome = "appended" if inserted.rowcount == 1 else "duplicate"
+                if self.recorder is not None:
+                    self.recorder.record(
+                        connection,
+                        result,
+                        operation=request,
+                        reading=reading,
+                        outcome=outcome,
+                    )
+                connection.commit()
             return outcome == "appended", result

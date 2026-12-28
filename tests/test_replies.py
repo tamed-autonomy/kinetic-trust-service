@@ -5,6 +5,8 @@ from dataclasses import replace
 from unittest import main
 from unittest.mock import patch
 
+import rfc8785
+
 from kinetic_trust_service.v3 import local, transport
 from tests.test_local_v3 import LocalCase, history
 
@@ -108,13 +110,51 @@ class ReplyTests(LocalCase):
         without = replace(action, invocation=invocation)
         self.refused(without, 401, "MISSING_TRUST_PROOF", e_trust=None, tier=None)
 
+    def test_invalid_proof_that_was_refused_before_it_was_checked(self):
+        """Library compares digests first, but the caller needs a new proof."""
+        action = self.action("issued")
+        other = self.action("other").invocation.compact_proof
+        self.profile["operation"]["request_id"] = "issued"
+        head, payload, signature = action.invocation.compact_proof.split(".")
+        for name, proof in (
+            ("not compact", "\N{SNOWMAN}"),
+            ("another issuer's key", other),
+            ("altered", f"{head}.{payload}.{'A' * len(signature)}"),
+        ):
+            with self.subTest(proof=name):
+                changed = replace(action.invocation, compact_proof=proof)
+                self.refused(
+                    replace(action, invocation=changed),
+                    401,
+                    "INVALID_TRUST_PROOF",
+                    e_trust=None,
+                    tier=None,
+                )
+                self.assertEqual(self.recover()[-1]["reason"], "RB_DIGEST")
+
+    def test_valid_proof_with_another_digest_is_no_invalid_proof(self):
+        action = self.action()
+        association = json.loads(action.invocation.association_bytes)
+        association["proof_digest"] = "sha256:" + "0" * 64
+        changed = replace(
+            action.invocation, association_bytes=rfc8785.dumps(association)
+        )
+        self.refused(
+            replace(action, invocation=changed), 403, "POLICY_VIOLATION", e_trust=None
+        )
+        self.assertEqual(self.recover()[-1]["reason"], "RB_DIGEST")
+
     def test_reply_names_the_request_that_was_sent(self):
         """The record names the real operation. The caller asked for another."""
         action = self.action("issued")
         other = json.loads(action.invocation.request_bytes)
+        # Nobody classified the risk of the same action on another resource.
+        moved = {**other, "resource": "urn:ktp:resource:other"}
         other |= {"request_id": "sent", "operation": "urn:ktp:operation:delete"}
         for name, raw, seen in (
             ("another", json.dumps(other), ("sent", "urn:ktp:operation:delete", None)),
+            ("same action", json.dumps(moved), ("issued", ACTION, None)),
+            ("surrogate", '{"request_id":"\\ud800"}', (None, None, None)),
             ("unnamed", '{"request_id":1,"operation":null}', (None, None, None)),
             ("not an object", "[]", (None, None, None)),
             ("unreadable", "{", (None, None, None)),

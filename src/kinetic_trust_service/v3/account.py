@@ -9,9 +9,23 @@ from dataclasses import dataclass, field
 from kinetic_trust_library.v3.soul import SoulGateState
 from kinetic_trust_library.v3.wire_precision import wire_bound, wire_floor, wire_number
 
-__all__ = ["Account", "Accounts", "classified_risk"]
+__all__ = ["Account", "Accounts", "classified_risk", "known"]
 
 _CONSTRAINT = ("constraint_type", "constraint_id", "authority")
+
+
+def known(value):
+    """Return text that a record or a reply can repeat, or None.
+
+    JSON can hold half of a surrogate pair, which no UTF-8 text can.
+    """
+    if type(value) is not str:
+        return None
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return value
 
 
 @dataclass(frozen=True)
@@ -19,12 +33,14 @@ class Account:
     """The facts that a record or a reply may repeat about one action."""
 
     request_id: str
-    agent: str
-    action: str
-    action_class: str
-    resource: str
+    agent: str | None
+    action: str | None
+    action_class: str | None
+    resource: str | None
     # A in the Zeroth Law, A <= E.
     action_risk: int | float | None = None
+    # The complete request that was classified with that risk.
+    classified_request: bytes | None = None
     # E in the proof, if this deployment verified who signed it.
     e_trust: int | float | None = None
     # E computed from live evidence for this decision.
@@ -37,32 +53,47 @@ class Account:
     hand_back: bool = False
 
 
+def _declared_routes(deployment):
+    """Map each affected class to its review route, as far as they are readable."""
+    boundary = deployment.get("boundary")
+    parties = boundary.get("affected_outside") if type(boundary) is dict else None
+    return {
+        known(party.get("class")): known(party.get("review_route"))
+        for party in (parties if type(parties) is list else ())
+        if type(party) is dict
+    }
+
+
 class Accounts:
-    """Give an account of each attempt at one installed operation."""
+    """Give an account of each attempt at one installed operation.
+
+    The profile can hold mistakes, which must not prevent the record of an attempt
+    that they stop. Only the request ID has to be there.
+    """
 
     def __init__(self, operation, action_class, deployment, affected_outside):
-        self._operation = operation
-        self._action_class = action_class
-        self._hand_back = "hand_back" in deployment
-        routes = {
-            party["class"]: party["review_route"]
-            for party in deployment.get("boundary", {}).get("affected_outside", ())
+        self._facts = {
+            "request_id": operation["request_id"],
+            "agent": known(operation.get("actor")),
+            "action": known(operation.get("operation")),
+            "action_class": known(action_class),
+            "resource": known(operation.get("resource")),
         }
+        deployment = deployment if type(deployment) is dict else {}
+        self._hand_back = "hand_back" in deployment
+        routes = _declared_routes(deployment)
         self._review_routes = [
             {"class": name, "review_route": routes.get(name)}
             for name in affected_outside
         ]
 
-    def of(self, *, action_risk=None, claims=None, core=None):
+    def of(self, *, action_risk=None, classified_request=None, claims=None, core=None):
         """Use only verified proof ``claims`` and this attempt's live ``core``."""
         capacity = None if core is None else core.capacity
         return Account(
-            request_id=self._operation["request_id"],
-            agent=self._operation["actor"],
-            action=self._operation["operation"],
-            action_class=self._action_class,
-            resource=self._operation["resource"],
+            **self._facts,
             action_risk=action_risk,
+            classified_request=classified_request,
             e_trust=None if claims is None else claims["e_trust"],
             live_e_trust=(
                 None

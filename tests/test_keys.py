@@ -2,14 +2,22 @@
 
 import json
 import os
+import sqlite3
 from base64 import urlsafe_b64decode, urlsafe_b64encode
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from copy import copy
+from dataclasses import replace
 from pathlib import Path
+from threading import Event
+from time import monotonic, sleep
 from unittest import main, skipUnless
+from unittest.mock import patch
 
 import rfc8785
 
 from kinetic_trust_service.v3 import local
+from kinetic_trust_service.v3.flight_recorder import FlightRecorder
 from tests.test_local_v3 import LocalCase
 
 DAY = 24 * 60 * 60
@@ -143,6 +151,127 @@ class KeyTests(LocalCase):
                     self.clock.advance(1)
                     with self.assertRaisesRegex(local.IssuanceFailure, "TP_TIME"):
                         self.issue(request_id + "-late")
+
+    def test_a_pending_action_also_dates_the_key(self):
+        """Its reading is the first healthy one, so the key's year starts there."""
+        action = self.issue("before")
+        self.oracle.rotate()
+        self.clock.healthy = False
+        self.oracle.revoke()
+        self.clock.healthy = True
+        self.assertTrue(action.dispatch(self.target).dispatched)
+        self.clock.advance(365 * DAY - 8)
+        self.issue("last")
+        self.clock.advance(1)
+        with self.assertRaisesRegex(local.IssuanceFailure, "TP_TIME"):
+            self.issue("late")
+
+    def test_replacement_and_issuance_at_once(self):
+        """Nobody sees a key ID before its key. A refused attempt is recorded."""
+        making, go_on = Event(), Event()
+        make = self.oracle._public_key
+
+        def slowly(*args):
+            making.set()
+            go_on.wait(5)
+            return make(*args)
+
+        with ThreadPoolExecutor(2) as pool:
+            with patch.object(self.oracle, "_public_key", slowly):
+                rotation = pool.submit(self.oracle.rotate)
+                self.assertTrue(making.wait(5))
+                issuance = pool.submit(self.issue, "meanwhile")
+                sleep(0.2)
+                go_on.set()
+                rotation.result(5)
+                action = issuance.result(5)
+        self.assertTrue(action.dispatch(self.target).dispatched)
+        (record,) = local.recover_issuances(self.ledger)
+        self.assertEqual(record["outcome"], "issued")
+
+    def test_revocation_waits_for_a_write_that_was_already_checked(self):
+        """A key is revoked either before the last check or after the commit."""
+        action = self.issue("first")
+        self.oracle.rotate()
+        checked, order = Event(), []
+        record = FlightRecorder.record
+
+        def slowly(recorder, *args, **options):
+            checked.set()
+            sleep(0.3)
+            order.append("written")
+            return record(recorder, *args, **options)
+
+        def revoke():
+            self.assertTrue(checked.wait(5))
+            self.oracle.revoke(self.kid(action))
+            order.append("revoked")
+            return self.written()
+
+        with (
+            ThreadPoolExecutor(1) as pool,
+            patch.object(FlightRecorder, "record", slowly),
+        ):
+            seen_after_revocation = pool.submit(revoke)
+            self.assertTrue(action.dispatch(self.target).dispatched)
+            self.assertEqual(seen_after_revocation.result(5), ["first"])
+        self.assertEqual(order, ["written", "revoked"])
+
+    def test_the_write_is_committed_while_the_keys_are_held(self):
+        seen = []
+
+        def written():
+            with closing(sqlite3.connect(self.target, timeout=0)) as db:
+                return db.execute("SELECT request_id FROM report").fetchall()
+
+        @contextmanager
+        def watched():
+            yield
+            seen.append(written())
+
+        action = replace(self.issue("first"), _keys_held=watched())
+        self.assertTrue(action.dispatch(self.target).dispatched)
+        self.assertEqual(seen, [[("first",)]])
+
+    def test_revocation_does_not_wait_for_a_locked_database(self):
+        action = self.issue("first")
+        self.issue("other").dispatch(self.target)
+        with (
+            ThreadPoolExecutor(1) as pool,
+            closing(sqlite3.connect(self.target, isolation_level=None)) as lock,
+        ):
+            # A reader delays the write, and nothing before it.
+            lock.execute("BEGIN")
+            lock.execute("SELECT * FROM report").fetchall()
+            waiting = pool.submit(action.dispatch, self.target)
+            sleep(0.2)
+            self.assertFalse(waiting.done())
+            started = monotonic()
+            self.oracle.revoke()
+            self.assertLess(monotonic() - started, 1)
+            lock.execute("ROLLBACK")
+            outcome = waiting.result(10)
+        self.assertEqual(
+            (outcome.dispatched, outcome.proof_reason), (False, "TP_KEY_REVOKED")
+        )
+
+    def test_revocation_needs_a_key_that_exists(self):
+        action = self.issue("first")
+        for kid in ("", "local-9"):
+            with self.subTest(kid=kid), self.assertRaisesRegex(ValueError, "no key"):
+                self.oracle.revoke(kid)
+        self.assertTrue(action.dispatch(self.target).dispatched)
+
+    def test_late_rotation_says_that_the_overlap_is_short(self):
+        """A key never outlives its year, so a late rotation cannot overlap longer."""
+        self.clock.advance(358 * DAY)
+        with self.assertNoLogs("kinetic_trust_service.v3", "WARNING"):
+            self.assertEqual(self.oracle.rotate(), 1000 + 365 * DAY)
+        self.clock.advance(364 * DAY)
+        with self.assertLogs("kinetic_trust_service.v3", "WARNING") as logged:
+            ends = self.oracle.rotate()
+        self.assertEqual(ends, 1000 + (358 + 365) * DAY)
+        self.assertIn("overlap", logged.output[0])
 
     def test_key_without_dates_can_be_rotated_and_revoked(self):
         self.clock.healthy = False

@@ -47,11 +47,22 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   a callback returning an `Observation` with raw action history, and one durable
   SQLite replay database. Every receiver and every replay domain under one
   authority must share that database, because a proof ID may name only one proof
-  across all of them. Several requests may use one valid proof. A database from
-  an earlier release is upgraded in place on first use. If it already holds two
-  proofs with one ID, every action is refused as `RB_REPLAY_STATE`. So is an action
-  whose proof was issued with another replay database: the file was then lost or
-  replaced, and nothing shows which requests were used.
+  across all of them. Several requests may use one valid proof. The database must
+  be a file: one that SQLite keeps only for a connection, such as `:memory:`, is
+  refused.
+  A database from an earlier release is upgraded in place on first use, and then
+  holds receivers of that release to the same rule. If it already holds two
+  proofs with one ID, every action is refused as `RB_REPLAY_STATE`. Its
+  reservations stay as they were, but the record of the refusal still adds the
+  target's newest digest to that database.
+  An action whose proof was issued with another replay database is refused the same
+  way: the file was then lost or replaced, and nothing shows which requests were
+  used.
+  The upgrade covers one file. Earlier releases asked for one database per replay
+  domain, so an authority may have several. Stop every receiver and move all the
+  reservations and all the `flight_head` rows into one file before you start them
+  again. Choosing one file forgets the requests that the others reserved, and
+  upgrading each file by itself keeps proof IDs apart that must agree.
 * `Observation.soul` holds each declared sovereignty framework's own answer. One
   veto stops the action. So does one framework that does not answer or is left
   out. `Observation.veto` is the simple form: it answers for every framework.
@@ -65,13 +76,19 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   participation. Without those tools they raise `UnsupportedDeployment`. The level
   selects algorithms and checks. It does not make this example a conformant
   deployment.
+* A signing key lasts one year. Nothing replaces it on its own, so call
+  `LocalOracle.rotate()` at least seven days before the year ends. After the year,
+  `prepare_action` raises `IssuanceFailure` with the reason `TP_TIME` until you do.
+  A key never outlives its year, so a later rotation gets a shorter overlap and
+  logs a warning. `rotate()` returns the time when the former key ends.
 * `LocalOracle.rotate()` replaces the signing key as planned. This Oracle
   stops signing with the former key, and proofs that it signed stay valid. The key
   itself is valid for seven days of overlap, then only verifies old signatures for
   thirty more. If a key may be compromised, `LocalOracle.revoke()` stops it and
   its proofs at once and installs a new one. Pass a key ID to revoke a key that
-  was already replaced. A key that is made while the clock is unhealthy starts its
-  year at the first healthy reading.
+  was already replaced. An ID that the Oracle does not know is refused. A key that
+  is made while the clock is unhealthy starts its year at the first healthy reading
+  of the shared clock, by an issuance or by a dispatch.
 * `PendingAction.dispatch(target)` evaluates again with the current
   source. Only a stable, current, request-bound result with the supported
   constraints can write. Nobody supervises this example, so an action that needs
@@ -101,17 +118,23 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   null.
 * `recover_issuances(ledger)` returns a record of every proof that was issued or
   refused, including refusals for a veto, an outage, an unhealthy clock, an
-  unsupported deployment or a mistake in the profile. Only a profile that is too
-  incomplete to name its request leaves no record. A proof is not released until
+  unsupported deployment or a mistake in the profile. Only a profile without a
+  readable request ID leaves no record. Any other value that the profile lacks is
+  null in the record. A proof is not released until
   its record is committed. A second proof with an ID that was
   already issued is refused as `PROOF_ID_REUSED`. This history is a digest chain in
   the replay database. Nothing outside that database shows when its newest records
-  are missing, so the database itself needs separate custody.
+  are missing, so the database itself needs separate custody. An issuance or a
+  dispatch checks only the record of its own proof, because it holds the database
+  that every receiver shares. Only `recover_issuances` checks the whole chain, and
+  raises when a record is missing, changed or unreadable. Call it regularly.
 * Over transport, a refusal has the status, `X-KTP-Veto` header and body that
   KTP-ENFORCE and KTP-CORE describe: an error code, the action's risk, the current
   trust score and tier, and what the caller can do next. It answers the request
   that was sent, while the record names the operation that was prepared. The status
-  is 401 for a missing, invalid or expired proof and 403 for every other refusal. A
+  is 401 for a missing, invalid or expired proof, even if something else was wrong
+  as well, and 403 for every other refusal. The action's risk is null unless the
+  request is exactly the one that was classified. A
   Soul stop names its source. `de_dt` is null because Library does not compute trust
   velocity yet. The RFC has no code for missing evidence, a request that does not
   match or closer supervision, so those use `POLICY_VIOLATION`. A deployment that
@@ -135,11 +158,13 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   replay database. Then it evaluates the action once more, so a revoked key, a
   veto or a lost source that arrived during the wait still stops the write. Last,
   it reads the clock, so time spent evaluating or waiting counts against the
-  deadline. It refuses a late write as `NATIVE_EVALUATION_EXPIRED`. It refuses as
+  deadline. A key revoked during that evaluation is revoked once the write is
+  committed: `revoke()` returns after it, and no later write can use the key. It
+  refuses a late write as `NATIVE_EVALUATION_EXPIRED`. It refuses as
   `CLOCK_UNTRUSTED` if the clock is unhealthy or reads earlier than the newest
   record made with a healthy clock.
 * Both databases stay locked during that last evaluation, so `read` must not use
-  either of them. A dispatch that cannot lock both within 30 seconds raises
+  either of them. It must not wait for a thread that rotates or revokes a key. A dispatch that cannot lock both within 30 seconds raises
   `sqlite3.OperationalError`. It has then written nothing and recorded nothing.
 * These tools simulate a single-zone product with generated keys, modeled
   credentials, a fixed local report grant and optional loopback mTLS. They are
