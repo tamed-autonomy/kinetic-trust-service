@@ -6,8 +6,8 @@ import sqlite3
 from contextlib import closing
 
 from .clock import ClockReading
-from .flight_recorder import REPORT_TABLE, WAIT
-from .refusal import VALID, refuse
+from .decision import VALID
+from .flight_recorder import REPORT_TABLE, WAIT, find_issuance, ledger_file
 
 __all__ = ["ReplayLedger", "ReportTarget"]
 
@@ -48,12 +48,8 @@ _GUARD = f"""
 """
 
 
-class _ConflictingProofs(Exception):
-    """The file cannot show which of two proofs with one ID was valid."""
-
-
-class _NoFile(Exception):
-    """SQLite would start this database empty on every connection."""
+class _UnusableLedger(Exception):
+    """The file cannot show which requests were used, or which proof was valid."""
 
 
 class ReplayLedger:
@@ -61,10 +57,20 @@ class ReplayLedger:
 
     KTP request binding, sections 4 and 6: several requests may share a valid
     proof. One issuer's proof ID must name the same proof in every replay domain.
+
+    ``holds_issuances`` says that the same file journals each proof before it is
+    released. The file must then exist and hold the journal of the proof that is
+    used. If not, the file was lost or replaced, and its reservations with it.
     """
 
-    def __init__(self, database):
+    def __init__(self, database, *, holds_issuances=False):
         self.database = database
+        self.holds_issuances = holds_issuances
+
+    def _connect(self):
+        mode = "rw" if self.holds_issuances else "rwc"
+        uri = f"{ledger_file(self.database).as_uri()}?mode={mode}"
+        return sqlite3.connect(uri, uri=True, timeout=WAIT)
 
     def reserve(
         self,
@@ -77,11 +83,13 @@ class ReplayLedger:
         proof_jti,
     ):
         try:
-            with closing(sqlite3.connect(self.database, timeout=WAIT)) as db, db:
-                if not db.execute("PRAGMA database_list").fetchone()[2]:
-                    raise _NoFile
+            with closing(self._connect()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 self._install(db)
+                if self.holds_issuances:
+                    record = find_issuance(db, issuer, proof_jti)
+                    if record is None or record["reservation_digest"] != proof_digest:
+                        raise _UnusableLedger("the proof was not issued with this file")
                 previous = db.execute(
                     "SELECT request_digest, proof_digest FROM reservations WHERE domain=? AND request_id=?",
                     (replay_domain, request_id),
@@ -108,7 +116,10 @@ class ReplayLedger:
                     ),
                 )
             return "RB_BOUND"
-        except (sqlite3.Error, _ConflictingProofs, _NoFile) as error:
+        except _UnusableLedger as error:
+            _LOG.error("replay ledger is unusable: %s", error)
+            return "RB_REPLAY_STATE"
+        except (sqlite3.Error, RuntimeError, ValueError, KeyError, TypeError) as error:
             _LOG.error("replay ledger is unusable: %s", type(error).__name__)
             return "RB_REPLAY_STATE"
 
@@ -118,7 +129,7 @@ class ReplayLedger:
         names = {name for (name,) in db.execute("SELECT name FROM sqlite_master")}
         guarded = "one_proof_per_id" in names
         if "reservations" in names and not guarded and db.execute(_CONFLICT).fetchone():
-            raise _ConflictingProofs
+            raise _UnusableLedger("one proof ID names two proofs")
         indexes = db.execute("PRAGMA index_list(reservations)").fetchall()
         # Earlier releases allowed one request for each proof ID in a domain.
         earlier = any(origin == "u" for _, _, _, origin, _ in indexes)
@@ -138,6 +149,23 @@ def _is_current(result, now):
     return result.expires_at is not None and (
         result.checked_at <= now < result.expires_at
     )
+
+
+# The example's target enforces one ceiling, and nobody here can supervise.
+_CONSTRAINTS = {
+    "profile": "urn:ktp:profile:geometry-v1-draft",
+    "ceilings": [{"magnitude": "max_calls", "max": 8}],
+}
+
+
+def unmet_condition(result):
+    """Name what a valid result requires that this deployment cannot provide."""
+    if result.supervision != "stable":
+        return "SUPERVISION_UNAVAILABLE"
+    raw = result.tightened_constraints_bytes
+    if raw is None or json.loads(raw) != _CONSTRAINTS:
+        return "CONSTRAINTS_UNSUPPORTED"
+    return None
 
 
 class ReportTarget:
@@ -164,22 +192,15 @@ class ReportTarget:
                 row[0] for row in connection.execute("SELECT request_id FROM report")
             ]
 
-    def _permits(self, result, now):
-        if (
-            result.reason != VALID
-            or result.supervision != "stable"
-            or not _is_current(result, now)
-            or result.association.canonical_request_bytes != self.allowed_request
-        ):
-            return False
-
-        # This target implements only the example's max_calls ceiling.
-        expected_constraints = {
-            "profile": "urn:ktp:profile:geometry-v1-draft",
-            "ceilings": [{"magnitude": "max_calls", "max": 8}],
-        }
-        raw = result.tightened_constraints_bytes
-        return raw is not None and json.loads(raw) == expected_constraints
+    def _refusal(self, result, reading):
+        """Return why a valid result does not permit the write now, or None."""
+        if not reading.healthy:
+            return "CLOCK_UNTRUSTED"
+        if not _is_current(result, reading.time):
+            return "NATIVE_EVALUATION_EXPIRED"
+        if result.association.canonical_request_bytes != self.allowed_request:
+            return "RB_CONTEXT"
+        return unmet_condition(result)
 
     @staticmethod
     def _read(clock, records):
@@ -190,15 +211,11 @@ class ReportTarget:
             return ClockReading(reading.time, False)
         return reading
 
-    def _check_time(self, result, clock, records):
-        """Return ``result``, refused if its time is over, and the reading."""
+    def _check(self, result, clock, records):
+        """Return ``result``, refused if it permits no write now, and the reading."""
         reading = self._read(clock, records)
-        if result.reason == VALID:
-            if not reading.healthy:
-                result = refuse(result, "CLOCK_UNTRUSTED")
-            elif not _is_current(result, reading.time):
-                result = refuse(result, "NATIVE_EVALUATION_EXPIRED")
-        return result, reading
+        reason = self._refusal(result, reading) if result.reason == VALID else None
+        return (result if reason is None else result.refuse(reason)), reading
 
     def dispatch(self, result, *, clock, check_again):
         """Write once, if ``result`` still holds when the write can happen.
@@ -214,13 +231,13 @@ class ReportTarget:
             # Wait for other readers here too. They would delay the commit.
             connection.execute("BEGIN EXCLUSIVE")
             records = [] if self.recorder is None else self.recorder.recover(connection)
-            result, reading = self._check_time(result, clock, records)
+            result, reading = self._check(result, clock, records)
             if result.reason == VALID:
                 # Nothing slow may follow the last reading. The check takes time,
                 # as the wait did, and all of it counts against the expiry.
-                result, reading = self._check_time(check_again(), clock, records)
+                result, reading = self._check(check_again(), clock, records)
             outcome = "denied"
-            if self._permits(result, reading.time):
+            if result.reason == VALID:
                 inserted = connection.execute(
                     """INSERT INTO report (replay_domain, request_id) VALUES (?, ?)
                        ON CONFLICT (replay_domain, request_id) DO NOTHING""",

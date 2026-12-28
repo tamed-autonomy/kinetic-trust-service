@@ -14,6 +14,8 @@ import rfc8785
 
 from kinetic_trust_service import Invocation
 
+from .reply import refusal_reply
+
 _BINDING = {
     "release": "v3.0.0",
     "profile": "ktp-json-jws-v1",
@@ -102,8 +104,15 @@ def _decode(raw, invocation_evidence, binding, *, cross_zone):
     ), envelope.get("decision_carrier")
 
 
-def _response(result):
-    return rfc8785.dumps(
+def _reply(result, request_bytes, *, cross_zone):
+    """Return the status, headers and body for one evaluated action."""
+    if result.supervision == "silent_veto":
+        return refusal_reply(result, request_bytes)
+    if cross_zone:
+        # This acknowledges receipt. The receiving product keeps its verified
+        # local result and owns the dispatch boundary.
+        return 200, {}, rfc8785.dumps({"received": True})
+    body = rfc8785.dumps(
         {
             "supervision": result.supervision,
             "expires_at": result.expires_at,
@@ -119,13 +128,14 @@ def _response(result):
             ),
         }
     )
+    return 200, {}, body
 
 
 def exercise_authenticated_transport(
     invocation, *, evaluate, invocation_evidence, carrier=None
 ):
     """Evaluate over loopback mTLS using a locally configured artifact mapping."""
-    results = []
+    results, replies = [], []
     requests_received = 0
     cross_zone = carrier is not None
     binding = dict(_BINDING)
@@ -137,11 +147,6 @@ def exercise_authenticated_transport(
             decision_media_type="application/jose",
             response_contract="reference-receipt-v1",
         )
-
-    def response_for(result):
-        # The cross-zone response acknowledges receipt. The receiving product
-        # retains its verified local result and owns the dispatch boundary.
-        return rfc8785.dumps({"received": True}) if cross_zone else _response(result)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -178,9 +183,14 @@ def exercise_authenticated_transport(
                 else evaluate(candidate)
             )
             results.append(result)
-            response = response_for(result)
-            self.send_response(200)
+            replies.append(
+                _reply(result, candidate.request_bytes, cross_zone=cross_zone)
+            )
+            status, headers, response = replies[-1]
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
+            for name, value in headers.items():
+                self.send_header(name, value)
             self.send_header("Content-Length", str(len(response)))
             self.end_headers()
             self.wfile.write(response)
@@ -259,18 +269,16 @@ def exercise_authenticated_transport(
                         envelope, decision_carrier=invocation.compact_proof
                     )
                     if (
-                        post(rfc8785.dumps(wrong_carrier))[0] != 200
+                        post(rfc8785.dumps(wrong_carrier))[0] == 200
                         or len(results) != 1
                     ):
                         raise RuntimeError(
-                            "wrong-purpose carrier did not reach verification"
+                            "wrong-purpose carrier was not refused by verification"
                         )
                 status, body = post(rfc8785.dumps(envelope))
-                if (
-                    status != 200
-                    or len(results) != (2 if cross_zone else 1)
-                    or body != response_for(results[-1])
-                ):
+                if len(results) != (2 if cross_zone else 1):
+                    raise RuntimeError("authenticated request was not evaluated")
+                if (status, body) != (replies[-1][0], replies[-1][2]):
                     raise RuntimeError(
                         "authenticated response differs from the evaluated artifacts"
                     )

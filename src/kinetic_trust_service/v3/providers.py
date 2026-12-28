@@ -8,6 +8,9 @@ from kinetic_trust_library import ValidationError
 # A boundary reading must outlast any proof that relies on it.
 _BOUNDARY_SECONDS = 10
 
+# Every action of this fixture can affect these parties outside the zone.
+AFFECTED_OUTSIDE = ("customer",)
+
 
 def install_sources(inputs, algorithm, digest, read):
     deployment = inputs["deployment"]
@@ -29,7 +32,7 @@ def install_sources(inputs, algorithm, digest, read):
         subject=operation["actor"],
         subject_class="guarantor",
         resource=operation["resource"],
-        affected_outside_classes=["customer"],
+        affected_outside_classes=list(AFFECTED_OUTSIDE),
         authority_within_limits=True,
         resolved_resources={operation["resource"]: [operation["resource"]]},
         enclosing_resolved_resources=None,

@@ -8,6 +8,8 @@ from pathlib import Path
 
 import rfc8785
 
+from .account import known
+
 # How many seconds to wait for a locked database. A dispatch holds both of its
 # databases while it checks the action again, so others can wait for a while.
 WAIT = 30
@@ -27,7 +29,231 @@ _RECORD_TABLE = """
         record_bytes BLOB NOT NULL
     )
 """
+_ISSUANCE_TABLE = _RECORD_TABLE.replace("flight_record", "issuance_record")
+# Finds the record of an issued proof without reading the whole journal.
+_ISSUED_PROOFS = """
+    CREATE TABLE IF NOT EXISTS issued_proofs (
+        issuer TEXT NOT NULL,
+        proof_id TEXT NOT NULL,
+        sequence INTEGER NOT NULL,
+        PRIMARY KEY (issuer, proof_id)
+    )
+"""
 _SCHEMA = "SELECT type, name, tbl_name, sql FROM main.sqlite_master ORDER BY name"
+
+
+def ledger_file(database):
+    """Return the path of a replay database, which must be a file.
+
+    SQLite would start any other database empty on each connection.
+    """
+    if str(database) in ("", ".", ":memory:"):
+        raise ValueError("the replay database must be a file")
+    return Path(database).resolve()
+
+
+def _append(connection, table, fields):
+    """Add one record to a chain and return its sequence and digest."""
+    previous = connection.execute(
+        f"SELECT sequence, record_digest FROM {table} ORDER BY sequence DESC LIMIT 1"
+    ).fetchone()
+    sequence, previous_digest = (
+        (1, None) if previous is None else (previous[0] + 1, previous[1])
+    )
+    raw = rfc8785.dumps(
+        {"sequence": sequence, "previous_digest": previous_digest, **fields}
+    )
+    digest = _digest(raw)
+    connection.execute(
+        f"INSERT INTO {table} VALUES (?, ?, ?, ?)",
+        (sequence, previous_digest, digest, raw),
+    )
+    return sequence, digest
+
+
+def _read_chain(connection, table, name):
+    """Return every record and the newest digest, or raise if the chain is broken."""
+    records, previous = [], None
+    for sequence, previous_digest, digest, raw in connection.execute(
+        f"SELECT sequence, previous_digest, record_digest, record_bytes FROM {table} ORDER BY sequence"
+    ):
+        record = json.loads(raw)
+        if (
+            sequence != len(records) + 1
+            or previous_digest != previous
+            or record["sequence"] != sequence
+            or record["previous_digest"] != previous
+            or digest != _digest(raw)
+            or rfc8785.dumps(record) != raw
+        ):
+            raise RuntimeError(f"{name} integrity check failed")
+        records.append(record)
+        previous = digest
+    return records, previous
+
+
+def _digest(raw):
+    return None if raw is None else "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def _proof_digest(proof):
+    """A substitute can hold text that is no compact proof and has no digest."""
+    if type(proof) is not str or not proof or not proof.isascii():
+        return None
+    return _digest(proof.encode("ascii"))
+
+
+def _facts(account, *, denied):
+    """Repeat what is known about the action. An unknown value stays null."""
+    return {
+        "agent": account.agent,
+        "action": account.action,
+        "resource": account.resource,
+        "action_risk": account.action_risk,
+        "e_trust": account.e_trust,
+        "live_e_trust": account.live_e_trust,
+        "soul_constraints": account.soul_constraints,
+        # KTP deployment profile, Boundary: a denial records the declared route.
+        "review_routes": account.review_routes if denied else [],
+    }
+
+
+class ProofIdReused(ValueError):
+    """The issuer already issued another proof with this ID."""
+
+
+def find_issuance(connection, issuer, proof_id):
+    """Return the record of the proof that was issued with this ID, or None.
+
+    This checks that one record only, however long the journal is, because it runs
+    while the shared ledger is locked. ``IssuanceJournal.recover`` checks them all.
+    """
+    found = connection.execute(
+        """SELECT record_digest, record_bytes
+           FROM issued_proofs JOIN issuance_record USING (sequence)
+           WHERE issuer=? AND proof_id=?""",
+        (issuer, proof_id),
+    ).fetchone()
+    if found is None:
+        return None
+    digest, raw = found
+    record = json.loads(raw)
+    if digest != _digest(raw) or _issued_proof(record) != (issuer, proof_id):
+        raise RuntimeError("Issuance journal integrity check failed")
+    return record
+
+
+def _issued_proof(record):
+    """Name the proof that a record shows as issued, or None if it was refused."""
+    if record["outcome"] != "issued":
+        return None
+    return record["issuer"], record["proof_id"]
+
+
+class IssuanceJournal:
+    """Record every proof that was issued or refused, in the replay database.
+
+    The chain shows edits and gaps. It cannot show that the newest records were
+    removed, so the replay database needs the same separate custody as an anchor.
+
+    An issuance or a reservation reads one record, so it stays fast in a long
+    journal. Only ``recover`` checks the whole chain. Run it regularly.
+    """
+
+    def __init__(self, database):
+        self.database = ledger_file(database)
+
+    def record(
+        self,
+        account,
+        *,
+        operation,
+        reading,
+        outcome,
+        reason,
+        issuer,
+        proof_id,
+        compact_proof,
+        reservation_digest,
+        expires_at,
+    ):
+        """Commit one record. Release a proof only after this returns.
+
+        ``reservation_digest`` is the digest of an issued proof as the request
+        binding computes it. The replay ledger reserves the proof under it.
+
+        KTP request binding, section 4: one issuer's proof ID names one proof. A
+        second proof with an ID that was issued raises, and is not recorded.
+        """
+        with (
+            closing(sqlite3.connect(self.database, timeout=WAIT)) as connection,
+            connection,
+        ):
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(_ISSUANCE_TABLE)
+            connection.execute(_ISSUED_PROOFS)
+            issued = outcome == "issued"
+            if issued and find_issuance(connection, issuer, proof_id) is not None:
+                raise ProofIdReused("this proof ID already names another proof")
+            sequence, _ = _append(
+                connection,
+                "issuance_record",
+                {
+                    "request_id": operation["request_id"],
+                    "replay_domain": known(operation.get("replay_domain")),
+                    "recorded_at": reading.time,
+                    "clock_healthy": reading.healthy,
+                    "outcome": outcome,
+                    "reason": reason,
+                    "issuer": issuer,
+                    "proof_id": proof_id,
+                    "expires_at": expires_at,
+                    "proof_digest": _proof_digest(compact_proof),
+                    "reservation_digest": reservation_digest,
+                    **_facts(account, denied=not issued),
+                },
+            )
+            if issued:
+                connection.execute(
+                    "INSERT INTO issued_proofs VALUES (?, ?, ?)",
+                    (issuer, proof_id, sequence),
+                )
+
+    def recover(self):
+        """Return every record, or raise if the journal was altered."""
+        uri = self.database.as_uri() + "?mode=rw"
+        with closing(sqlite3.connect(uri, uri=True, timeout=WAIT)) as connection:
+            # Both tables are created with the first record.
+            tables = connection.execute(
+                """SELECT name FROM sqlite_master
+                   WHERE name IN ('issuance_record', 'issued_proofs')"""
+            ).fetchall()
+            if not tables:
+                return []
+            if len(tables) == 1:
+                raise RuntimeError(
+                    "Issuance journal integrity check failed on a missing table"
+                )
+            try:
+                return self._recover(connection)
+            except (ValueError, KeyError, TypeError) as error:
+                raise RuntimeError(
+                    "Issuance journal integrity check failed on an unreadable record"
+                ) from error
+
+    @staticmethod
+    def _recover(connection):
+        connection.execute("BEGIN")
+        records, _ = _read_chain(connection, "issuance_record", "Issuance journal")
+        expected = [
+            (*proof, record["sequence"])
+            for record in records
+            if (proof := _issued_proof(record)) is not None
+        ]
+        indexed = connection.execute("SELECT * FROM issued_proofs ORDER BY sequence")
+        if list(indexed) != expected:
+            raise RuntimeError("Issuance journal integrity check failed on its index")
+        return records
 
 
 class _Connection(sqlite3.Connection):
@@ -50,7 +276,7 @@ class FlightRecorder:
     """
 
     def __init__(self, anchor):
-        self.anchor = Path(anchor).resolve()
+        self.anchor = ledger_file(anchor)
 
     def connect(self, database, *, create=True):
         """Open the target with its anchor attached to the same transactions."""
@@ -92,23 +318,18 @@ class FlightRecorder:
 
     def record(self, connection, result, *, operation, reading, outcome):
         """Append one decision. Call ``recover`` first, in the same transaction."""
-        previous = connection.execute(
-            "SELECT sequence, record_digest FROM flight_record ORDER BY sequence DESC LIMIT 1"
-        ).fetchone()
-        sequence, previous_digest = (
-            (1, None) if previous is None else (previous[0] + 1, previous[1])
-        )
         association = result.association
         carrier = association.carrier_binding
-        raw = rfc8785.dumps(
+        head = _append(
+            connection,
+            "flight_record",
             {
-                "sequence": sequence,
-                "previous_digest": previous_digest,
                 "request_id": operation["request_id"],
                 "replay_domain": operation["replay_domain"],
                 "recorded_at": reading.time,
                 "clock_healthy": reading.healthy,
                 "reason": result.reason,
+                "proof_reason": association.proof_reason,
                 "supervision": result.supervision,
                 "expires_at": result.expires_at,
                 "outcome": outcome,
@@ -117,22 +338,19 @@ class FlightRecorder:
                     if result.checks_not_installed is None
                     else list(result.checks_not_installed)
                 ),
-                "request_digest": self._digest(association.canonical_request_bytes),
-                "proof_digest": self._proof_digest(association.compact_proof),
+                "request_digest": _digest(association.canonical_request_bytes),
+                "proof_digest": _proof_digest(association.compact_proof),
                 "geometry": self._text(result.canonical_geometry_bytes),
                 "constraints": self._text(result.tightened_constraints_bytes),
                 "carrier": None if carrier is None else carrier.compact_carrier,
-            }
-        )
-        connection.execute(
-            "INSERT INTO flight_record VALUES (?, ?, ?, ?)",
-            (sequence, previous_digest, self._digest(raw), raw),
+                **_facts(result.account, denied=outcome != "appended"),
+            },
         )
         connection.execute(
             """INSERT INTO anchor.flight_head VALUES (?, ?, ?)
                ON CONFLICT (target) DO UPDATE SET
                sequence=excluded.sequence, record_digest=excluded.record_digest""",
-            (connection.target, sequence, self._digest(raw)),
+            (connection.target, *head),
         )
 
     def recover(self, connection):
@@ -144,30 +362,18 @@ class FlightRecorder:
 
     def _recover(self, connection):
         self._check_schema(connection)
-        previous = None
-        records, committed = [], set()
-        for sequence, previous_digest, digest, raw in connection.execute(
-            "SELECT sequence, previous_digest, record_digest, record_bytes FROM flight_record ORDER BY sequence"
-        ):
-            record = json.loads(raw)
-            if (
-                sequence != len(records) + 1
-                or previous_digest != previous
-                or record["sequence"] != sequence
-                or record["previous_digest"] != previous
-                or digest != self._digest(raw)
-                or rfc8785.dumps(record) != raw
-            ):
-                raise RuntimeError("Flight Recorder integrity check failed")
+        records, newest = _read_chain(connection, "flight_record", "Flight Recorder")
+        committed = set()
+        for record in records:
             if record["outcome"] == "appended":
                 key = (record["replay_domain"], record["request_id"])
                 if key in committed:
                     raise RuntimeError("Flight Recorder contains duplicate effects")
                 committed.add(key)
-            records.append(record)
-            previous = digest
-        self._check_anchor(connection, (len(records), previous) if records else None)
-        actual = list(connection.execute("SELECT replay_domain, request_id FROM report"))
+        self._check_anchor(connection, (len(records), newest) if records else None)
+        actual = list(
+            connection.execute("SELECT replay_domain, request_id FROM report")
+        )
         if len(actual) != len(committed) or set(actual) != committed:
             raise RuntimeError("Flight Recorder does not match the target")
         return records
@@ -192,14 +398,3 @@ class FlightRecorder:
     @staticmethod
     def _text(raw):
         return None if raw is None else raw.decode("utf-8")
-
-    @classmethod
-    def _proof_digest(cls, proof):
-        """A substitute can hold text that is no compact proof and has no digest."""
-        if type(proof) is not str or not proof or not proof.isascii():
-            return None
-        return cls._digest(proof.encode("ascii"))
-
-    @staticmethod
-    def _digest(raw):
-        return None if raw is None else "sha256:" + hashlib.sha256(raw).hexdigest()

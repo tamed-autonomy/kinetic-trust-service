@@ -20,14 +20,14 @@ packages**. None of them means the `kinetic-trust-service` package.
 | Reserve each request once, and hold each proof ID to one proof, in durable state shared by every receiver | [evaluation: Flow, step 7][evaluation] | `ReplayLedger`, one SQLite file for every replay domain that one authority covers |
 | Intercept every protected request and refuse it unless a current decision allows it | [usage: Installed graph][usage] | `ReportTarget` checks one kind of write |
 | Commit the effect only while its grant, constraints and deadline still hold | [usage: release checks][usage] | `ReportTarget` locks its database, evaluates the action again, reads the clock, checks supervision, constraints and deadline, and writes in the same SQLite transaction. The grant is a fixture. |
-| Record every decision, including refusals and source outages | [evaluation: Source outages][evaluation] | `FlightRecorder`, for decisions at dispatch. A refused issuance raises `IssuanceFailure` and is not recorded. |
+| Record every decision, including refusals and source outages | [evaluation: Source outages][evaluation] | `FlightRecorder`, for decisions at dispatch. `IssuanceJournal`, for every proof that was issued or refused. |
 | Name the optional checks that were not installed | [evaluation: Checks that were not installed][evaluation] | `checks_not_installed` in each flight record |
 | Keep the newest record digest where the recorded system cannot change it | [KTP-AUDIT, Tamper Detection][audit] | An anchor in the replay database. Production needs separate custody. |
 | Retain, query and lawfully erase records | [KTP-AUDIT][audit] | Not shown |
 | Store evidence data keys durably, and append signed evidence to the archive | [evaluation: Producing encrypted evidence][evaluation] | Not shown |
 | Reserve sponsor capital across every zone, and supply each sponsor's identity level and other commitments | [usage: Person Root clarification][usage], [evaluation: Sponsorship admission][evaluation] | Not shown. The example agent has no sponsor. |
 | Open, persist and close breach and reconciliation records | [evaluation: Repair and re-entry records][evaluation] | Not shown |
-| Serve the review routes for affected parties | [evaluation: boundary][evaluation] | Not shown |
+| Serve the review routes for affected parties | [evaluation: boundary][evaluation] | Each denial records the declared route. Serving it is not shown. |
 | Deliver hand-backs: escrow, retry, escalation, acknowledgment, and recording failures | [evaluation: Registered hand-back records][evaluation] | Not shown |
 | Consume single-use grants and fence leases when committing | [evaluation: Conditional Clear][evaluation] | Not shown |
 | Reserve and reconcile effect budgets, and record what the target observed | [usage: effect budget][usage] | Not shown |
