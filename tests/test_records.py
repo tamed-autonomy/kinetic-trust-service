@@ -11,7 +11,7 @@ from unittest.mock import patch
 import rfc8785
 from kinetic_trust_library import ValidationError
 
-from kinetic_trust_service.v3 import local
+from kinetic_trust_service.v3 import flight_recorder, local
 from tests.test_local_v3 import LocalCase, history
 
 AGENT = "agent:guarantor:7gen:optimized:a1b2c3d4"
@@ -150,6 +150,28 @@ class DispatchRecordTests(LocalCase):
                 review_routes=ROUTES,
             )
 
+    def test_live_reading_that_cannot_be_repeated_is_an_evaluation_error(self):
+        """The account of the error must not fail on the same reading."""
+
+        def defect(core):
+            if core is not None:
+                raise LookupError("private evidence")
+            return []
+
+        action = self.action()
+        with (
+            patch("kinetic_trust_service.v3.account._soul_constraints", defect),
+            self.assertLogs("kinetic_trust_service.v3", "ERROR") as logged,
+        ):
+            self.record(
+                action,
+                outcome="denied",
+                reason="EVALUATION_ERROR",
+                live_e_trust=None,
+                review_routes=ROUTES,
+            )
+        self.assertNotIn("private", logged.output[0])
+
     def test_late_write_keeps_the_evaluated_facts(self):
         class Late(local.SimulatedClock):
             """Move on after the receiver has read the time once."""
@@ -252,13 +274,97 @@ class IssuanceRecordTests(LocalCase):
             (audience, ValidationError, "EVIDENCE_INVALID"),
             (enclosure, local.UnsupportedDeployment, "UNSUPPORTED_DEPLOYMENT"),
             (lambda p: p.pop("human_profile"), KeyError, "ISSUANCE_ERROR"),
+            (lambda p: p.pop("proof_id"), KeyError, "ISSUANCE_ERROR"),
         ):
             with self.subTest(reason=reason):
                 original = deepcopy(self.profile)
                 change(self.profile)
                 self.refused(reason, error=error, proof_digest=None, e_trust=None)
                 self.profile = original
-        self.assertEqual(len(self.recover_issuances()), 3)
+        self.assertEqual(len(self.recover_issuances()), 4)
+
+    def test_mistakes_in_what_a_record_repeats(self):
+        """The record says what it can. An unreadable value stays null."""
+
+        def boundary(value):
+            def change(profile):
+                profile["deployment"]["boundary"] = value
+
+            return change
+
+        def party(**changes):
+            def change(profile):
+                parties = profile["deployment"]["boundary"]["affected_outside"]
+                parties[0] = {**parties[0], **changes}
+                for name in [name for name in changes if changes[name] is None]:
+                    del parties[0][name]
+
+            return change
+
+        def without(name):
+            return lambda profile: profile["operation"].pop(name)
+
+        nowhere = [{"class": "customer", "review_route": None}]
+        for name, change, expected in (
+            ("no boundary", boundary(None), {"review_routes": nowhere}),
+            ("boundary", boundary(1), {"review_routes": nowhere}),
+            (
+                "no parties",
+                boundary({"affected_outside": 1}),
+                {"review_routes": nowhere},
+            ),
+            ("party", boundary({"affected_outside": [1]}), {"review_routes": nowhere}),
+            ("no route", party(review_route=None), {"review_routes": nowhere}),
+            ("no class", party(**{"class": None}), {"review_routes": nowhere}),
+            ("route", party(review_route=[1]), {"review_routes": nowhere}),
+            ("deployment", lambda p: p.pop("deployment"), {"review_routes": nowhere}),
+            ("class", lambda p: p.pop("action_class"), {"review_routes": ROUTES}),
+            ("actor", without("actor"), {"agent": None}),
+            ("resource", without("resource"), {"resource": None}),
+            ("domain", without("replay_domain"), {"replay_domain": None}),
+            (
+                "surrogate",
+                lambda p: p["operation"].update(resource="\ud800"),
+                {"resource": None},
+            ),
+        ):
+            with self.subTest(mistake=name):
+                original = deepcopy(self.profile)
+                change(self.profile)
+                before = len(self.recover_issuances()) if self.ledger.exists() else 0
+                with self.assertRaises(Exception):
+                    self.action()
+                self.profile = original
+                records = self.recover_issuances()
+                self.assertEqual(len(records), before + 1)
+                record = records[-1]
+                self.assertEqual(
+                    {key: record[key] for key in ("request_id", "outcome", *expected)},
+                    {"request_id": "operation-1", "outcome": "refused", **expected},
+                )
+
+    def test_a_reading_that_cannot_be_recorded_is_recorded_without_it(self):
+        def defect(core):
+            if core is not None:
+                raise LookupError("private evidence")
+            return []
+
+        with patch("kinetic_trust_service.v3.account._soul_constraints", defect):
+            record = self.refused("ISSUANCE_ERROR", error=LookupError, e_trust=None)
+        self.assertNotIn("private", json.dumps(record))
+
+    def test_attempt_without_a_request_id_is_not_recorded(self):
+        for change in (
+            lambda operation: operation.pop("request_id"),
+            lambda operation: operation.update(request_id=1),
+            lambda operation: operation.update(request_id="\ud800"),
+        ):
+            original = deepcopy(self.profile)
+            change(self.profile["operation"])
+            with self.assertRaises((KeyError, ValueError)):
+                self.action()
+            self.profile = original
+        self.assertFalse(self.ledger.exists())
 
     def test_missing_threshold_tools(self):
         options = dict(oracle=local.LocalOracle(3, clock=self.clock))
@@ -302,10 +408,77 @@ class IssuanceRecordTests(LocalCase):
             db.execute(
                 "UPDATE issuance_record SET record_bytes=? WHERE sequence=1", (altered,)
             )
-        with self.assertRaisesRegex(RuntimeError, "integrity"):
+        with self.assertRaisesRegex(RuntimeError, "Issuance journal integrity"):
             self.recover_issuances()
-        with self.assertRaisesRegex(RuntimeError, "integrity"):
-            self.action("three")
+
+    def test_altered_record_of_a_proof_stops_the_reuse_of_its_id(self):
+        self.action("one")
+        with closing(sqlite3.connect(self.ledger)) as db, db:
+            db.execute("UPDATE issuance_record SET record_bytes='[]'")
+        with self.assertRaises((RuntimeError, TypeError)):
+            self.action("one")
+
+    def test_unreadable_journal_is_an_integrity_failure(self):
+        self.action("one")
+        for raw in (b"{}", b"[]", b"{", b"\xff", b"1"):
+            with closing(sqlite3.connect(self.ledger)) as db, db:
+                db.execute("UPDATE issuance_record SET record_bytes=?", (raw,))
+            with (
+                self.subTest(raw=raw),
+                self.assertRaisesRegex(RuntimeError, "Issuance journal integrity"),
+            ):
+                self.recover_issuances()
+
+    def test_journal_and_its_index_must_name_the_same_proofs(self):
+        self.action("one")
+        for change in (
+            "DELETE FROM issued_proofs",
+            "INSERT INTO issued_proofs VALUES ('urn:other', 'proof-x', 1)",
+        ):
+            with closing(sqlite3.connect(self.ledger)) as db, db:
+                kept = db.execute("SELECT * FROM issued_proofs").fetchall()
+                db.execute(change)
+            with (
+                self.subTest(change=change),
+                self.assertRaisesRegex(RuntimeError, "Issuance journal integrity"),
+            ):
+                self.recover_issuances()
+            with closing(sqlite3.connect(self.ledger)) as db, db:
+                db.execute("DELETE FROM issued_proofs")
+                db.executemany("INSERT INTO issued_proofs VALUES (?, ?, ?)", kept)
+        self.assertEqual(len(self.recover_issuances()), 1)
+
+    def test_a_long_journal_does_not_slow_issuance_or_dispatch(self):
+        """Both hold the ledger that every receiver shares."""
+        read = []
+        digest = flight_recorder._digest
+
+        def counted(raw):
+            read.append(raw)
+            return digest(raw)
+
+        def cost(name):
+            read.clear()
+            with patch.object(flight_recorder, "_digest", counted):
+                action = self.action(name)
+                self.assertTrue(
+                    action.dispatch(self.root / f"{name}.sqlite").dispatched
+                )
+            return len(read)
+
+        few = cost("few")
+        for n in range(20):
+            self.action(f"more-{n}")
+        self.assertEqual(cost("many"), few)
+
+    def test_ledger_must_be_a_file(self):
+        for database in (":memory:", ""):
+            with (
+                self.subTest(database=database),
+                self.assertRaisesRegex(ValueError, "file"),
+            ):
+                self.ledger = database
+                self.action()
 
     def test_no_proof_is_released_without_its_record(self):
         self.ledger.write_bytes(b"not a database" * 100)

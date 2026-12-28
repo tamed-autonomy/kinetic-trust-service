@@ -7,6 +7,8 @@ from decimal import Decimal
 import rfc8785
 from kinetic_trust_library.v3.trust_tier import classify_trust_tier, tier_allows_action
 
+from .account import known
+
 __all__ = ["refusal_reply"]
 
 
@@ -69,7 +71,6 @@ _POLICY = _Kind(
     "Check the request and its evidence, then request a new evaluation.",
 )
 _KINDS = {
-    "RB_PROOF": _INVALID_PROOF,
     "RB_GATE": _SOVEREIGNTY,
     "SOVEREIGNTY_CONSTRAINT": _SOVEREIGNTY,
     "SOVEREIGNTY_UNDETERMINED": _SOVEREIGNTY,
@@ -101,8 +102,7 @@ def _asked_for(request_bytes):
         request = None
     if type(request) is not dict:
         return None, None
-    values = request.get("request_id"), request.get("operation")
-    return tuple(value if type(value) is str else None for value in values)
+    return known(request.get("request_id")), known(request.get("operation"))
 
 
 def refusal_reply(decision, request_bytes):
@@ -114,10 +114,12 @@ def refusal_reply(decision, request_bytes):
     The body never holds the internal reason, which is evidence for the record.
     """
     account = decision.account
-    if decision.association.compact_proof:
-        kind = _KINDS.get(decision.reason, _POLICY)
-    else:
+    if not decision.association.compact_proof:
         kind = _MISSING_PROOF
+    elif decision.proof_is_invalid:
+        kind = _INVALID_PROOF
+    else:
+        kind = _KINDS.get(decision.reason, _POLICY)
     trust = _current_trust(account, proof_is_current=kind.status != 401)
     tier = None if trust is None else classify_trust_tier(Decimal(str(trust)))
     if decision.reason == "SOFTWARE_TIER_RESTRICTED" and (
@@ -126,7 +128,6 @@ def refusal_reply(decision, request_bytes):
         # KTP-ENFORCE, Veto Evaluation Order: the tier comes before A <= E.
         kind = _TIER
     request_id, action = _asked_for(request_bytes)
-    same = (request_id, action) == (account.request_id, account.action)
     details = {
         "action": action,
         "tier": tier,
@@ -136,8 +137,12 @@ def refusal_reply(decision, request_bytes):
     # KTP hand-back, section 4.4: numbers may be withheld where it is declared.
     if not account.hand_back:
         details |= {
-            # Nobody classified the risk of another action.
-            "action_risk": account.action_risk if same else None,
+            # Nobody classified the risk of a request that differs in any way.
+            "action_risk": (
+                account.action_risk
+                if request_bytes == account.classified_request
+                else None
+            ),
             "e_trust": trust,
             # Library does not compute trust velocity. Null means unavailable.
             "de_dt": None,

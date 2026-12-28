@@ -114,7 +114,10 @@ class SubstitutionTests(LocalCase):
         changed = replace(
             action.invocation, compact_proof=other.invocation.compact_proof
         )
+        # A crossing carries its geometry in the signed carrier, never beside it.
+        beside = replace(action.invocation, geometry_body_bytes=b"{}")
         for name, altered, reason in (
+            ("geometry", replace(action, invocation=beside), "DG_BINDING"),
             ("carrier", replace(action, _carrier=other._carrier), "RB_CARRIER"),
             ("proof", replace(action, invocation=changed), "RB_DIGEST"),
         ):
@@ -125,6 +128,14 @@ class SubstitutionTests(LocalCase):
                     (record["request_id"], record["reason"]), ("issued", reason)
                 )
         self.assertTrue(action.dispatch(self.target).dispatched)
+
+    def test_a_clock_that_turns_malformed_is_refused_and_recorded(self):
+        action = self.action()
+        self.clock.read = lambda: None
+        with self.assertLogs("kinetic_trust_service.v3", "WARNING"):
+            outcome = action.dispatch(self.target)
+        self.assertEqual((outcome.dispatched, outcome.reason), (False, "RB_PROOF"))
+        self.assertEqual(self.recover()[-1]["reason"], outcome.reason)
 
 
 class EvaluationErrorTests(LocalCase):

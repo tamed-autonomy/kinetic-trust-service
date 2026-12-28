@@ -66,7 +66,8 @@ class ForwardClock:
     """Read another clock, and trust it only while it moves forward.
 
     KTP-ENFORCE forbids a rollback from restoring expired authority. A clock that
-    fails, or reads earlier than it already has, is unhealthy.
+    fails, answers with something other than a reading, or reads earlier than it
+    already has, is unhealthy.
     """
 
     def __init__(self, clock):
@@ -78,12 +79,13 @@ class ForwardClock:
         with self._lock:
             try:
                 reading = self._clock.read()
+                now, healthy = reading.time, reading.healthy
             except Exception as error:
                 _LOG.warning("clock is unavailable: %s", type(error).__name__)
                 return ClockReading(self._latest, False)
-            if type(reading.time) is not int:
+            if type(now) is not int:
                 return ClockReading(self._latest, False)
-            if reading.healthy is not True or reading.time < self._latest:
-                return ClockReading(reading.time, False)
-            self._latest = reading.time
-            return reading
+            if healthy is not True or now < self._latest:
+                return ClockReading(now, False)
+            self._latest = now
+            return ClockReading(now, True)

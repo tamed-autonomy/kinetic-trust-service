@@ -31,10 +31,11 @@ from kinetic_trust_library.v3.request_association import (
     InstalledRequestAssociationVerifier,
     RequestContextFailure,
 )
+from kinetic_trust_library.v3.request_binding import digest_complete_proof
 
 from kinetic_trust_service import Invocation, evaluate_invocation
 
-from .account import Accounts, classified_risk
+from .account import Accounts, classified_risk, known
 from .clock import Clock, SimulatedClock, SystemClock
 from .decision import VALID, decide, decide_error
 from .flight_recorder import FlightRecorder, IssuanceJournal, ProofIdReused
@@ -64,6 +65,11 @@ _LOG = logging.getLogger("kinetic_trust_service.v3")
 _PROOF_SECONDS = 8
 _EVALUATION_SECONDS = 6
 _PARTICIPATION_SECONDS = 5
+
+# Library's last stage of proof verification. A proof that reaches it passed every
+# check: signature, issuer, audience, time, schema and root. After that, only the
+# Soul gate that it carries can still refuse the action.
+_FULLY_VERIFIED = 8
 
 
 class IssuanceFailure(ValueError):
@@ -130,6 +136,13 @@ class PendingAction:
 
     def _send(self):
         """Evaluate over transport, which has to deliver the action and its reply."""
+        if (
+            self._carrier is not None
+            and self.invocation.geometry_body_bytes is not None
+        ):
+            # A crossing has no place for this field, so the receiver would see
+            # the real request and reserve it. Judge the substitute here instead.
+            return self._check_again()
         try:
             result = exercise_authenticated_transport(
                 self.invocation,
@@ -186,7 +199,7 @@ def _verified_claims(association, issued):
     verified = association.proof_verification
     if verified is None:
         return None
-    if verified.stage == 8:
+    if verified.stage == _FULLY_VERIFIED:
         return json.loads(verified.authenticated_payload_bytes)["ktp"]
     if verified.reason == "TP_TIME" and association.compact_proof == issued.compact:
         return json.loads(issued.payload_bytes)["ktp"]
@@ -336,23 +349,25 @@ class _Attempt:
 
     def __init__(self, inputs, journal, oracle):
         self.operation = inputs["operation"]
+        if known(self.operation["request_id"]) is None:
+            raise ValueError("the operation has no readable request ID")
+        self.algorithm = "sha384" if oracle.level == 3 else "sha256"
         self.reading = oracle.clock.read()
         self.recorded = False
         self._accounts = Accounts(
             self.operation,
-            inputs["action_class"],
-            inputs["deployment"],
+            inputs.get("action_class"),
+            inputs.get("deployment"),
             AFFECTED_OUTSIDE,
         )
         self._journal = journal
         self._issuer = oracle.issuer
-        self._proof_id = inputs["proof_id"]
+        self._proof_id = known(inputs.get("proof_id"))
 
     def account(self, **known):
         return self._accounts.of(**known)
 
     def record(self, outcome, reason, *, core=None, issued=None):
-        self.recorded = True
         payload = None if issued is None else json.loads(issued.payload_bytes)
         claims = None if payload is None else payload["ktp"]
         self._journal.record(
@@ -364,8 +379,14 @@ class _Attempt:
             issuer=self._issuer,
             proof_id=self._proof_id,
             compact_proof=None if issued is None else issued.compact,
+            reservation_digest=(
+                digest_complete_proof(issued.compact, algorithm=self.algorithm)
+                if outcome == "issued"
+                else None
+            ),
             expires_at=None if payload is None else payload["exp"],
         )
+        self.recorded = True
 
     def refused(self, reason, message, **known):
         self.record("refused", reason, **known)
@@ -386,6 +407,8 @@ def _issue(
     record, refused = attempt.record, attempt.refused
     if not attempt.reading.healthy:
         raise refused("CLOCK_UNTRUSTED", "proof issuance requires a healthy clock")
+    if known(inputs["action_class"]) is None:
+        raise UnsupportedDeployment("The profile names no action class")
     deployment = inputs["deployment"]
     if "enclosure" in deployment:
         raise UnsupportedDeployment(
@@ -400,7 +423,7 @@ def _issue(
     level = oracle.level
     if level == 3 and (cross_zone or frost_tools is None):
         raise UnsupportedDeployment("Level 3 requires local geometry and 3-of-5 FROST")
-    algorithm = "sha384" if level == 3 else "sha256"
+    algorithm = attempt.algorithm
     operation = inputs["operation"]
     readiness = install_readiness(inputs, level, algorithm, now)
     pv, signer, kid = oracle.install(operation, algorithm)
@@ -615,19 +638,44 @@ def _issue(
         )
 
     # The risk that the proof request carries is known, whatever else fails.
-    account = partial(attempt.account, action_risk=actual["demand"]["value"])
+    account = partial(
+        attempt.account,
+        action_risk=actual["demand"]["value"],
+        classified_request=actual_bytes,
+    )
 
-    def fail(received, error, reason, **known):
-        return decide_error(received, error, reason, account(**known))
+    def fail(received, error, reason, *, core=None):
+        try:
+            facts = account(core=core)
+        except Exception:
+            # The live reading can be the very thing that failed. It stays unknown.
+            facts = account()
+        return decide_error(received, error, reason, facts)
+
+    def proof_is_invalid(association, reading):
+        """Judge the proof itself, even if something else was refused before it."""
+        verified = association.proof_verification
+        if verified is None and association.compact_proof:
+            verified = pv.verify(
+                association.compact_proof,
+                now=reading.time,
+                clock_healthy=reading.healthy,
+            )
+        return verified is not None and verified.stage != _FULLY_VERIFIED
 
     def receive(received, signed_carrier=None, *, reserved=False):
         substituted = received != invocation or signed_carrier != carrier
         reserve = not substituted and not reserved
         live = _LiveSoftware(software)
         try:
-            result = evaluate(received, signed_carrier, live, clock.read(), reserve)
+            reading = clock.read()
+            result = evaluate(received, signed_carrier, live, reading, reserve)
             claims = _verified_claims(result.association, issued)
-            decision = decide(result, account(claims=claims, core=live.core))
+            decision = decide(
+                result,
+                account(claims=claims, core=live.core),
+                proof_is_invalid=proof_is_invalid(result.association, reading),
+            )
         except Exception as error:
             return fail(received, error, "EVALUATION_ERROR", core=live.core)
         if decision.reason != VALID:

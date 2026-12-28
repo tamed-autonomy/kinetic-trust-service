@@ -47,11 +47,22 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   a callback returning an `Observation` with raw action history, and one durable
   SQLite replay database. Every receiver and every replay domain under one
   authority must share that database, because a proof ID may name only one proof
-  across all of them. Several requests may use one valid proof. A database from
-  an earlier release is upgraded in place on first use. If it already holds two
-  proofs with one ID, every action is refused as `RB_REPLAY_STATE`. So is an action
-  whose proof was issued with another replay database: the file was then lost or
-  replaced, and nothing shows which requests were used.
+  across all of them. Several requests may use one valid proof. The database must
+  be a file: one that SQLite keeps only for a connection, such as `:memory:`, is
+  refused.
+  A database from an earlier release is upgraded in place on first use, and then
+  holds receivers of that release to the same rule. If it already holds two
+  proofs with one ID, every action is refused as `RB_REPLAY_STATE`. Its
+  reservations stay as they were, but the record of the refusal still adds the
+  target's newest digest to that database.
+  An action whose proof was issued with another replay database is refused the same
+  way: the file was then lost or replaced, and nothing shows which requests were
+  used.
+  The upgrade covers one file. Earlier releases asked for one database per replay
+  domain, so an authority may have several. Stop every receiver and move all the
+  reservations and all the `flight_head` rows into one file before you start them
+  again. Choosing one file forgets the requests that the others reserved, and
+  upgrading each file by itself keeps proof IDs apart that must agree.
 * Service composes Library standing, classification, boundary, proof issuance,
   geometry, readiness and optional threshold verification. Library creates the
   Trust Proof and signed geometry carrier. Local assessor and decision adapters
@@ -86,17 +97,23 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   null.
 * `recover_issuances(ledger)` returns a record of every proof that was issued or
   refused, including refusals for a veto, an outage, an unhealthy clock, an
-  unsupported deployment or a mistake in the profile. Only a profile that is too
-  incomplete to name its request leaves no record. A proof is not released until
+  unsupported deployment or a mistake in the profile. Only a profile without a
+  readable request ID leaves no record. Any other value that the profile lacks is
+  null in the record. A proof is not released until
   its record is committed. A second proof with an ID that was
   already issued is refused as `PROOF_ID_REUSED`. This history is a digest chain in
   the replay database. Nothing outside that database shows when its newest records
-  are missing, so the database itself needs separate custody.
+  are missing, so the database itself needs separate custody. An issuance or a
+  dispatch checks only the record of its own proof, because it holds the database
+  that every receiver shares. Only `recover_issuances` checks the whole chain, and
+  raises when a record is missing, changed or unreadable. Call it regularly.
 * Over transport, a refusal has the status, `X-KTP-Veto` header and body that
   KTP-ENFORCE and KTP-CORE describe: an error code, the action's risk, the current
   trust score and tier, and what the caller can do next. It answers the request
   that was sent, while the record names the operation that was prepared. The status
-  is 401 for a missing, invalid or expired proof and 403 for every other refusal. A
+  is 401 for a missing, invalid or expired proof, even if something else was wrong
+  as well, and 403 for every other refusal. The action's risk is null unless the
+  request is exactly the one that was classified. A
   Soul stop names its source. `de_dt` is null because Library does not compute trust
   velocity yet. The RFC has no code for missing evidence, a request that does not
   match or closer supervision, so those use `POLICY_VIOLATION`. A deployment that

@@ -8,6 +8,8 @@ from pathlib import Path
 
 import rfc8785
 
+from .account import known
+
 # How many seconds to wait for a locked database. A dispatch holds both of its
 # databases while it checks the action again, so others can wait for a while.
 WAIT = 30
@@ -28,7 +30,26 @@ _RECORD_TABLE = """
     )
 """
 _ISSUANCE_TABLE = _RECORD_TABLE.replace("flight_record", "issuance_record")
+# Finds the record of an issued proof without reading the whole journal.
+_ISSUED_PROOFS = """
+    CREATE TABLE IF NOT EXISTS issued_proofs (
+        issuer TEXT NOT NULL,
+        proof_id TEXT NOT NULL,
+        sequence INTEGER NOT NULL,
+        PRIMARY KEY (issuer, proof_id)
+    )
+"""
 _SCHEMA = "SELECT type, name, tbl_name, sql FROM main.sqlite_master ORDER BY name"
+
+
+def ledger_file(database):
+    """Return the path of a replay database, which must be a file.
+
+    SQLite would start any other database empty on each connection.
+    """
+    if str(database) in ("", ".", ":memory:"):
+        raise ValueError("the replay database must be a file")
+    return Path(database).resolve()
 
 
 def _append(connection, table, fields):
@@ -50,7 +71,7 @@ def _append(connection, table, fields):
     return sequence, digest
 
 
-def _read_chain(connection, table):
+def _read_chain(connection, table, name):
     """Return every record and the newest digest, or raise if the chain is broken."""
     records, previous = [], None
     for sequence, previous_digest, digest, raw in connection.execute(
@@ -65,7 +86,7 @@ def _read_chain(connection, table):
             or digest != _digest(raw)
             or rfc8785.dumps(record) != raw
         ):
-            raise RuntimeError("Flight Recorder integrity check failed")
+            raise RuntimeError(f"{name} integrity check failed")
         records.append(record)
         previous = digest
     return records, previous
@@ -101,14 +122,32 @@ class ProofIdReused(ValueError):
     """The issuer already issued another proof with this ID."""
 
 
-def was_issued(connection, issuer, proof_id):
-    """Tell whether the journal in this database holds the issuance of a proof."""
-    records, _ = _read_chain(connection, "issuance_record")
-    return any(
-        (record["outcome"], record["issuer"], record["proof_id"])
-        == ("issued", issuer, proof_id)
-        for record in records
-    )
+def find_issuance(connection, issuer, proof_id):
+    """Return the record of the proof that was issued with this ID, or None.
+
+    This checks that one record only, however long the journal is, because it runs
+    while the shared ledger is locked. ``IssuanceJournal.recover`` checks them all.
+    """
+    found = connection.execute(
+        """SELECT record_digest, record_bytes
+           FROM issued_proofs JOIN issuance_record USING (sequence)
+           WHERE issuer=? AND proof_id=?""",
+        (issuer, proof_id),
+    ).fetchone()
+    if found is None:
+        return None
+    digest, raw = found
+    record = json.loads(raw)
+    if digest != _digest(raw) or _issued_proof(record) != (issuer, proof_id):
+        raise RuntimeError("Issuance journal integrity check failed")
+    return record
+
+
+def _issued_proof(record):
+    """Name the proof that a record shows as issued, or None if it was refused."""
+    if record["outcome"] != "issued":
+        return None
+    return record["issuer"], record["proof_id"]
 
 
 class IssuanceJournal:
@@ -116,10 +155,13 @@ class IssuanceJournal:
 
     The chain shows edits and gaps. It cannot show that the newest records were
     removed, so the replay database needs the same separate custody as an anchor.
+
+    An issuance or a reservation reads one record, so it stays fast in a long
+    journal. Only ``recover`` checks the whole chain. Run it regularly.
     """
 
     def __init__(self, database):
-        self.database = Path(database)
+        self.database = ledger_file(database)
 
     def record(
         self,
@@ -132,9 +174,13 @@ class IssuanceJournal:
         issuer,
         proof_id,
         compact_proof,
+        reservation_digest,
         expires_at,
     ):
         """Commit one record. Release a proof only after this returns.
+
+        ``reservation_digest`` is the digest of an issued proof as the request
+        binding computes it. The replay ledger reserves the proof under it.
 
         KTP request binding, section 4: one issuer's proof ID names one proof. A
         second proof with an ID that was issued raises, and is not recorded.
@@ -145,15 +191,16 @@ class IssuanceJournal:
         ):
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(_ISSUANCE_TABLE)
-            reused = was_issued(connection, issuer, proof_id)
-            if reused and outcome == "issued":
+            connection.execute(_ISSUED_PROOFS)
+            issued = outcome == "issued"
+            if issued and find_issuance(connection, issuer, proof_id) is not None:
                 raise ProofIdReused("this proof ID already names another proof")
-            _append(
+            sequence, _ = _append(
                 connection,
                 "issuance_record",
                 {
                     "request_id": operation["request_id"],
-                    "replay_domain": operation["replay_domain"],
+                    "replay_domain": known(operation.get("replay_domain")),
                     "recorded_at": reading.time,
                     "clock_healthy": reading.healthy,
                     "outcome": outcome,
@@ -162,18 +209,44 @@ class IssuanceJournal:
                     "proof_id": proof_id,
                     "expires_at": expires_at,
                     "proof_digest": _proof_digest(compact_proof),
-                    **_facts(account, denied=outcome != "issued"),
+                    "reservation_digest": reservation_digest,
+                    **_facts(account, denied=not issued),
                 },
             )
+            if issued:
+                connection.execute(
+                    "INSERT INTO issued_proofs VALUES (?, ?, ?)",
+                    (issuer, proof_id, sequence),
+                )
 
     def recover(self):
-        uri = self.database.resolve().as_uri() + "?mode=rw"
+        """Return every record, or raise if the journal was altered."""
+        uri = self.database.as_uri() + "?mode=rw"
         with closing(sqlite3.connect(uri, uri=True, timeout=WAIT)) as connection:
             if not connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='issuance_record'"
             ).fetchone():
                 return []
-            return _read_chain(connection, "issuance_record")[0]
+            try:
+                return self._recover(connection)
+            except (ValueError, KeyError, TypeError) as error:
+                raise RuntimeError(
+                    "Issuance journal integrity check failed on an unreadable record"
+                ) from error
+
+    @staticmethod
+    def _recover(connection):
+        connection.execute("BEGIN")
+        records, _ = _read_chain(connection, "issuance_record", "Issuance journal")
+        expected = [
+            (*proof, record["sequence"])
+            for record in records
+            if (proof := _issued_proof(record)) is not None
+        ]
+        indexed = connection.execute("SELECT * FROM issued_proofs ORDER BY sequence")
+        if list(indexed) != expected:
+            raise RuntimeError("Issuance journal integrity check failed on its index")
+        return records
 
 
 class _Connection(sqlite3.Connection):
@@ -196,7 +269,7 @@ class FlightRecorder:
     """
 
     def __init__(self, anchor):
-        self.anchor = Path(anchor).resolve()
+        self.anchor = ledger_file(anchor)
 
     def connect(self, database, *, create=True):
         """Open the target with its anchor attached to the same transactions."""
@@ -282,7 +355,7 @@ class FlightRecorder:
 
     def _recover(self, connection):
         self._check_schema(connection)
-        records, newest = _read_chain(connection, "flight_record")
+        records, newest = _read_chain(connection, "flight_record", "Flight Recorder")
         committed = set()
         for record in records:
             if record["outcome"] == "appended":
@@ -291,7 +364,9 @@ class FlightRecorder:
                     raise RuntimeError("Flight Recorder contains duplicate effects")
                 committed.add(key)
         self._check_anchor(connection, (len(records), newest) if records else None)
-        actual = list(connection.execute("SELECT replay_domain, request_id FROM report"))
+        actual = list(
+            connection.execute("SELECT replay_domain, request_id FROM report")
+        )
         if len(actual) != len(committed) or set(actual) != committed:
             raise RuntimeError("Flight Recorder does not match the target")
         return records
