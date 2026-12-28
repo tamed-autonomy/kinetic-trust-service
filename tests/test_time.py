@@ -199,12 +199,13 @@ class WriteTests(LocalCase):
             with self.subTest(reader=table):
                 self.clock = local.SimulatedClock(1000)
                 action = self.action(f"read-{number}")
-                recorded = Event()
+                reading, recorded = Event(), Event()
                 dispatch, record = ReportTarget.dispatch, FlightRecorder.record
 
                 def read_first(*args, **options):
                     reader.execute("BEGIN")
                     reader.execute(f"SELECT * FROM {table}").fetchall()
+                    reading.set()
                     return dispatch(*args, **options)
 
                 def marked(*args, **options):
@@ -222,6 +223,8 @@ class WriteTests(LocalCase):
                     patch.object(FlightRecorder, "record", marked),
                 ):
                     waiting = pool.submit(action.dispatch, self.target)
+                    # On a slow computer, the evaluation before it can take any time.
+                    self.assertTrue(reading.wait(30))
                     # Without the wait, the time would already have been read.
                     self.assertFalse(recorded.wait(0.5))
                     self.clock.advance(100)
