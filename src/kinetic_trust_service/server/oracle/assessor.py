@@ -3,11 +3,11 @@
 This runs where the assessor works, with a key that no program of the zone has.
 """
 
-import base64
+from functools import partial
 
-import rfc8785
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from ..common.jws import sign_over
 from ..common.keys import sign_es256
 
 __all__ = ["ATTESTATION", "AssessmentRefused", "seal_attestation", "sign_order"]
@@ -21,18 +21,16 @@ class AssessmentRefused(Exception):
     """This test is not complete, so there is nothing to sign."""
 
 
-def _segment(raw):
-    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
-
-
 def seal_attestation(body, *, key, kid):
     """Return the body with a signature over all of it."""
     edwards = isinstance(key, Ed25519PrivateKey)
-    head = {"alg": "EdDSA" if edwards else "ES256", "kid": kid, "typ": ATTESTATION}
-    message = f"{_segment(rfc8785.dumps(head))}.{_segment(rfc8785.dumps(body))}"
-    raw = message.encode("ascii")
-    signature = key.sign(raw) if edwards else sign_es256(key, raw)
-    return {**body, "signature": f"{message}.{_segment(signature)}"}
+    return sign_over(
+        body,
+        algorithm="EdDSA" if edwards else "ES256",
+        kid=kid,
+        kind=ATTESTATION,
+        sign=key.sign if edwards else partial(sign_es256, key),
+    )
 
 
 def sign_order(order, checks, *, key, kid, now):

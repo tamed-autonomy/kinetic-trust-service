@@ -11,6 +11,7 @@ import logging
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from itertools import zip_longest
 from threading import Lock
 
@@ -22,6 +23,7 @@ from cryptography.hazmat.primitives.hashes import SHA256
 from kinetic_trust_library.v3._jws_keys import public_key
 
 from .documents import moment
+from .jws import segment, sign_over
 from .records import new_record
 from .sealed import seal, unseal
 
@@ -107,18 +109,14 @@ class _State:
     signing: dict  # for each purpose the key that signs, and its private half
 
 
-def _segment(raw):
-    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
-
-
 def _public(private):
     numbers = private.public_key().public_numbers()
     return {
         "alg": _ALGORITHM,
         "kty": "EC",
         "crv": "P-256",
-        "x": _segment(numbers.x.to_bytes(32, "big")),
-        "y": _segment(numbers.y.to_bytes(32, "big")),
+        "x": segment(numbers.x.to_bytes(32, "big")),
+        "y": segment(numbers.y.to_bytes(32, "big")),
     }
 
 
@@ -169,6 +167,10 @@ class Keys:
         self._record = record
         self._loading = Lock()
         self._load()
+
+    @property
+    def owner(self):
+        return self._owner
 
     def _seal_purpose(self, purpose, kid):
         """An encrypted key opens only as this key of this program."""
@@ -427,7 +429,10 @@ class Keys:
             "revoked_keys": entries,
         }
         key, private = self._usable(self._purposes[0])
-        header = {"alg": _ALGORITHM, "kid": key.kid, "typ": _LIST_TYPE}
-        message = ".".join(_segment(rfc8785.dumps(part)) for part in (header, body))
-        signature = _segment(sign_es256(private, message.encode("ascii")))
-        return {**body, "signature": f"{message}.{signature}"}
+        return sign_over(
+            body,
+            algorithm=_ALGORITHM,
+            kid=key.kid,
+            kind=_LIST_TYPE,
+            sign=partial(sign_es256, private),
+        )
