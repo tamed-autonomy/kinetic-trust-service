@@ -67,6 +67,19 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   veto stops the action. So does one framework that does not answer or is left
   out. `Observation.veto` is the simple form: it answers for every framework.
   Any value of it but `True` or `False` counts as unknown, and nothing is then clear.
+* `Observation.open_breach` tells whether the zone's audit holds a breach by this
+  agent that nobody has reconciled. Any value but `True` or `False` means that the
+  audit cannot tell. That refuses as `REPAIR_UNAVAILABLE`. Library asks at issuance
+  and again at dispatch, and refuses as `REPAIR_UNRECONCILED`. The local audit is a
+  model of a zone that has no other breaches and a declared repair capacity. The
+  sovereignty frameworks are asked first, so neither a breach nor unusable evidence
+  hides a veto.
+* The product profile must declare a feed for every signal in `risk_factors`. A
+  signal without one is unknown, so no proof supports an action.
+* `software_requesters` in the product profile names each requester that the
+  product has authenticated as software. Library treats every other requester as a
+  person and refuses the action as `HUMAN_POLICY_REQUIRED`, because this
+  deployment has no human eligibility check.
 * Service composes Library standing, classification, boundary, proof issuance,
   geometry, readiness and optional threshold verification. Library creates the
   Trust Proof and signed geometry carrier. Local assessor and decision adapters
@@ -115,8 +128,9 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   failure reason, and the frameworks behind a Soul stop. A denial also names the
   review route owed to the parties outside the zone whom it affects. `e_trust` is
   the score in the proof, if the receiver verified who signed it. `live_e_trust`
-  is the score computed from live evidence. A value that was not established is
-  null.
+  is the score computed from live evidence. `live_reading` holds the risk and
+  capacity that Library compared at dispatch. A value that was not established is
+  null. That includes a live score for which a measurement was missing.
 * `recover_issuances(ledger)` returns a record of every proof that was issued or
   refused, including refusals for a veto, an outage, an unhealthy clock, an
   unsupported deployment or a mistake in the profile. Only a profile without a
@@ -133,16 +147,19 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   KTP-ENFORCE and KTP-CORE describe: an error code, the action's risk, the current
   trust score and tier, and what the caller can do next. It answers the request
   that was sent, while the record names the operation that was prepared. The status
-  is 401 for a missing, invalid or expired proof, even if something else was wrong
-  as well, and 403 for every other refusal. The action's risk is null unless the
-  request is exactly the one that was classified. A
+  is 401 for a proof that was found missing, invalid or expired, even if something
+  else was wrong as well, and 403 for every other refusal. If the evaluation itself
+  fails, nothing was found out about the proof. The action's risk is null unless the
+  request is exactly the one that was classified. The score and tier are null when
+  the live score is unknown: the score in the proof is not a current one. A Soul
+  stop comes before any measurement, so it shows the score in the proof. A
   Soul stop names its source. `de_dt` is null because Library does not compute trust
   velocity yet. The RFC has no code for missing evidence, a request that does not
-  match or closer supervision, so those use `POLICY_VIOLATION`. A deployment that
-  declares the hand-back gets no numbers in the reply. It also gets no reference to
-  its hand-back, which this example does not deliver. The internal reason stays in
-  the record. The reply describes the evaluation: the target can still refuse the
-  write afterwards if time runs out or something changes.
+  match, closer supervision or an open breach, so those use `POLICY_VIOLATION`. A
+  deployment that declares the hand-back gets no numbers in the reply. It also gets
+  no reference to its hand-back, which this example does not deliver. The internal
+  reason stays in the record. The reply describes the evaluation: the target can
+  still refuse the write afterwards if time runs out or something changes.
 * The receiver accepts only the exact artifacts that were issued. It refuses and
   records a substitute, over transport as well, without using up the real
   request's reservation. If the evaluation itself fails, the action is refused as
@@ -175,12 +192,14 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   clock, key custody and target enforcement.
 
 The local profile refuses declared enclosures because it lacks authenticated
-parent evidence. Library compares the live margin with the signed decision and
-returns `SOFTWARE_SUPERVISION_RAISED` when conditions have worsened. It returns
-`SOFTWARE_SOURCE_UNAVAILABLE` when the live source fails. Every denial at
-dispatch is recorded, unless the recorder itself refuses its history or cannot
-lock its databases. A veto or outage during `prepare_action` is recorded and
-raises `IssuanceFailure`. No
+parent evidence. When conditions have worsened since issuance, Library returns
+`TRUST_INSUFFICIENT` if the action's risk no longer fits the live capacity,
+`SOFTWARE_TIER_RESTRICTED` if the tier no longer permits it, and
+`SOFTWARE_SUPERVISION_RAISED` if it now needs closer supervision. When `read`
+fails, the breach check is the first to miss its answer, so the reason is
+`REPAIR_UNAVAILABLE`. Every denial at dispatch is recorded, unless the recorder
+itself refuses its history or cannot lock its databases. A veto, an open breach or
+an outage during `prepare_action` is recorded and raises `IssuanceFailure`. No
 fallback proof is issued.
 
 [Who owns each duty](duties.md) lists what your application must supply.

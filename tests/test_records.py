@@ -39,6 +39,16 @@ class DispatchRecordTests(LocalCase):
         self.assertGreater(record["e_trust"], record["action_risk"])
         self.assertEqual(record["live_e_trust"], record["e_trust"])
 
+    def test_the_live_score_is_rounded_like_the_score_in_the_proof(self):
+        """The same evidence never looks as if the score had changed."""
+        for stress in (0.07, 0.123456789012):
+            with self.subTest(stress=stress):
+                self.current = replace(history(400, 1), stress=stress)
+                record = self.record(
+                    self.action(f"stress-{stress}"), outcome="appended"
+                )
+                self.assertEqual(record["live_e_trust"], record["e_trust"])
+
     def test_expired_proof_keeps_its_authentic_score(self):
         action = self.action()
         self.clock.advance(8)
@@ -102,13 +112,25 @@ class DispatchRecordTests(LocalCase):
         )
         self.assertLess(record["live_e_trust"], record["e_trust"])
 
+    def test_lost_capacity_is_recorded_with_the_numbers_that_library_compared(self):
+        action = self.action()
+        self.current = replace(history(), stress=0.5)
+        record = self.record(
+            action, reason="TRUST_INSUFFICIENT", live_e_trust=15, action_risk=24
+        )
+        reading = json.loads(record["live_reading"])
+        self.assertEqual(
+            {name: reading["capacity"][name] for name in ("A", "E", "relation")},
+            {"A": 24, "E": 15, "relation": "over"},
+        )
+
     def test_source_outage_gives_no_live_score(self):
         action = self.action()
         self.current = None
         with self.assertLogs("kinetic_trust_library.v3", "WARNING"):
             record = self.record(
                 action,
-                reason="SOFTWARE_SOURCE_UNAVAILABLE",
+                reason="REPAIR_UNAVAILABLE",
                 live_e_trust=None,
                 review_routes=ROUTES,
             )

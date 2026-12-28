@@ -4,7 +4,10 @@ Synchronous Python helpers for composing
 [Kinetic Trust Library](https://github.com/tamed-autonomy/kinetic-trust-library).
 This checkout is the prerelease `3.0.0.dev0`. It implements against
 [KTP v3.0.0](https://github.com/nmcitra/ktp-rfc/tree/v3.0.0) and requires the
-matching `kinetic-trust-library[v3-proofs]==3.0.0.dev0` build.
+matching `kinetic-trust-library[v3-proofs]==3.0.0.dev0` build. Every Library build
+before the release declares that version, so install the commit that Service's
+[CI workflow](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/.github/workflows/ci.yml)
+names. The local example refuses to import with an older one.
 
 Despite its name, Service is not a server or daemon. Library owns the KTP
 semantics, and you can call it directly without losing any. This is an

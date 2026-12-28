@@ -263,8 +263,8 @@ class WriteTests(LocalCase):
         for name, change, reason in (
             ("revoke", revoke, "RB_PROOF"),
             ("veto", veto, "SOVEREIGNTY_CONSTRAINT"),
-            ("worse", worse, "SOFTWARE_TIER_RESTRICTED"),
-            ("outage", outage, "SOFTWARE_SOURCE_UNAVAILABLE"),
+            ("worse", worse, "TRUST_INSUFFICIENT"),
+            ("outage", outage, "REPAIR_UNAVAILABLE"),
         ):
             with self.subTest(change=name):
                 self.current = history()

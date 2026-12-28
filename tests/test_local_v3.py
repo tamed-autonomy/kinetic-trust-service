@@ -94,11 +94,10 @@ class LocalEvaluationTests(LocalCase):
             record["checks_not_installed"],
             [
                 "adjudication",
-                "ambient",
                 "federation",
+                "human_eligibility",
                 "normative_demand",
                 "readiness_threshold",
-                "repair",
             ],
         )
 
@@ -112,6 +111,7 @@ class LocalEvaluationTests(LocalCase):
         for reason, change in (
             ("SOVEREIGNTY_CONSTRAINT", lambda old: replace(old, veto=True)),
             ("SOFTWARE_SUPERVISION_RAISED", lambda old: replace(old, stress=0.1)),
+            ("TRUST_INSUFFICIENT", lambda old: replace(old, stress=0.5)),
         ):
             with self.subTest(reason=reason):
                 self.current = history()
@@ -123,7 +123,7 @@ class LocalEvaluationTests(LocalCase):
         action = self.action()
         self.current = None
         with self.assertLogs("kinetic_trust_library.v3", "WARNING") as logged:
-            self.denied(action, "SOFTWARE_SOURCE_UNAVAILABLE")
+            self.denied(action, "REPAIR_UNAVAILABLE")
         self.assertNotIn("private", logged.output[0])
 
     def test_supervision_that_nobody_provides_is_refused_by_name(self):
@@ -204,8 +204,8 @@ class LocalEvaluationTests(LocalCase):
             self.assertIn(failure.__name__, logged.output[0])
 
     def test_configuration_mistake_is_not_reported_as_a_source_outage(self):
-        del self.profile["deployment"]["external_root"]["hop_bound"]
-        with self.assertRaisesRegex(KeyError, "hop_bound"):
+        del self.profile["supplier_profile_payload"]
+        with self.assertRaisesRegex(KeyError, "supplier_profile_payload"):
             self.action()
 
     def test_signing_failure_is_not_reported_as_a_source_outage(self):

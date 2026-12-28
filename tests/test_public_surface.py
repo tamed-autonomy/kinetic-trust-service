@@ -3,6 +3,8 @@
 from importlib.util import find_spec
 import hashlib
 from pathlib import Path
+import subprocess
+import sys
 import tomllib
 import unittest
 
@@ -165,6 +167,26 @@ class PublicSurfaceTests(unittest.TestCase):
         self.assertFalse(hasattr(kinetic_trust_service, "SensorPluginHost"))
         self.assertFalse(hasattr(kinetic_trust_service, "SensorPluginError"))
         self.assertIsNone(find_spec("kinetic_trust_service.plugins"))
+
+    def test_a_library_build_that_is_too_old_is_named_at_import(self):
+        """Both builds declare the same prerelease version.
+
+        The live reading came with the last of the changes that Service needs.
+        """
+        script = """
+import dataclasses, kinetic_trust_library
+from kinetic_trust_library import NativeEvaluationResult as current
+kept = [f.name for f in dataclasses.fields(current) if f.name != "live_reading_bytes"]
+older = dataclasses.make_dataclass("NativeEvaluationResult", kept)
+kinetic_trust_library.NativeEvaluationResult = older
+import kinetic_trust_service.v3.local
+"""
+        attempt = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True
+        )
+        self.assertNotEqual(attempt.returncode, 0)
+        self.assertIn("ImportError", attempt.stderr)
+        self.assertIn("newer build of kinetic-trust-library", attempt.stderr)
 
 
 if __name__ == "__main__":
