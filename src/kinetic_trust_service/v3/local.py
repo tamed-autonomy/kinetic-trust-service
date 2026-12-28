@@ -344,7 +344,7 @@ class _Attempt:
 
     def __init__(self, inputs, journal, oracle):
         self.operation = inputs["operation"]
-        self.reading = oracle.clock.read()
+        self.reading = oracle.read_clock()
         self.recorded = False
         self._accounts = Accounts(
             self.operation,

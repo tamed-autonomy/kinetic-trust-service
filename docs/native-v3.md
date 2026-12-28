@@ -70,7 +70,8 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   itself is valid for seven days of overlap, then only verifies old signatures for
   thirty more. If a key may be compromised, `LocalOracle.revoke()` stops it and
   its proofs at once and installs a new one. Pass a key ID to revoke a key that
-  was already replaced.
+  was already replaced. A key that is made while the clock is unhealthy starts its
+  year at the first healthy reading.
 * `PendingAction.dispatch(target)` evaluates again with the current
   source. Only a stable, current, request-bound result with the supported
   constraints can write. Nobody supervises this example, so an action that needs

@@ -116,6 +116,61 @@ class KeyTests(LocalCase):
         self.clock.healthy = True
         self.assertNotEqual(self.kid(self.issue("later")), before)
 
+    def test_key_made_while_the_clock_was_wrong_works_once_it_is_right(self):
+        """Its dates come from the first time that can be trusted."""
+        cases = (("early", 1000), ("late", 3 * 10**9), ("right", 2 * 10**9))
+        for name, wrong in cases:
+            for replaced in (False, True):
+                with self.subTest(clock=name, replaced=replaced):
+                    self.clock = local.SimulatedClock(2 * 10**9)
+                    self.clock.healthy = replaced
+                    if not replaced:
+                        self.clock.time = wrong
+                    self.oracle = local.LocalOracle(clock=self.clock)
+                    if replaced:
+                        self.clock.time, self.clock.healthy = wrong, False
+                        self.oracle.revoke()
+                    request_id = f"{name}-{replaced}"
+                    with self.assertRaisesRegex(local.IssuanceFailure, "healthy"):
+                        self.issue(request_id)
+                    self.clock.time, self.clock.healthy = 2 * 10**9, True
+                    target = self.root / f"{request_id}.sqlite"
+                    action = self.issue(request_id)
+                    self.assertTrue(action.dispatch(target).dispatched)
+                    # The year starts now, not at the wrong time.
+                    self.clock.advance(365 * DAY - 8)
+                    self.issue(request_id + "-last")
+                    self.clock.advance(1)
+                    with self.assertRaisesRegex(local.IssuanceFailure, "TP_TIME"):
+                        self.issue(request_id + "-late")
+
+    def test_key_without_dates_can_be_rotated_and_revoked(self):
+        self.clock.healthy = False
+        self.oracle = local.LocalOracle(clock=self.clock)
+        self.oracle.revoke()
+        self.clock.healthy = True
+        self.oracle.rotate()
+        self.assertTrue(self.issue("next").dispatch(self.target).dispatched)
+
+    def test_key_without_dates_does_not_disturb_valid_proofs(self):
+        action = self.issue("before")
+        self.oracle.rotate()
+        self.clock.healthy = False
+        self.oracle.revoke()
+        self.clock.healthy = True
+        self.assertTrue(action.dispatch(self.target).dispatched)
+
+    def test_revoked_key_stays_listed_after_its_grace_period(self):
+        """Its proofs then fail as revoked, not as signed by an unknown key."""
+        action = self.issue("before")
+        self.oracle.rotate()
+        self.oracle.revoke(self.kid(action))
+        verifier, _, _ = self.oracle.install(self.profile["operation"], "sha256")
+        late = verifier.verify(
+            action.invocation.compact_proof, now=1000 + 37 * DAY, clock_healthy=True
+        )
+        self.assertEqual(late.reason, "TP_KEY_REVOKED")
+
     def test_signing_key_lasts_a_year(self):
         self.clock.advance(365 * DAY - 8)
         self.assertTrue(self.issue("last").dispatch(self.target).dispatched)

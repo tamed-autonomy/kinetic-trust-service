@@ -57,18 +57,30 @@ class LocalOracle:
         self._keys = {}
         self._forgotten_at = {}
         self._companions = {}
-        self._replace_key(self.clock.read().time)
+        self._replace_key()
+
+    def read_clock(self):
+        """Read the shared clock, and date the signing key if it has no dates yet.
+
+        A key that was made while the clock was unhealthy starts its year at the
+        first healthy reading. Nothing is signed before that.
+        """
+        reading = self.clock.read()
+        key = self._keys[self._kid]
+        if reading.healthy and "not_before" not in key:
+            key.update(not_before=reading.time, not_after=reading.time + _LIFETIME)
+        return reading
 
     def rotate(self):
         """Replace the signing key as planned, so that valid proofs still verify."""
-        reading = self.clock.read()
+        reading = self.read_clock()
         if not reading.healthy:
             raise ValueError("planned rotation requires a healthy clock")
         former = self._keys[self._kid]
         overlap_ends = reading.time + _OVERLAP
         former["not_after"] = min(former["not_after"], overlap_ends)
         self._forgotten_at[self._kid] = overlap_ends + _GRACE
-        self._replace_key(reading.time)
+        self._replace_key()
 
     def revoke(self, kid=None):
         """Stop trusting a key at once, by default the one that signs now.
@@ -80,9 +92,9 @@ class LocalOracle:
         # A revoked key stays listed, so that its proofs fail as revoked.
         self._forgotten_at.pop(kid, None)
         if kid == self._kid:
-            self._replace_key(self.clock.read().time)
+            self._replace_key()
 
-    def _replace_key(self, now):
+    def _replace_key(self):
         self._kid = f"local-{len(self._keys) + 1}"
         if self.level == 3:
             from cryptography.hazmat.primitives.asymmetric.ed448 import Ed448PrivateKey
@@ -102,8 +114,6 @@ class LocalOracle:
             zone="zone:alpha",
             role="trust-proof-oracle",
             alg=self.algorithm,
-            not_before=now,
-            not_after=now + _LIFETIME,
             revoked=False,
             **self._public_key(),
         )
@@ -112,6 +122,7 @@ class LocalOracle:
                 self._pq.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
             )
         self._keys[self._kid] = key
+        self.read_clock()
 
     def _public_key(self):
         public = self._private.public_key()
