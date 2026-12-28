@@ -3,11 +3,12 @@
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
+from time import sleep
 from unittest import main
 from unittest.mock import patch
 
 from kinetic_trust_service import evaluate_invocation
-from kinetic_trust_service.v3 import local
+from kinetic_trust_service.v3 import local, transport
 from tests.test_local_v3 import LocalCase
 
 
@@ -167,6 +168,74 @@ class EvaluationErrorTests(LocalCase):
             outcome = self.action(cross_zone=True).dispatch(self.target)
         self.assertEqual((outcome.dispatched, outcome.reason), (False, "RB_CARRIER"))
         self.assertEqual(self.recover()[-1]["reason"], "RB_CARRIER")
+
+
+class TransportErrorTests(LocalCase):
+    """An action that transport cannot carry is refused and recorded too."""
+
+    delay = 0
+
+    def read(self):
+        sleep(self.delay)
+        return super().read()
+
+    def refused(self, action):
+        with self.assertLogs("kinetic_trust_service.v3", "ERROR") as logged:
+            outcome = action.dispatch(self.target, transport=True)
+        self.assertEqual(
+            (outcome.dispatched, outcome.reason, outcome.supervision),
+            (False, "TRANSPORT_ERROR", "silent_veto"),
+        )
+        record = self.recover()[-1]
+        self.assertEqual(
+            (record["request_id"], record["outcome"], record["reason"]),
+            (self.profile["operation"]["request_id"], "denied", "TRANSPORT_ERROR"),
+        )
+        self.assertNotIn("private", "".join(logged.output))
+
+    def test_artifacts_that_cannot_be_sent(self):
+        action = self.action()
+        for name, changes in (
+            ("request", dict(request_bytes=b"\xff")),
+            ("decision", dict(decision_bytes=b"\xff")),
+            ("proof", dict(compact_proof="\ud800")),
+            ("geometry", dict(geometry_body_bytes=None)),
+            ("size", dict(request_bytes=b" " * 2**21)),
+        ):
+            with self.subTest(changed=name):
+                invocation = replace(action.invocation, **changes)
+                altered = replace(action, invocation=invocation)
+                self.refused(altered)
+                self.assertFalse(altered.dispatch(self.target).dispatched)
+        self.assertEqual(self.written(), [])
+        # None of them used up the identifiers of the real request.
+        self.assertTrue(action.dispatch(self.target, transport=True).dispatched)
+
+    def test_reply_that_does_not_arrive_in_time(self):
+        for cross_zone in (False, True):
+            with self.subTest(cross_zone=cross_zone):
+                action = self.action(f"slow-{cross_zone}", cross_zone=cross_zone)
+                self.delay = 0.3
+                with patch.object(transport, "_TIMEOUT", 0.2):
+                    self.refused(action)
+                self.delay = 0
+        self.assertEqual(self.written(), [])
+
+    def test_the_client_waits_longer_than_any_proof_lives(self):
+        """A slow source then gets its real reason, not a transport error."""
+        self.assertGreater(transport._TIMEOUT, local._PROOF_SECONDS)
+
+    def test_reply_that_was_changed_on_the_way(self):
+        class Changed(transport.HTTPSConnection):
+            def getresponse(self):
+                reply = super().getresponse()
+                read = reply.read
+                reply.read = lambda *args: read(*args).replace(b"stable", b"silent")
+                return reply
+
+        with patch.object(transport, "HTTPSConnection", Changed):
+            self.refused(self.action())
+        self.assertEqual(self.written(), [])
 
 
 if __name__ == "__main__":

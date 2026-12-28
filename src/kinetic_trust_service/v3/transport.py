@@ -29,6 +29,8 @@ _FIELDS = (
     "geometry_body_bytes",
 )
 _LIMIT = 2**20
+# Longer than any proof lives, so that a slow evaluation can still reply.
+_TIMEOUT = 30
 
 
 def _certificate(directory, name):
@@ -198,7 +200,10 @@ def exercise_authenticated_transport(
 
             def post(body, context=client_tls):
                 connection = HTTPSConnection(
-                    "localhost", server.server_port, context=context, timeout=5
+                    "localhost",
+                    server.server_port,
+                    context=context,
+                    timeout=_TIMEOUT,
                 )
                 try:
                     connection.request(

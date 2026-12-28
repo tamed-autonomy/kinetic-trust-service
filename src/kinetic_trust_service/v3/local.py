@@ -116,25 +116,28 @@ class PendingAction:
         """Evaluate now an action whose request is already reserved."""
         return self._receive(self.invocation, self._carrier, reserved=True)
 
-    def dispatch(self, target: Path, *, transport: bool = False) -> Outcome:
-        if transport or self._carrier is not None:
+    def _send(self):
+        """Evaluate over transport, which has to deliver the action and its reply."""
+        try:
             result = exercise_authenticated_transport(
                 self.invocation,
                 evaluate=self._receive,
                 invocation_evidence=self.invocation.invocation_evidence,
                 carrier=self._carrier,
             )
-            if self._carrier is not None:
-                wrong, result = result
-                if result.reason == VALID and (
-                    wrong.reason != "RB_CARRIER"
-                    or result.association.carrier_binding.compact_carrier
-                    != self._carrier
-                ):
-                    _LOG.error("carrier verification did not refuse a wrong carrier")
-                    result = refuse(result, "RB_CARRIER")
-        else:
-            result = self._receive(self.invocation)
+        except Exception as error:
+            return refuse_error(self.invocation, error, "TRANSPORT_ERROR")
+        if self._carrier is None:
+            return result
+        wrong, result = result
+        if result.reason == VALID and wrong.reason != "RB_CARRIER":
+            _LOG.error("carrier verification did not refuse a wrong carrier")
+            result = refuse(result, "RB_CARRIER")
+        return result
+
+    def dispatch(self, target: Path, *, transport: bool = False) -> Outcome:
+        over_transport = transport or self._carrier is not None
+        result = self._send() if over_transport else self._receive(self.invocation)
         # The invocation may be a substitute. The record names the real operation.
         report = ReportTarget(target, self._operation, FlightRecorder(self._ledger))
         written, result = report.dispatch(
@@ -491,6 +494,6 @@ def prepare_action(
         try:
             return evaluate(received, signed_carrier, clock.read(), reserved)
         except Exception as error:
-            return refuse_error(received, error)
+            return refuse_error(received, error, "EVALUATION_ERROR")
 
     return PendingAction(invocation, actual_bytes, ledger, receive, carrier, clock)

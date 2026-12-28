@@ -49,8 +49,8 @@ def refuse(result, reason):
     return Refusal(reason, **{name: getattr(result, name) for name in _EVIDENCE})
 
 
-def refuse_error(invocation, error):
-    """Refuse an action whose evaluation failed, and log where it failed.
+def refuse_error(invocation, error, reason):
+    """Refuse an action that an error stopped, and log where that happened.
 
     The message stays out of the log because it can quote private evidence.
     """
@@ -58,5 +58,5 @@ def refuse_error(invocation, error):
         f"{Path(frame.filename).name}:{frame.lineno} {frame.name}"
         for frame in extract_tb(error.__traceback__)
     )
-    _LOG.error("evaluation failed: %s at %s", type(error).__name__, trace)
-    return Refusal("EVALUATION_ERROR", _Presented(invocation.compact_proof))
+    _LOG.error("%s: %s at %s", reason, type(error).__name__, trace)
+    return Refusal(reason, _Presented(invocation.compact_proof))

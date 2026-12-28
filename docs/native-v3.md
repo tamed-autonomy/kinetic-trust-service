@@ -72,8 +72,9 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
 * The receiver accepts only the exact artifacts that were issued. It refuses and
   records a substitute, over transport as well, without using up the real
   request's reservation. If the evaluation itself fails, the action is refused as
-  `EVALUATION_ERROR`. The log then shows the error's type and place but not its
-  message, which can quote private evidence.
+  `EVALUATION_ERROR`. If transport cannot deliver the action or its reply, it is
+  refused as `TRANSPORT_ERROR`. The log then shows the error's type and place but
+  not its message, which can quote private evidence.
 * Every deadline follows one clock, which the Oracle and its receivers share. It
   is `SystemClock` unless you pass `clock=` to `prepare_action` or `LocalOracle`.
   Tests pass a `SimulatedClock` and move it. `dispatch` takes no time from its
