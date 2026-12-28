@@ -10,7 +10,7 @@ from h2.config import H2Configuration
 from h2.connection import H2Connection
 from h2.events import RequestReceived
 
-from kinetic_trust_service.server.common.client import CallFailed, Client
+from kinetic_trust_service.server.common.client import CallFailed, Client, Reply
 from kinetic_trust_service.server.common.web import Limits, Refusal, Route
 
 from .test_program import ProgramCase
@@ -339,6 +339,12 @@ class NoAnswer(ClientCase):
         reply = await client.ask("GET", "/note")
         with self.assertRaises(CallFailed):
             type(reply)(200, {}, b"[1]").json()
+
+    async def test_a_refusal_without_a_code(self):
+        self.assertEqual(Reply(409, {}, b'{"error":{"code":"NO"}}').code(), "NO")
+        for body in (b"{}", b'{"error":"NO"}', b'{"error":{"code":5}}', b"no"):
+            with self.subTest(body=body), self.assertRaises(CallFailed):
+                Reply(409, {}, body).code()
 
     async def test_a_server_that_restarted(self):
         """A dead connection shows only when somebody uses it."""

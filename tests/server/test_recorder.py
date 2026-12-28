@@ -306,6 +306,11 @@ class Reading(RecorderCase):
         await self.begin()
         self.assertRefused(await self.post(), 503, "UNAVAILABLE")
         self.assertRefused(await self.find(), 503, "UNAVAILABLE")
+        self.recorder._announced = False
+        self.recorder._announce()
+        with self.recorder.program.store.read() as db:
+            found = db.execute("SELECT count(*) FROM chain").fetchone()
+        self.assertEqual(found, (3,))
         self.assertEqual((await self.check(ids[0], ids[0])).status_code, 200)
         self.assertEqual((await self.get("/v1/health", "agent")).status_code, 503)
 

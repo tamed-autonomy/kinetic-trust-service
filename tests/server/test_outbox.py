@@ -5,6 +5,7 @@ import json
 import logging
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -191,6 +192,17 @@ class Delivering(OutboxCase):
         await self.deliver(2)
         self.assertEqual(self.asked(), [record["record_id"]] * 2)
         self.assertEqual(self.waiting(), 0)
+
+    async def test_a_recorder_that_is_away_is_asked_quietly(self):
+        """For hours, perhaps. Neither the log nor the processor should notice."""
+        self.put()
+        self.recorder.answers = [CallFailed("away")] * 1000
+        started = time.monotonic()
+        with self.assertLogs("kinetic_trust_service.server", "ERROR") as logs:
+            await self.deliver(5)
+        self.assertGreaterEqual(time.monotonic() - started, 0.04)
+        self.assertLess(len(self.recorder.asked), 20)
+        self.assertEqual(len(logs.output), 1)
 
     async def test_a_delivered_record_is_gone_from_the_file(self):
         """The recorder decides how long it is kept, and not its sender."""

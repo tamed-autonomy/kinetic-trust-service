@@ -372,6 +372,20 @@ class SigningCase(ProgramCase):
 
 
 class SigningKeys(SigningCase):
+    async def test_nothing_is_recorded_with_a_clock_that_nobody_trusts(self):
+        """The record of the start would have a wrong time for good."""
+        program = self.open()
+        program.clock.latest = int(time.time()) + 1000
+        with patch(f"{MODULE}._LOOK_EVERY", 0.01):
+            await ProgramCase.start(self, program)
+            for ahead, records in ((1000, 0), (0, 3)):
+                program.clock.latest = int(time.time()) + ahead
+                await asyncio.sleep(0.3)
+                with program.store.read() as db:
+                    found = db.execute("SELECT count(*) FROM outbox").fetchone()
+                with self.subTest(ahead=ahead):
+                    self.assertEqual(found, (records,))
+
     async def post(self, path, body):
         return await self.operator.post(self.url + path, json=body)
 

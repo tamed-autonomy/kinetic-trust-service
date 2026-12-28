@@ -230,6 +230,30 @@ have it, it answers 409 `RECORDER_IS_BEHIND` and stops working until its next st
 If it has newer ones of the same sender, it answers `SENDER_IS_BEHIND`. The same
 record sent again gets the same receipt.
 
+**How records get there.** A program that decides writes each record into its own
+database, in the same transaction as the work itself. It sends the oldest one first,
+again and again until the recorder confirms it, and then deletes it. So a crash or a
+lost connection loses nothing, and stores nothing twice. Such a program does no work
+
+- until the recorder has confirmed the record of its start,
+- while a record has waited for more than 60 seconds, or
+- after `RECORDER_IS_BEHIND`, `SENDER_IS_BEHIND` or `RECORD_CONFLICT`.
+
+Its health page then says 503 and its status page says why. The RFC asks that every
+decision is recorded, but gives no time for it. The 60 seconds are this package's
+choice. The start of each program and each change of a signing key are records too. The
+record of a new key holds its public half, so old signatures can be checked long after
+the program has forgotten the key.
+
+**After a loss.** Never put back an older copy of one database alone.
+
+- *A program's database is lost or old.* It would have forgotten which requests were
+  used and which keys were revoked. Revoke its certificate, declare a program with a
+  new name, and make that one with `create`.
+- *The recorder's database is lost or old, or its chain is broken.* Keep its directory
+  as evidence. Declare a recorder with a new name, and make it with `create`. The other
+  programs begin a new chain there with the record of their next start.
+
 **Searching.** The filters are `agent_id`, `record_type`, `reason`, `result`
 (`denied` for the supervision level `silent_veto`, `allowed` for the others), `start`,
 and `end`, which is not included. A page has at most 100 records (`limit`) and about
