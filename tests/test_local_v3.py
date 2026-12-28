@@ -235,7 +235,7 @@ class LocalEvaluationTests(LocalCase):
 
         with patch.object(local, "evaluate_invocation", capture):
             self.assertTrue(self.action().dispatch(self.target).dispatched)
-        ((verifier, accepted),) = seen
+        verifier, accepted = seen[0]
         request = json.loads(accepted.association.canonical_request_bytes)
         association = json.loads(accepted.association.canonical_association_bytes)
         profile = rfc8785.dumps(

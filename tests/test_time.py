@@ -1,17 +1,21 @@
 """Every deadline follows the installed clock, from issuance to the write."""
 
+import logging
 import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
+from threading import Event
 from time import sleep
 from unittest import main, skipUnless
 from unittest.mock import patch
 
 from kinetic_trust_service.v3 import local
 from kinetic_trust_service.v3.flight_recorder import FlightRecorder
-from tests.test_local_v3 import LocalCase
+from kinetic_trust_service.v3.storage import ReportTarget
+from tests.test_local_v3 import LocalCase, history
 
 FROST = os.environ.get("KTP_FROST_TOOLS")
 
@@ -183,10 +187,97 @@ class WriteTests(LocalCase):
             other.execute("ROLLBACK")
             self.refused(waiting.result(), "NATIVE_EVALUATION_EXPIRED")
 
+    def test_a_reader_cannot_delay_the_write_past_the_deadline(self):
+        """The write waits for every reader before the time is read, not after."""
+        for number, (path, table) in enumerate(
+            ((self.target, "report"), (self.ledger, "flight_head"))
+        ):
+            with self.subTest(reader=table):
+                self.clock = local.SimulatedClock(1000)
+                action = self.action(f"read-{number}")
+                recorded = Event()
+                dispatch, record = ReportTarget.dispatch, FlightRecorder.record
+
+                def read_first(*args, **options):
+                    reader.execute("BEGIN")
+                    reader.execute(f"SELECT * FROM {table}").fetchall()
+                    return dispatch(*args, **options)
+
+                def marked(*args, **options):
+                    recorded.set()
+                    return record(*args, **options)
+
+                with (
+                    closing(
+                        sqlite3.connect(
+                            path, isolation_level=None, check_same_thread=False
+                        )
+                    ) as reader,
+                    ThreadPoolExecutor(1) as pool,
+                    patch.object(ReportTarget, "dispatch", read_first),
+                    patch.object(FlightRecorder, "record", marked),
+                ):
+                    waiting = pool.submit(action.dispatch, self.target)
+                    # Without the wait, the time would already have been read.
+                    self.assertFalse(recorded.wait(0.5))
+                    self.clock.advance(100)
+                    reader.execute("ROLLBACK")
+                    outcome = waiting.result()
+                self.refused(outcome, "NATIVE_EVALUATION_EXPIRED")
+
+    def test_every_connection_waits_for_a_dispatch_to_finish(self):
+        """A dispatch can hold both files for as long as its last check takes."""
+        waits, connect = [], sqlite3.connect
+
+        def observed(database, *args, **options):
+            if database != ":memory:":
+                waits.append(options.get("timeout"))
+            return connect(database, *args, **options)
+
+        with patch.object(sqlite3, "connect", observed):
+            self.assertTrue(self.action("second").dispatch(self.target).dispatched)
+            self.recover()
+        self.assertEqual(set(waits), {30})
+
     def test_time_spent_evaluating_counts(self):
         action = self.action("second")
         self.delay = 100
         self.refused(action.dispatch(self.target), "NATIVE_EVALUATION_EXPIRED")
+
+    def test_what_changes_during_the_wait_stops_the_write(self):
+        """Authority must still hold when the write happens."""
+
+        def veto():
+            self.current = replace(self.current, veto=True)
+
+        def outage():
+            self.current = None
+
+        def worse():
+            self.current = replace(self.current, stress=0.5)
+
+        for name, change, reason in (
+            ("veto", veto, "SOVEREIGNTY_CONSTRAINT"),
+            ("worse", worse, "SOFTWARE_TIER_RESTRICTED"),
+            ("outage", outage, "SOFTWARE_SOURCE_UNAVAILABLE"),
+        ):
+            with self.subTest(change=name):
+                self.current = history()
+                action = self.action(name)
+                with self.assertLogs(level="WARNING") as logged:
+                    logging.warning("the check needs one line")
+                    self.refused(self.dispatch(action, change), reason)
+                self.assertNotIn("private", "".join(logged.output))
+
+    def test_time_spent_on_the_last_check_counts(self):
+        action = self.action("second")
+
+        def slow_from_now_on():
+            self.delay = 100
+
+        self.refused(
+            self.dispatch(action, slow_from_now_on), "NATIVE_EVALUATION_EXPIRED"
+        )
 
     def test_untrusted_clock_at_the_write_is_refused(self):
         def fails():

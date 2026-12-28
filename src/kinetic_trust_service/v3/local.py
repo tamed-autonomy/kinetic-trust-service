@@ -112,6 +112,10 @@ class PendingAction:
     _carrier: str | None
     _clock: Clock
 
+    def _check_again(self):
+        """Evaluate now an action whose request is already reserved."""
+        return self._receive(self.invocation, self._carrier, reserved=True)
+
     def dispatch(self, target: Path, *, transport: bool = False) -> Outcome:
         if transport or self._carrier is not None:
             result = exercise_authenticated_transport(
@@ -133,7 +137,9 @@ class PendingAction:
             result = self._receive(self.invocation)
         # The invocation may be a substitute. The record names the real operation.
         report = ReportTarget(target, self._operation, FlightRecorder(self._ledger))
-        written, result = report.dispatch(result, clock=self._clock)
+        written, result = report.dispatch(
+            result, clock=self._clock, check_again=self._check_again
+        )
         return Outcome(
             written,
             result.reason,
@@ -144,7 +150,11 @@ class PendingAction:
 
 
 class _NoReservation:
-    """Let a substitute be judged without using up the real request's identifiers."""
+    """Judge a request without reserving it.
+
+    A substitute must not use up the real request's identifiers, and a request
+    that this receiver already reserved needs no second reservation.
+    """
 
     def reserve(self, **scope):
         return "RB_BOUND"
@@ -440,9 +450,10 @@ def prepare_action(
         carrier = issued.compact
         invocation = replace(invocation, geometry_body_bytes=None)
 
-    def evaluate(received, signed_carrier, reading):
+    def evaluate(received, signed_carrier, reading, reserved):
         substituted = received != invocation or signed_carrier != carrier
-        replay = _NoReservation() if substituted else ReplayLedger(ledger)
+        reserve = not substituted and not reserved
+        replay = ReplayLedger(ledger) if reserve else _NoReservation()
         if cross_zone:
             protected = InstalledRequestAssociationVerifier(
                 InvocationSource(),
@@ -476,9 +487,9 @@ def prepare_action(
             return refuse(result, "RB_CONTEXT")
         return result
 
-    def receive(received, signed_carrier=None):
+    def receive(received, signed_carrier=None, *, reserved=False):
         try:
-            return evaluate(received, signed_carrier, clock.read())
+            return evaluate(received, signed_carrier, clock.read(), reserved)
         except Exception as error:
             return refuse_error(received, error)
 

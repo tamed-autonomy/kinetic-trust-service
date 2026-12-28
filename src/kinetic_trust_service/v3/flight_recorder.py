@@ -8,6 +8,10 @@ from pathlib import Path
 
 import rfc8785
 
+# How many seconds to wait for a locked database. A dispatch holds both of its
+# databases while it checks the action again, so others can wait for a while.
+WAIT = 30
+
 REPORT_TABLE = """
     CREATE TABLE IF NOT EXISTS report (
         replay_domain TEXT NOT NULL,
@@ -56,7 +60,7 @@ class FlightRecorder:
             raise ValueError("Flight Recorder needs an anchor outside its target")
         mode = "?mode=rwc" if create else "?mode=rw"
         connection = sqlite3.connect(
-            database.as_uri() + mode, uri=True, factory=_Connection
+            database.as_uri() + mode, uri=True, factory=_Connection, timeout=WAIT
         )
         # Key the anchor by the caller's path. The target's writers control its
         # contents and could replace the file itself with a link.

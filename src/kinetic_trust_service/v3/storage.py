@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import closing
 
 from .clock import ClockReading
-from .flight_recorder import REPORT_TABLE
+from .flight_recorder import REPORT_TABLE, WAIT
 from .refusal import VALID, refuse
 
 __all__ = ["ReplayLedger", "ReportTarget"]
@@ -14,7 +14,7 @@ __all__ = ["ReplayLedger", "ReportTarget"]
 class ReplayLedger:
     def __init__(self, database):
         self.database = database
-        with closing(sqlite3.connect(database)) as db, db:
+        with closing(sqlite3.connect(database, timeout=WAIT)) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS reservations (
                 domain TEXT NOT NULL, request_id TEXT NOT NULL,
                 request_digest TEXT NOT NULL, proof_digest TEXT NOT NULL,
@@ -32,7 +32,7 @@ class ReplayLedger:
         proof_jti,
     ):
         try:
-            with closing(sqlite3.connect(self.database)) as db, db:
+            with closing(sqlite3.connect(self.database, timeout=WAIT)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 previous = db.execute(
                     "SELECT request_digest, proof_digest FROM reservations WHERE domain=? AND request_id=?",
@@ -86,7 +86,7 @@ class ReportTarget:
 
     def _connect(self):
         if self.recorder is None:
-            return sqlite3.connect(self.database)
+            return sqlite3.connect(self.database, timeout=WAIT)
         return self.recorder.connect(self.database)
 
     @property
@@ -122,23 +122,35 @@ class ReportTarget:
             return ClockReading(reading.time, False)
         return reading
 
-    def dispatch(self, result, *, clock):
+    def _check_time(self, result, clock, records):
+        """Return ``result``, refused if its time is over, and the reading."""
+        reading = self._read(clock, records)
+        if result.reason == VALID:
+            if not reading.healthy:
+                result = refuse(result, "CLOCK_UNTRUSTED")
+            elif not _is_current(result, reading.time):
+                result = refuse(result, "NATIVE_EVALUATION_EXPIRED")
+        return result, reading
+
+    def dispatch(self, result, *, clock, check_again):
         """Write once, if ``result`` still holds when the write can happen.
+
+        ``check_again`` evaluates the same action anew. Its keys, sources and
+        vetoes may have changed while this waited for the lock. It must not use
+        either database, because both stay locked until the write is done.
 
         Return whether it wrote, and the decision it recorded.
         """
         request = json.loads(self.allowed_request)
         with closing(self._connect()) as connection, connection:
-            connection.execute("BEGIN IMMEDIATE")
+            # Wait for other readers here too. They would delay the commit.
+            connection.execute("BEGIN EXCLUSIVE")
             records = [] if self.recorder is None else self.recorder.recover(connection)
-            # Nothing slow may follow this reading. Waiting for the lock and
-            # checking the history both take time that counts against the expiry.
-            reading = self._read(clock, records)
+            result, reading = self._check_time(result, clock, records)
             if result.reason == VALID:
-                if not reading.healthy:
-                    result = refuse(result, "CLOCK_UNTRUSTED")
-                elif not _is_current(result, reading.time):
-                    result = refuse(result, "NATIVE_EVALUATION_EXPIRED")
+                # Nothing slow may follow the last reading. The check takes time,
+                # as the wait did, and all of it counts against the expiry.
+                result, reading = self._check_time(check_again(), clock, records)
             outcome = "denied"
             if self._permits(result, reading.time):
                 inserted = connection.execute(

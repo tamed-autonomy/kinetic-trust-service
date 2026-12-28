@@ -80,10 +80,16 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   caller. An action works from issuance until its earliest deadline: the local
   evaluation lasts six seconds and the proof eight. After that it is refused and
   recorded.
-* The target reads the clock again once it holds its database lock, so time spent
-  evaluating or waiting counts against the deadline. It refuses a late write as
-  `NATIVE_EVALUATION_EXPIRED`. It refuses as `CLOCK_UNTRUSTED` if the clock is
-  unhealthy or reads earlier than the newest record made with a healthy clock.
+* The target first waits until nobody else reads or writes its database or the
+  replay database. Then it evaluates the action once more, so a veto or a lost
+  source that arrived during the wait still stops the write. Last, it reads the
+  clock, so time spent evaluating or waiting counts against the deadline. It
+  refuses a late write as `NATIVE_EVALUATION_EXPIRED`. It refuses as
+  `CLOCK_UNTRUSTED` if the clock is unhealthy or reads earlier than the newest
+  record made with a healthy clock.
+* Both databases stay locked during that last evaluation, so `read` must not use
+  either of them. A dispatch that cannot lock both within 30 seconds raises
+  `sqlite3.OperationalError`. It has then written nothing and recorded nothing.
 * These tools simulate a single-zone product with generated keys, modeled
   credentials, a fixed local report grant and optional loopback mTLS. They are
   for integration testing. Real products supply authenticated sources, policy,
@@ -93,8 +99,9 @@ The local profile refuses declared enclosures because it lacks authenticated
 parent evidence. Library compares the live margin with the signed decision and
 returns `SOFTWARE_SUPERVISION_RAISED` when conditions have worsened. It returns
 `SOFTWARE_SOURCE_UNAVAILABLE` when the live source fails. Every denial at
-dispatch is recorded, unless the recorder itself refuses its history. A veto or
-outage during `prepare_action` raises `IssuanceFailure` and leaves no record. No
+dispatch is recorded, unless the recorder itself refuses its history or cannot
+lock its databases. A veto or outage during `prepare_action` raises
+`IssuanceFailure` and leaves no record. No
 fallback proof is issued.
 
 [Who owns each duty](duties.md) lists what your application must supply.
