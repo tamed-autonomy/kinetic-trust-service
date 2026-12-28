@@ -1,11 +1,16 @@
 """Everything that the Oracle knows, and the evidence that follows from it."""
 
+from decimal import ROUND_DOWN, Decimal
+
+from kinetic_trust_library.v3.api import classify_trust_tier
+
 from ..common.sources import Evidence, Sources
 from .agents import AGENT_TABLES, Agents
 from .assessments import ASSESSMENT_TABLES, Assessments
 from .breaches import BREACH_TABLES, Breaches, wire_standing
 from .readings import Readings
 from .soul import SOUL_TABLES, Soul
+from .tiers import TIERS, required_tier
 
 __all__ = ["KNOWLEDGE_TABLES", "Knowledge"]
 
@@ -92,6 +97,25 @@ class Knowledge:
             found.append(f"no answer of {framework} about {operation}")
         if self.breaches.listed():
             found.append("an open breach stops the whole zone")
+        return found + self._out_of_reach()
+
+    def _out_of_reach(self):
+        """Name the actions that no agent can do, however calm the zone is."""
+        standings = [self._standing(agent) for agent in self.agents.listed()]
+        if not standings:
+            return []
+        best = max(standings)
+        # Cut, because a rounded one could look sufficient.
+        shown = best.quantize(Decimal("0.1"), ROUND_DOWN)
+        tier = TIERS.index(classify_trust_tier(best))
+        found = []
+        for name, action in self._rules.actions.items():
+            needed = required_tier(action.action_class)
+            if tier < TIERS.index(needed) or best < action.demand:
+                found.append(
+                    f"no agent can do {name}: it needs the tier {needed} and "
+                    f"{action.demand} points, and the highest standing is {shown}"
+                )
         return found
 
     def evidence(self, agent, operation):

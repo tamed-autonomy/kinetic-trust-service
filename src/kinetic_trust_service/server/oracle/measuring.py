@@ -1,0 +1,192 @@
+"""How the Oracle measures an agent, and what it remembers of that.
+
+Every calculation for an agent is a reading. A low one puts the agent into
+Hibernation, whoever asked and whatever comes of it, so it is stored before anybody
+gets an answer. Library calculates, and decides what a reading means.
+"""
+
+from dataclasses import dataclass
+
+from kinetic_trust_library import ValidationError
+from kinetic_trust_library.v3.api import NativeCoreContext, classify_trust_tier
+from kinetic_trust_library.v3.core_projection import NativeCoreProjection
+from kinetic_trust_library.v3.installed_standing import NativeStandingAssessment
+
+from ..common.documents import read_object
+from ..common.dormancy import DORMANCY_TABLES, Dormancy, Reading, is_behind
+from ..common.records import new_record
+from ..common.sources import Evidence, Sources, measure
+from .tiers import TIERS
+
+__all__ = ["MEASURING_TABLES", "Measured", "Measuring"]
+
+MEASURING_TABLES = (
+    *(table.format(schema="main") for table in DORMANCY_TABLES),
+    # The score that the Flight Recorder heard of last.
+    """CREATE TABLE noted_scores (
+        agent_id TEXT PRIMARY KEY,
+        tier TEXT NOT NULL,
+        since INTEGER NOT NULL,
+        trust REAL NOT NULL
+    )""",
+)
+
+# KTP-AUDIT proposes this many points.
+_LARGE_CHANGE = 5
+
+
+@dataclass(frozen=True)
+class Measured:
+    """One calculation. ``core`` is missing if Library refused the evidence."""
+
+    agent: str
+    operation: dict
+    evidence: Evidence
+    # The second for which it holds.
+    at: int
+    core: NativeCoreProjection | None = None
+    context: NativeCoreContext | None = None
+    standing: NativeStandingAssessment | None = None
+    # Why Library refused.
+    failure: str | None = None
+    # E, if every sensor and every source gave an answer.
+    trust: int | float | None = None
+    soul_clear: bool | None = None
+
+
+class Measuring:
+    """``put`` stores a record with a change, and ``now`` gives the milliseconds."""
+
+    def __init__(self, rules, store, knowledge, *, put, now):
+        self._rules = rules
+        self._store = store
+        self._knowledge = knowledge
+        self._put = put
+        self._now = now
+        self._deployment = read_object(rules.policy.deployment)
+        # Readings that are not stored yet. Storing one twice does not matter, but
+        # none may be lost.
+        self._unsaved = {}
+
+    @property
+    def knowledge(self):
+        return self._knowledge
+
+    def measure(self, agent, action, *, request_id):
+        """Calculate E for one declared action now, or return None for a stranger."""
+        evidence = self._knowledge.evidence(agent, action)
+        if evidence is None:
+            return None
+        operation = self._rules.operation(action, agent=agent, request_id=request_id)
+        at = evidence.taken_at // 1000
+        found = dict(agent=agent, operation=operation, evidence=evidence, at=at)
+        sources = Sources(self._rules.policy, operation, lambda _: evidence)
+        try:
+            core, context, standing = sources.compute(
+                sources.operation_bytes, evaluated_at=at
+            )
+        except ValidationError as error:
+            return Measured(**found, failure=str(error))
+        trust, soul_clear = measure(core, self._deployment)
+        return Measured(
+            **found,
+            core=core,
+            context=context,
+            standing=standing,
+            trust=trust,
+            soul_clear=soul_clear,
+        )
+
+    def _memory(self, db, agent):
+        return Dormancy(db, agent, self._rules.zone)
+
+    def state(self, agent):
+        """Return whether an agent sleeps, or None if it was never measured."""
+        with self._store.read() as db:
+            return self._memory(db, agent).state()
+
+    def last_score(self, agent, *, at):
+        """Return the score in the agent's last proof, for its trust velocity."""
+        with self._store.read() as db:
+            memory = self._memory(db, agent)
+            return memory.last_score(self._rules.deployment_digest, now=at)
+
+    def keep_score(self, db, agent, trust, *, at):
+        memory = self._memory(db, agent)
+        memory.keep_score(self._rules.deployment_digest, trust, now=at)
+
+    def keep(self, measured, *, accepted=True, start=False):
+        """Store a reading. Return the state of the agent after it.
+
+        A good score counts only if it was ``accepted``. Anything else counts always.
+        With ``start``, this can be the first moment of the agent in the zone.
+        """
+        agent, at = measured.agent, measured.at
+        waiting = self._unsaved.setdefault(agent, {})
+        if measured.core is not None:
+            reading = Reading(
+                effective_trust=measured.trust,
+                soul_clear=measured.soul_clear,
+                now=at,
+                start=start,
+            )
+            if accepted or not reading.good:
+                waiting[reading] = None
+        with self._store.write() as db:
+            memory = self._memory(db, agent)
+            before = memory.state()
+            if before is not None and is_behind(self._now() // 1000, before):
+                # The clock never goes back by itself, so an operator corrected it.
+                # Nobody knows what the readings from that future were worth.
+                memory.restart(at)
+            stored = tuple(waiting)
+            for reading in stored:
+                memory.add(reading)
+            state = memory.state(at)
+            self._note(db, measured, state)
+        for reading in stored:
+            waiting.pop(reading, None)
+        return state
+
+    def _note(self, db, measured, state):
+        """Tell the Flight Recorder about another tier, or a large change."""
+        agent, at, trust = measured.agent, measured.at, measured.trust
+        if trust is None or state is None:
+            return
+        tier = "hibernation" if state.hibernating else classify_trust_tier(trust)
+        known = db.execute(
+            "SELECT tier, since, trust FROM noted_scores WHERE agent_id = ?", (agent,)
+        ).fetchone()
+        since = at
+        if known is not None:
+            former, since, before = known
+            if tier != former:
+                promoted = TIERS.index(tier) > TIERS.index(former)
+                content = {
+                    "transition": {
+                        "from_tier": former,
+                        "to_tier": tier,
+                        "direction": "promotion" if promoted else "demotion",
+                        "e_trust_at_transition": trust,
+                    },
+                    "duration_in_previous_tier_seconds": max(0, at - since),
+                }
+                self._record(db, measured, "tier_transition", content)
+                since = at
+            elif abs(trust - before) >= _LARGE_CHANGE:
+                change = {
+                    "e_trust_before": before,
+                    "e_trust_after": trust,
+                    "delta": round(trust - before, 6),
+                }
+                self._record(db, measured, "trust_score_change", {"change": change})
+            else:
+                return
+        db.execute(
+            "INSERT OR REPLACE INTO noted_scores VALUES (?, ?, ?, ?)",
+            (agent, tier, since, trust),
+        )
+
+    def _record(self, db, measured, kind, content):
+        at = measured.evidence.taken_at
+        self._put(db, new_record(kind, at=at, agent_id=measured.agent, content=content))

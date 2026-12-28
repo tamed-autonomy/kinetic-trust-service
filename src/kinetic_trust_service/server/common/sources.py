@@ -22,6 +22,7 @@ from kinetic_trust_library.v3.api import (
     AuthenticatedSoulResponse,
     AuthenticatedSponsorObligations,
     AuthenticatedStandingEvidence,
+    AuthenticatedTrustMeasurement,
     DemandVerificationFailure,
     InstalledAmbientRepairVerifier,
     InstalledBoundaryVerifier,
@@ -36,6 +37,7 @@ from kinetic_trust_library.v3.api import (
     InstalledSponsorObligationsVerifier,
     InstalledStandingVerifier,
     InstalledZoneMassCeiling,
+    NativeCoreClaimsSource,
     NativeCoreContext,
     SoulGateState,
     digest_demand_operation,
@@ -56,6 +58,8 @@ __all__ = [
     "Scope",
     "Sources",
     "breach_checks",
+    "claims_again",
+    "claims_of",
     "digest_of",
     "environment_evidence",
     "feeds_of",
@@ -465,6 +469,10 @@ class Sources:
             normalizer=policy.normalizer,
         )
 
+    @property
+    def operation_bytes(self):
+        return self._operation_bytes
+
     def standing(self, *, evaluated_at):
         """Return the agent's standing alone, whatever Soul or a sensor says."""
         return self._standing(
@@ -596,6 +604,44 @@ def measure(core, deployment):
         weights={name: factor["weight"] for name, factor in factors},
     )
     return wire_number(written.effective_trust), soul_clear
+
+
+def claims_of(computed, metadata, previous):
+    """Return Library's source for the claims of a proof.
+
+    ``computed`` comes from ``Sources.compute``. ``metadata`` is what the Oracle adds,
+    and ``previous`` the score in the agent's last proof, if there is one.
+    """
+    core, context, standing = computed
+    return NativeCoreClaimsSource(
+        core,
+        standing,
+        context,
+        rfc8785.dumps(metadata),
+        previous_measurement=None
+        if previous is None
+        else AuthenticatedTrustMeasurement(
+            read_object(context.operation_bytes)["actor"],
+            metadata["zone"],
+            standing.deployment_digest,
+            previous["effective_trust"],
+            previous["measured_at"],
+        ),
+    )
+
+
+def claims_again(policy, operation, basis):
+    """Calculate the claims of a proof from what it rests on, for ``operation``.
+
+    Only the name of the request may differ from the operation of the proof. Then
+    the claims are the same.
+    """
+    evidence = Evidence(**basis["evidence"])
+    sources = Sources(policy, operation, lambda _: evidence)
+    computed = sources.compute(
+        sources.operation_bytes, evaluated_at=basis["evaluated_at"]
+    )
+    return claims_of(computed, basis["metadata"], basis["previous_measurement"])
 
 
 class _NoRoots:
