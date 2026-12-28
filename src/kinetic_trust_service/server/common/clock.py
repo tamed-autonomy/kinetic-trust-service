@@ -142,6 +142,10 @@ class TrustedClock:
                 self.latest = int(wall)
             return ClockReading(int(wall), healthy)
 
+    def confirmed(self):
+        """Tell whether time servers agree with this clock, and not only itself."""
+        return bool(self._servers) and self.read().healthy
+
     def milliseconds(self):
         """Return the time as records need it. Only ``read`` tells if it counts."""
         with self._lock:

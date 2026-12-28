@@ -473,7 +473,7 @@ class SigningKeys(SigningCase):
         program = self.open()
         await self.start(program)
         self.assertEqual((await self.get("/v1/status")).json()["warnings"], [])
-        with patch.object(program.keys, "warnings", lambda: ["replace it"]):
+        with patch.object(program, "advice", [lambda: ["replace it"]]):
             found = (await self.get("/v1/status")).json()
         self.assertEqual(found["warnings"], ["replace it"])
 

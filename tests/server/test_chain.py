@@ -33,6 +33,8 @@ def event(at=NOW, **content):
 
 
 class ChainCase(unittest.TestCase):
+    tables = (CHAIN_TABLES,)
+
     def setUp(self):
         log = logging.getLogger("kinetic_trust_service.server")
         log.setLevel(logging.CRITICAL)
@@ -40,7 +42,7 @@ class ChainCase(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "state.db"
-        Store.create(self.path, owner=OWNER, upgrades=(CHAIN_TABLES,))
+        Store.create(self.path, owner=OWNER, upgrades=self.tables)
         self.now = NOW
         self.steady = 0
         self.store = None
@@ -50,7 +52,7 @@ class ChainCase(unittest.TestCase):
     def open(self):
         if self.store is not None:
             self.store.close()
-        self.store = Store(self.path, owner=OWNER, upgrades=(CHAIN_TABLES,))
+        self.store = Store(self.path, owner=OWNER, upgrades=self.tables)
         self.addCleanup(self.store.close)
         return Chain(
             self.store, owner=OWNER, now=lambda: self.now, steady=lambda: self.steady

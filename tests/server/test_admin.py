@@ -9,7 +9,7 @@ import tempfile
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,6 +29,7 @@ from kinetic_trust_service.server.common.files import write_private
 from kinetic_trust_service.server.common.sealed import seal
 
 from .test_program import ProgramCase, SigningCase
+from .test_recorder import RecorderCase
 from .zone import AGENT, PASSPHRASE, SECRET, ZONE
 
 
@@ -204,6 +205,14 @@ class Admin(Commands, unittest.TestCase):
         draft.write_text(self.do("declaration", "draft", self.zone, answers=()))
         body = json.loads(draft.read_text())
         self.assertEqual((body["zone"], body["version"]), (ZONE, 1))
+        # Nobody but the operator can know these two.
+        words = ("declaration", "sign", self.zone, draft)
+        self.refused("who is responsible", *words, answers=(PASSPHRASE,))
+        body["records"]["owner"] = "The head of audit"
+        draft.write_text(json.dumps(body))
+        self.refused("by what right", *words, answers=(PASSPHRASE,))
+        body["records"]["authority"] = "The data policy, part 4"
+        draft.write_text(json.dumps(body))
         self.do("declaration", "sign", self.zone, draft, answers=(PASSPHRASE,))
         key, _ = read_operator_key(self.zone)
         path = self.zone / "declaration.json"
@@ -221,6 +230,7 @@ class Admin(Commands, unittest.TestCase):
         self.do("zone", "create", self.zone, "--zone", ZONE)
         draft = self.home / "draft.json"
         body = json.loads(self.do("declaration", "draft", self.zone, answers=()))
+        body["records"].update(owner="Audit", authority="The data policy")
         words = ("declaration", "sign", self.zone, draft)
         draft.write_text(json.dumps(body))
         self.do(*words, answers=(PASSPHRASE,))
@@ -273,6 +283,29 @@ class ResettingTheClock(Commands, ProgramCase):
         program.close()
         self.refused("not ahead", "clock", "reset", self.home)
         self.assertEqual(self.open().store.floor("clock")[0], now - 5)
+
+    def test_the_date_of_the_last_deletion_is_forgotten_as_well(self):
+        """Otherwise the next wrong clock could delete everything."""
+        program = self.open()
+        now = int(time.time())
+        program.store.raise_floor("clock", now + 10**8)
+        program.store.raise_floor("retention", now + 10**8)
+        program.store.raise_floor("revocations", now + 10**8)
+        program.close()
+        self.do("clock", "reset", self.home)
+        store = self.open().store
+        self.assertLess(abs(store.floor("retention")[0] - time.time()), 5)
+        self.assertEqual(store.floor("revocations")[0], now + 10**8)
+
+    def test_a_date_that_is_right_is_kept(self):
+        """It says how long the pause was."""
+        program = self.open()
+        now = int(time.time())
+        program.store.raise_floor("clock", now + 10**8)
+        program.store.raise_floor("retention", now - 10**7)
+        program.close()
+        self.do("clock", "reset", self.home)
+        self.assertEqual(self.open().store.floor("retention")[0], now - 10**7)
 
     def test_only_a_programs_directory_is_changed(self):
         self.refused("state.db", "clock", "reset", self.zone.directory)
@@ -343,6 +376,77 @@ class ChangingKeys(Commands, SigningCase):
             self.refused, "key", "list", "oracle",
             answers=("another passphrase",), text=("secret is wrong",),
         )  # fmt: skip
+
+
+class KeepingRecords(Commands, RecorderCase):
+    """The operator places holds, and looks at a program that runs."""
+
+    async def asyncSetUp(self):
+        await self.begin()
+        self.robin = self.zone.issue("operator", "robin").certificate.parent
+        write_private(self.robin / "secret", SECRET)
+
+    async def command(self, check, subject, command, *others, text=()):
+        words = (subject, command, self.zone.directory, "--as", self.robin, *others)
+        return await asyncio.to_thread(check, *text, *words)
+
+    @staticmethod
+    def day(days):
+        return (datetime.now(UTC) + timedelta(days=days)).date().isoformat()
+
+    async def test_place_list_and_end_a_hold(self):
+        printed = await self.command(self.do, "hold", "list")
+        self.assertEqual(printed, "There is no hold.\n")
+        words = (
+            "--agent-id", "agent:a", "--record-type", "soul_veto",
+            "--start", self.day(-9), "--end", f"{self.day(-1)}T12:00:00Z",
+            "--authority", "Court order 12", "--reason", "A dispute",
+            "--reviewer", "The head of audit",
+            "--review", self.day(30), "--until", self.day(90),
+        )  # fmt: skip
+        printed = await self.command(self.do, "hold", "place", *words)
+        (hold,) = self.recorder.retention.holds()
+        self.assertIn(hold["hold_id"], printed)
+        self.assertIn("0 records", printed)
+        self.assertEqual(
+            {name: hold[name] for name in ("agent_id", "record_type", "start", "end")},
+            {
+                "agent_id": "agent:a",
+                "record_type": "soul_veto",
+                "start": f"{self.day(-9)}T00:00:00.000Z",
+                "end": f"{self.day(-1)}T12:00:00.000Z",
+            },
+        )
+        self.assertEqual(hold["by"], "operator:zone:test:robin")
+        printed = await self.command(self.do, "hold", "list")
+        for text in (
+            hold["hold_id"], "agent:a", "soul_veto", self.day(90), self.day(30),
+            "Court order 12", "A dispute", "The head of audit",
+        ):  # fmt: skip
+            self.assertIn(text, printed)
+        words = ("hold", "end", hold["hold_id"], "--reason", "Closed")
+        await self.command(self.do, *words)
+        self.assertEqual(self.recorder.retention.holds(), [])
+        await self.command(self.refused, *words, text=("no such hold",))
+
+    async def test_confirm_the_date(self):
+        await self.command(self.do, "clock", "confirm", self.day(0))
+        await self.command(
+            self.refused, "clock", "confirm", "2020-01-01", text=("here it is",)
+        )
+
+    async def test_look_at_a_program(self):
+        words = ("program", "status", "recorder")
+        self.assertIn("is healthy", await self.command(self.do, *words))
+        program = self.recorder.program
+        with (
+            patch.object(program, "problems", lambda: ["something is wrong"]),
+            patch.object(program, "advice", [lambda: ["look here"]]),
+        ):
+            printed = await self.command(self.do, *words)
+        self.assertIn("is not healthy", printed)
+        self.assertIn("something is wrong", printed)
+        self.assertIn("look here", printed)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,8 @@
 
 The hash of a record covers the hash of its content, and not the content. The hash of
 the content also covers a random value. So a content can be deleted later: the chain
-still holds, and nobody can find out from a hash what the content was.
+still holds, and nobody can find out from a hash what the content was. A record of the
+recorder names every content that it deleted. All other ones that are gone are a loss.
 
 A chain shows every change except one: that its newest records were removed. For that,
 each sender keeps the receipt of its newest record and shows it with the next one.
@@ -14,6 +15,7 @@ import logging
 import os
 import re
 import time
+from bisect import bisect_right
 from dataclasses import dataclass
 from threading import Lock
 
@@ -42,13 +44,16 @@ CHAIN_TABLES = (
         received_at INTEGER NOT NULL,
         previous_hash TEXT,
         content_hash TEXT NOT NULL,
-        record_hash TEXT NOT NULL
+        record_hash TEXT NOT NULL,
+        deleted_by INTEGER
     )""",
     "CREATE INDEX by_sender ON chain (sender, position)",
+    "CREATE INDEX by_deletion ON chain (deleted_by) WHERE deleted_by IS NOT NULL",
     # What a search needs stands beside the content, so that it goes with it.
     """CREATE TABLE contents (
         position INTEGER PRIMARY KEY REFERENCES chain (position),
         at INTEGER NOT NULL,
+        kept_from INTEGER NOT NULL,
         agent_id TEXT,
         supervision TEXT,
         reason TEXT,
@@ -57,17 +62,27 @@ CHAIN_TABLES = (
     )""",
     "CREATE INDEX by_time ON contents (at)",
     "CREATE INDEX by_agent ON contents (agent_id, at)",
+    "CREATE INDEX by_age ON contents (kept_from)",
+    # The last record that was cut off, and the record that says so.
+    """CREATE TABLE shortened (
+        position INTEGER NOT NULL,
+        record_hash TEXT NOT NULL,
+        by INTEGER NOT NULL
+    )""",
 )
 
 _FORMAT = "ktp-flight-recorder-chain-v1"
 _CHAIN = """position, record_id, record_type, sender, received_at, previous_hash,
             content_hash, record_hash"""
+_INDEX = "at, kept_from, agent_id, supervision, reason"
 _CURSOR = re.compile(r"([0-9]{1,15})-([0-9]{1,15})")
 # KTP-AUDIT recommends to check the chain every hour.
 _CHECK_EVERY = 3600
 _LONGEST_PART = 10_000
 _LONGEST_PAGE = 100
 _LARGEST_PAGE = 2**19
+# Nobody can send a record while so many contents are being deleted.
+_LONGEST_DELETION = 1000
 
 
 class RecordRefused(Exception):
@@ -87,10 +102,14 @@ class Receipt:
 
 @dataclass(frozen=True)
 class Report:
-    """How many records were right, and what is wrong with the next one."""
+    """How many records were right, and what is wrong with the next one.
+
+    Of the ``deleted`` ones among them, only the place in the chain could be checked.
+    """
 
     checked: int
     problem: str | None
+    deleted: int = 0
 
 
 @dataclass(frozen=True)
@@ -144,10 +163,12 @@ def _record_hash(entry):
     )
 
 
-def _index(record):
-    """Return what a search looks at."""
+def _index(record, received_at):
+    """Return what a search and a deletion look at."""
+    at = check_record(record)
     return (
-        check_record(record),
+        at,
+        min(at, received_at),
         record["agent_id"],
         record["supervision"],
         record["reason"],
@@ -157,8 +178,8 @@ def _index(record):
 def _flaw(number, previous, row):
     """Compute the hashes of one record again. Return what is wrong, or None."""
     *entry, record_hash = row[:8]
-    salt, raw, *index = row[8:]
-    position, _, _, _, _, stated, content_hash = entry
+    deleted_by, salt, raw, *index = row[8:]
+    position, _, _, _, received_at, stated, content_hash = entry
     if position != number:
         return f"record {number} is missing"
     if stated != previous:
@@ -166,12 +187,32 @@ def _flaw(number, previous, row):
     if _record_hash(entry) != record_hash:
         return f"record {number} was changed"
     if raw is None:
-        return f"the content of record {number} is missing"
+        if deleted_by is None:
+            return f"the content of record {number} is missing"
+        return None
+    if deleted_by is not None:
+        return f"the content of record {number} was deleted and is still here"
     if _hash(salt + raw) != content_hash:
         return f"the content of record {number} was changed"
-    if _index(json.loads(raw)) != tuple(index):
+    if _index(json.loads(raw), received_at) != tuple(index):
         return f"the search index of record {number} was changed"
     return None
+
+
+def _ranges(positions):
+    """Write a sorted list of numbers as pairs: the first and the last of each run."""
+    found = []
+    for position in positions:
+        if found and found[-1][1] == position - 1:
+            found[-1][1] = position
+        else:
+            found.append([position, position])
+    return found
+
+
+def _within(position, ranges):
+    at = bisect_right(ranges, position, key=lambda pair: pair[0])
+    return at > 0 and position <= ranges[at - 1][1]
 
 
 def _conditions(search):
@@ -197,7 +238,7 @@ class Chain:
 
     def __init__(self, store, *, owner, now, steady=time.monotonic):
         self._store = store
-        self._owner = owner
+        self.owner = owner
         self._now = now
         self._steady = steady
         self._checking = Lock()
@@ -230,53 +271,66 @@ class Chain:
 
         ``after`` is the position and the hash of the sender's newest receipt.
         """
+        with self._store.write() as db:
+            return self._append(db, record, sender, after)
+
+    def add(self, db, content):
+        """Record what the recorder itself does in the transaction ``db``."""
+        record = new_record("system_event", at=self._now(), content=content)
+        return self._append(db, record, self.owner, None).position
+
+    def note(self, content):
+        with self._store.write() as db:
+            self.add(db, content)
+
+    def _append(self, db, record, sender, after):
+        received_at = self._now()
         try:
-            at, agent_id, supervision, reason = _index(record)
+            index = _index(record, received_at)
             raw = rfc8785.dumps(record)
         except ValueError as error:
             raise RecordRefused("BAD_REQUEST", str(error)) from None
         name = record["record_id"]
-        with self._store.write() as db:
-            known = db.execute(
-                """SELECT position, record_hash, sender, raw
-                   FROM chain LEFT JOIN contents USING (position)
-                   WHERE record_id = ?""",
-                (name,),
-            ).fetchone()
-            if known is not None:
-                position, record_hash, *content = known
-                if content != [sender, raw]:
-                    raise RecordRefused(
-                        "RECORD_CONFLICT", "Another record has this record_id"
-                    )
-                return Receipt(name, position, record_hash)
-            if sender != self._owner:
-                self._compare(db, sender, after)
-            newest = db.execute(
-                "SELECT position, record_hash FROM chain ORDER BY position DESC LIMIT 1"
-            ).fetchone()
-            last, previous = newest or (0, None)
-            position, salt = last + 1, os.urandom(32)
-            entry = (
-                position,
-                name,
-                record["record_type"],
-                sender,
-                self._now(),
-                previous,
-                _hash(salt + raw),
-            )
-            record_hash = _record_hash(entry)
-            db.execute(
-                f"INSERT INTO chain ({_CHAIN}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (*entry, record_hash),
-            )
-            db.execute(
-                """INSERT INTO contents
-                   (position, at, agent_id, supervision, reason, salt, raw)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (position, at, agent_id, supervision, reason, salt, raw),
-            )
+        known = db.execute(
+            """SELECT position, record_hash, sender, raw
+               FROM chain LEFT JOIN contents USING (position)
+               WHERE record_id = ?""",
+            (name,),
+        ).fetchone()
+        if known is not None:
+            position, record_hash, its_sender, its_raw = known
+            # A content that was deleted cannot be compared any more.
+            if its_sender != sender or its_raw not in (raw, None):
+                raise RecordRefused(
+                    "RECORD_CONFLICT", "Another record has this record_id"
+                )
+            return Receipt(name, position, record_hash)
+        if sender != self.owner:
+            self._compare(db, sender, after)
+        newest = db.execute(
+            "SELECT position, record_hash FROM chain ORDER BY position DESC LIMIT 1"
+        ).fetchone()
+        last, previous = newest or (0, None)
+        position, salt = last + 1, os.urandom(32)
+        entry = (
+            position,
+            name,
+            record["record_type"],
+            sender,
+            received_at,
+            previous,
+            _hash(salt + raw),
+        )
+        record_hash = _record_hash(entry)
+        db.execute(
+            f"INSERT INTO chain ({_CHAIN}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (*entry, record_hash),
+        )
+        db.execute(
+            f"""INSERT INTO contents (position, salt, raw, {_INDEX})
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (position, salt, raw, *index),
+        )
         return Receipt(name, position, record_hash)
 
     def _compare(self, db, sender, after):
@@ -288,8 +342,13 @@ class Chain:
         ).fetchone()
         if newest == after:
             return
+        cut, _, _ = self._cut(db)
+        if newest is None and after[0] <= cut:
+            # All of its records are so old that they were cut off.
+            return
         known = (
             after is None
+            or after[0] <= cut
             or db.execute(
                 """SELECT 1 FROM chain
                WHERE position = ? AND record_hash = ? AND sender = ?""",
@@ -312,7 +371,7 @@ class Chain:
         """Check the whole chain, or the part between two records."""
         with self._store.read() as db:
             if first is None:
-                return self._examine(db, 1, None)
+                return self._examine(db, None, None)
             start, end = (self._position(db, name) for name in (first, last))
             if not 0 <= end - start < most:
                 raise RecordRefused(
@@ -330,27 +389,128 @@ class Chain:
         return found[0]
 
     @staticmethod
-    def _examine(db, first, last):
+    def _cut(db):
+        """Return the position, the hash and the record of the last shortening."""
+        return db.execute("SELECT * FROM shortened").fetchone() or (0, None, None)
+
+    def _examine(self, db, first, last):
         """Compute every hash again, from the oldest record to the newest."""
-        (previous,) = db.execute(
-            "SELECT max(record_hash) FROM chain WHERE position = ?", (first - 1,)
-        ).fetchone()
+        cut, previous, by = self._cut(db)
+        if first is None:
+            first = cut + 1
+        if first > cut + 1:
+            (previous,) = db.execute(
+                "SELECT max(record_hash) FROM chain WHERE position = ?", (first - 1,)
+            ).fetchone()
+        elif cut:
+            said = self._own(db, by, "chain_shortened")
+            if (said.get("up_to"), said.get("record_hash")) != (cut, previous):
+                return Report(0, f"record {by} does not name the end of record {cut}")
         number = first - 1
         rows = db.execute(
-            f"""SELECT {_CHAIN}, salt, raw, at, agent_id, supervision, reason
+            f"""SELECT {_CHAIN}, deleted_by, salt, raw, {_INDEX}
                 FROM chain LEFT JOIN contents USING (position)
                 WHERE position BETWEEN ? AND ? ORDER BY position""",
             (first, last or 2**62),
         )
+        deletions, deleted = {}, 0
         for number, row in enumerate(rows, first):
             try:
                 flaw = _flaw(number, previous, row)
+                by = row[8]
+                if flaw is None and by is not None:
+                    if by not in deletions:
+                        deletions[by] = self._own(db, by, "contents_deleted")
+                    if not _within(number, deletions[by].get("positions", [])):
+                        flaw = f"record {by} does not name the deleted record {number}"
             except (ArithmeticError, LookupError, TypeError, ValueError):
                 flaw = f"record {number} cannot be read"
             if flaw is not None:
-                return Report(number - first, flaw)
+                return Report(number - first, flaw, deleted)
             previous = row[7]
-        return Report(number - first + 1, None)
+            deleted += by is not None
+        return Report(number - first + 1, None, deleted)
+
+    def _own(self, db, position, event):
+        """Return what the recorder's own record says about this event, if it does."""
+        found = db.execute(
+            """SELECT content_hash, salt, raw FROM chain JOIN contents USING (position)
+               WHERE position = ? AND sender = ? AND record_type = 'system_event'""",
+            (position, self.owner),
+        ).fetchone()
+        if found is None:
+            return {}
+        content_hash, salt, raw = found
+        if _hash(salt + raw) != content_hash:
+            return {}
+        try:
+            content = json.loads(raw)["content"]
+            return content if content["event"] == event else {}
+        except (LookupError, TypeError, ValueError):
+            return {}
+
+    def delete(self, due, values, **reason):
+        """Delete the contents that the query ``due`` finds, and record it.
+
+        The record of a deletion stays as long as the chain has a record that it
+        explains. Return how many there were. There may be more of them.
+        """
+        with self._store.write() as db:
+            found = db.execute(
+                f"""SELECT position FROM ({due}) AS due
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM chain WHERE deleted_by = due.position
+                    ) AND position NOT IN (SELECT by FROM shortened)
+                    LIMIT {_LONGEST_DELETION}""",
+                values,
+            )
+            positions = sorted(position for (position,) in found)
+            if positions:
+                content = {
+                    "event": "contents_deleted",
+                    **reason,
+                    "count": len(positions),
+                    "positions": _ranges(positions),
+                }
+                by = self.add(db, content)
+                for position in positions:
+                    db.execute("DELETE FROM contents WHERE position = ?", (position,))
+                    db.execute(
+                        "UPDATE chain SET deleted_by = ? WHERE position = ?",
+                        (by, position),
+                    )
+        return len(positions)
+
+    def shorten(self, before, **reason):
+        """Cut off the oldest records that came ``before`` and have no content left."""
+        with self._store.write() as db:
+            (first,) = db.execute(
+                """SELECT min(position) FROM (
+                       SELECT min(position) AS position FROM contents
+                       UNION ALL SELECT * FROM (
+                           SELECT position FROM chain WHERE received_at >= ?
+                           ORDER BY position LIMIT 1
+                       )
+                   )""",
+                (before,),
+            ).fetchone()
+            last = db.execute(
+                "SELECT position, record_hash FROM chain WHERE position = ? - 1",
+                (first,),
+            ).fetchone()
+            if last is None:
+                return
+            position, record_hash = last
+            content = {
+                "event": "chain_shortened",
+                **reason,
+                "up_to": position,
+                "record_hash": record_hash,
+            }
+            by = self.add(db, content)
+            db.execute("DELETE FROM chain WHERE position <= ?", (position,))
+            db.execute("DELETE FROM shortened")
+            db.execute("INSERT INTO shortened VALUES (?, ?, ?)", (*last, by))
 
     def search(self, search, *, by):
         """Return one page, the oldest first, and record who has seen it."""
@@ -411,8 +571,3 @@ class Chain:
             "salt": salt.hex(),
             "record": json.loads(raw),
         }
-
-    def note(self, content):
-        """Record what the recorder itself did."""
-        record = new_record("system_event", at=self._now(), content=content)
-        self.append(record, sender=self._owner)

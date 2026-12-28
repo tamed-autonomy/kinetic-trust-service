@@ -9,10 +9,11 @@ from ..common.records import LARGEST_RECORD, RECORD_TYPES, read_time
 from ..common.start import start
 from ..common.web import Refusal, Route, json_response
 from .chain import CHAIN_TABLES, Chain, RecordRefused, Search
+from .retention import HOLD_TABLES, HoldRefused, Retention
 
-__all__ = ["Recorder", "main"]
+__all__ = ["UPGRADES", "Recorder", "main"]
 
-UPGRADES = (CHAIN_TABLES,)
+UPGRADES = (CHAIN_TABLES, HOLD_TABLES)
 
 _RECEIPT = re.compile(r"([1-9][0-9]{0,14}) (sha256:[0-9a-f]{64})")
 _LIMIT = re.compile(r"[1-9][0-9]?|100")
@@ -82,19 +83,31 @@ class Recorder:
         self.program = Program(
             directory, zone_directory, kind="recorder", upgrades=UPGRADES, ask=ask
         )
+        declaration = self.program.declaration
+        kept = declaration.body["records"]["kept"]
         try:
             self.chain = Chain(
                 self.program.store,
                 owner=self.program.ktp_id,
                 now=self.program.clock.milliseconds,
             )
+            self.retention = Retention(
+                self.program.store,
+                self.chain,
+                days={name: rule["days"] for name, rule in kept.items()},
+                declaration=declaration.tag,
+                now=self.program.clock.milliseconds,
+                sure=lambda: self.program.clock.confirmed(),
+            )
         except BaseException:
             self.program.close()
             raise
         self.program.checks.append(self.chain.problem)
-        self.program.jobs += [self._announce, self.chain.look]
+        self.program.advice.append(self.retention.warnings)
+        self.program.jobs += [self._announce, self.chain.look, self._keep]
         self._announced = False
         readers = frozenset({"auditor", "operator"})
+        operator = frozenset({"operator"})
         self.routes = (
             Route(
                 "POST",
@@ -105,7 +118,16 @@ class Recorder:
             ),
             Route("GET", "/v1/flight-recorder/records", self._find, callers=readers),
             Route("POST", "/v1/flight-recorder/verify", self._verify, callers=readers),
+            Route("GET", "/v1/flight-recorder/holds", self._holds, callers=readers),
+            Route("POST", "/v1/flight-recorder/holds", self._place, callers=operator),
+            Route("POST", "/v1/flight-recorder/holds/end", self._end, callers=operator),
+            Route("POST", "/v1/flight-recorder/date", self._confirm, callers=operator),
         )
+
+    def _keep(self):
+        """Delete what is due. A chain that is broken stays as it is, as evidence."""
+        if self._announced and not self.program.problems():
+            self.retention.look()
 
     def _announce(self):
         """Record the start of the recorder itself, once all is well."""
@@ -129,6 +151,8 @@ class Recorder:
             return await asyncio.to_thread(function, *arguments, **more)
         except RecordRefused as error:
             raise Refusal(_STATUS[error.code], error.code, str(error)) from None
+        except HoldRefused as error:
+            raise Refusal(400, "BAD_REQUEST", str(error)) from None
 
     async def _store(self, request):
         self._check()
@@ -171,14 +195,40 @@ class Recorder:
         right = report.problem is None
         return json_response(
             {
-                "verified": right,
+                # A content that is gone cannot be checked, so it does not count.
+                "verified": right and not report.deleted,
                 "records_checked": report.checked,
+                "contents_deleted": report.deleted,
                 "chain_unbroken": right,
                 "signatures_valid": None,
                 "anchors_verified": 0,
                 "problem": report.problem,
             }
         )
+
+    async def _holds(self, request):
+        return json_response({"holds": await self._work(self.retention.holds)})
+
+    async def _place(self, request):
+        self._check()
+        by = request.caller.ktp_id
+        return json_response(
+            await self._work(self.retention.place, request.json(), by=by)
+        )
+
+    async def _end(self, request):
+        self._check()
+        body = request.members(hold_id=str, reason=str)
+        name, by = body["hold_id"], request.caller.ktp_id
+        await self._work(self.retention.end, name, body["reason"], by=by)
+        return json_response({"hold_id": name, "status": "ended"})
+
+    async def _confirm(self, request):
+        self._check()
+        body = request.members(date=str)
+        by = request.caller.ktp_id
+        await self._work(self.retention.confirm, body["date"], by=by)
+        return json_response(body)
 
 
 def main(arguments=None):

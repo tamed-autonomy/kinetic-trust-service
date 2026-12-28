@@ -13,6 +13,7 @@ from kinetic_trust_service.server.common.certificates import (
     read_authority,
 )
 from kinetic_trust_service.server.common.declaration import (
+    RECORDS,
     create_operator_key,
     open_operator_key,
     sign_declaration,
@@ -95,6 +96,7 @@ class Zone:
             },
             "time_servers": [],
             "limits": {"connections": 8, "requests": 100},
+            "records": {**RECORDS, "owner": "Audit", "authority": "The data policy"},
             **changes,
         }
         write_public(

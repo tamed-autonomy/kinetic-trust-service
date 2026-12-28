@@ -84,6 +84,7 @@ class Program:
 
     Whatever is missing, damaged, older than before or meant for another program
     keeps it from starting. ``checks`` are functions that return a problem or None.
+    ``advice`` are functions that return what an operator should look at.
     ``jobs`` are functions that get a turn every few seconds, one after the other.
     ``tasks`` are coroutine functions that run as long as the program does.
     A program that signs names its ``purposes``, the main one first. It also has an
@@ -165,10 +166,12 @@ class Program:
             lambda: None if self.clock.read().healthy else "the clock is not trusted",
             self._check_standing,
         ]
+        self.advice = []
         self.jobs = [self._remember, self.store.tidy]
         self.tasks = [self._look]
         if self.keys is not None:
             self.checks += [self.keys.problem, self.outbox.problem]
+            self.advice.append(self.keys.warnings)
             self.jobs += [self._announce, self.keys.make_missing]
             self.tasks.append(self.outbox.deliver)
         self._purposes = purposes
@@ -333,7 +336,7 @@ class Program:
                 },
                 "revoked_certificates_list": self.revocations.floor[0],
                 "problems": self.problems(),
-                "warnings": self.keys.warnings() if self.keys is not None else [],
+                "warnings": [text for advice in self.advice for text in advice()],
                 **self._key_info(),
             }
         )
