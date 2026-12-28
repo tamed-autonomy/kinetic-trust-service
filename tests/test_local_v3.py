@@ -3,12 +3,13 @@
 import json
 import sqlite3
 import traceback
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import fields, replace
 from hashlib import sha256
 from inspect import signature
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase, main
 from unittest.mock import patch
@@ -74,6 +75,22 @@ class LocalCase(TestCase):
     def written(self, target=None):
         with closing(sqlite3.connect(target or self.target)) as db:
             return [row[0] for row in db.execute("SELECT request_id FROM report")]
+
+
+    @contextmanager
+    def arrival_at_the_target(self):
+        """Lend an event that is set when an evaluated action is about to be written.
+
+        On a slow computer, the evaluation before it can take any time.
+        """
+        arrived, dispatch = Event(), ReportTarget.dispatch
+
+        def announced(*arguments, **options):
+            arrived.set()
+            return dispatch(*arguments, **options)
+
+        with patch.object(ReportTarget, "dispatch", announced):
+            yield arrived
 
 
 class LocalEvaluationTests(LocalCase):
