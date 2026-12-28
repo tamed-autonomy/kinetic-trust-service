@@ -1,0 +1,135 @@
+"""What the Oracle knows, in a store of its own and with a clock that the test sets."""
+
+import json
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+
+import rfc8785
+
+from kinetic_trust_service.server.common.outbox import OUTBOX_TABLES
+from kinetic_trust_service.server.common.profiles import ZoneRules
+from kinetic_trust_service.server.common.records import pack_record
+from kinetic_trust_service.server.common.store import Store
+from kinetic_trust_service.server.common.web import Refusal
+from kinetic_trust_service.server.oracle.evidence import KNOWLEDGE_TABLES, Knowledge
+
+from .test_rules import body
+from .zone import AGENT
+
+NOW = 1_800_000_000
+OPERATOR = "operator:zone:test:operator-1"
+SENSOR = "sensor:zone:test:monitor"
+OTHER = "agent:guarantor:7gen:optimized:e5f6a7b8"
+
+
+def digest(digit):
+    return "sha256:" + str(digit) * 64
+
+
+def crisis(number, **changes):
+    return {
+        "attestation_id": f"act-{number}",
+        "friction": 0.95,
+        "friction_category": "CRISIS",
+        "action_risk": 0.9,
+        "outcome": "success",
+        **changes,
+    }
+
+
+def registration(**changes):
+    """Return what an operator says about an agent."""
+    return {
+        "agent_id": AGENT,
+        "lineage": {"type": "guarantor", "generation": 7},
+        "lineage_id": "lineage-1",
+        "metadata": {
+            "name": "Reporter",
+            "purpose": "Writes reports",
+            "owner": "team-reports",
+        },
+        "assurance_level": 3,
+        "software": {
+            "software_digest": digest(1),
+            "model_digest": digest(2),
+            "configuration_digest": digest(3),
+            "toolchain_digest": digest(4),
+            "permissions_digest": digest(5),
+        },
+        "transaction_count": 20000,
+        "resilience_history": [crisis(1), crisis(2)],
+        **changes,
+    }
+
+
+class KnowledgeCase(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "state.db"
+        self.upgrades = (OUTBOX_TABLES, KNOWLEDGE_TABLES)
+        self.owner = "oracle:zone:test:oracle-1"
+        Store.create(self.path, owner=self.owner, upgrades=self.upgrades)
+        self.now = NOW * 1000
+        self.store = None
+        self.open()
+
+    def open(self, rules=None):
+        """Start again, with other rules if there are any."""
+        if self.store is not None:
+            self.store.close()
+        self.store = Store(self.path, owner=self.owner, upgrades=self.upgrades)
+        self.addCleanup(self.store.close)
+        self.rules = ZoneRules(body(rules))
+        self.knowledge = Knowledge(
+            self.rules, self.store, put=self.put, now=lambda: self.now
+        )
+
+    @staticmethod
+    def put(db, record):
+        _, raw = pack_record(record)
+        db.execute("INSERT INTO outbox (at, raw) VALUES (0, ?)", (raw,))
+
+    def records(self):
+        """Return what the Flight Recorder would get, without names and times."""
+        with self.store.read() as db:
+            rows = db.execute("SELECT raw FROM outbox ORDER BY number").fetchall()
+        return [json.loads(raw) for (raw,) in rows]
+
+    def events(self):
+        return [record["content"]["event"] for record in self.records()]
+
+    def register(self, **changes):
+        return self.knowledge.agents.register(registration(**changes), by=OPERATOR)
+
+    def refused(self, status, text, function, *arguments, **more):
+        """The change is refused, and nothing is recorded."""
+        before = self.records()
+        with self.assertRaisesRegex(Refusal, "") as caught:
+            function(*arguments, **more)
+        self.assertRegex(caught.exception.message, text)
+        self.assertEqual(caught.exception.status, status)
+        self.assertEqual(self.records(), before)
+
+    def fail_to_record(self):
+        """Let the next change end between its two halves, as a crash would."""
+
+        def fail(db, record):
+            raise OSError("the disk is gone")
+
+        return Knowledge(self.rules, self.store, put=fail, now=lambda: self.now)
+
+    def count(self, table):
+        with closing(self._connect()) as db:
+            return db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+    def _connect(self):
+        import sqlite3
+
+        return sqlite3.connect(self.path)
+
+
+def canonical(value):
+    return json.loads(rfc8785.dumps(value))

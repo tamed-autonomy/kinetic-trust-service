@@ -1,0 +1,295 @@
+"""The Oracle as a program: who may tell it what, and who may look."""
+
+import json
+import time
+import unittest
+
+from kinetic_trust_service.server.common.records import write_time
+from kinetic_trust_service.server.oracle.app import UPGRADES, Oracle
+from kinetic_trust_service.server.oracle.assessor import sign_order
+
+from .oracle import crisis, digest, registration
+from .test_program import ProgramCase
+from .test_web import client_for
+from .zone import AGENT, ASSESSOR, REPORT
+
+AGENTS = "/v1/agents"
+SOUL = "/v1/soul"
+BREACHES = "/v1/breaches"
+ASSESSMENTS = "/v1/assessments"
+FEED = "/v1/sensors/anomaly"
+OTHER = "agent:guarantor:7gen:optimized:e5f6a7b8"
+KINDS = ("agent", "auditor", "operator", "pep", "recorder", "sensor")
+
+
+class OracleCase(ProgramCase):
+    def setUp(self):
+        super().setUp()
+        self.home = self.zone.program("oracle", upgrades=UPGRADES)
+        self.clients = {}
+
+    async def begin(self):
+        self.oracle = Oracle(self.home, self.zone.directory, ask=self.fail)
+        self.addCleanup(self.oracle.program.close)
+        self.stopping = await self.start(self.oracle.program, self.oracle.routes)
+        self.url = f"https://localhost:{self.body['programs']['oracle']['port']}"
+
+    def client(self, kind, name=None, **more):
+        name = name or ("monitor" if kind == "sensor" else f"{kind}-1")
+        if name not in self.clients:
+            client = client_for(self.zone.issue(kind, name, **more))
+            client.headers["X-KTP-Declaration"] = self.oracle.program.declaration.tag
+            self.addAsyncCleanup(client.aclose)
+            self.clients[name] = client
+        return self.clients[name]
+
+    async def ask(self, method, path, body=None, *, kind="operator", name=None):
+        more = {} if body is None else {"json": body}
+        client = self.client(kind, name)
+        return await client.request(method, self.url + path, **more)
+
+    async def do(self, method, path, body=None, *, status=200, **more):
+        reply = await self.ask(method, path, body, **more)
+        self.assertEqual(reply.status_code, status, reply.text)
+        return reply.json() if reply.content else None
+
+    async def refused(self, status, code, method, path, body=None, **more):
+        reply = await self.ask(method, path, body, **more)
+        found = reply.status_code, reply.json()["error"]["code"]
+        self.assertEqual(found, (status, code))
+        return reply.json()["error"]["message"]
+
+    @staticmethod
+    def at(late=0):
+        return write_time(int(time.time() * 1000) - late)
+
+    def waiting(self):
+        """Return what the Flight Recorder would get, by its event."""
+        with self.oracle.program.store.read() as db:
+            rows = db.execute("SELECT raw FROM outbox ORDER BY number").fetchall()
+        return {
+            record["content"]["event"]: record
+            for record in (json.loads(raw) for (raw,) in rows)
+        }
+
+
+def reading(at, value=10, **more):
+    return {"timestamp": at, "value": value, **more}
+
+
+class Allowing(OracleCase):
+    async def test_each_page_is_for_its_own_callers(self):
+        await self.begin()
+        readers = ("operator", "auditor")
+        pages = {
+            ("GET", AGENTS): readers,
+            ("GET", f"{AGENTS}/{AGENT}"): (*readers, "agent"),
+            ("GET", SOUL): readers,
+            ("GET", BREACHES): readers,
+            ("GET", ASSESSMENTS): readers,
+            ("GET", "/v1/sensors"): readers,
+            ("POST", AGENTS): ("operator",),
+            ("PATCH", f"{AGENTS}/{AGENT}"): ("operator",),
+            ("DELETE", f"{AGENTS}/{AGENT}"): ("operator",),
+            ("POST", SOUL): ("operator",),
+            ("POST", BREACHES): ("operator",),
+            ("POST", f"{BREACHES}/withdraw"): ("operator",),
+            ("POST", ASSESSMENTS): ("operator",),
+            ("POST", f"{ASSESSMENTS}/enter"): ("operator",),
+            ("POST", f"{ASSESSMENTS}/suspend"): ("operator",),
+            ("POST", f"{FEED}/readings"): ("sensor",),
+            ("POST", f"{FEED}/readings/batch"): ("sensor",),
+        }
+        for (method, path), allowed in pages.items():
+            for kind in KINDS:
+                with self.subTest(method=method, path=path, kind=kind):
+                    body = {} if method in ("POST", "PATCH") else None
+                    reply = await self.ask(method, path, body, kind=kind)
+                    self.assertEqual(reply.status_code == 403, kind not in allowed)
+        own = {route.path for route in self.oracle.routes}
+        self.assertEqual(len(own), len({path for _, path in pages}))
+
+    async def test_nothing_is_taken_while_the_clock_is_not_trusted(self):
+        """Every entry has a time, and it would be wrong for good."""
+        await self.begin()
+        self.oracle.program.clock.latest = int(time.time()) + 1000
+        at = reading(self.at())
+        for path, body, kind in (
+            (AGENTS, registration(), "operator"),
+            (f"{FEED}/readings", at, "sensor"),
+            (f"{FEED}/readings/batch", {"readings": [at]}, "sensor"),
+        ):
+            with self.subTest(path=path):
+                await self.refused(503, "UNAVAILABLE", "POST", path, body, kind=kind)
+        self.assertEqual(await self.do("GET", AGENTS), {"agents": []})
+
+
+class RegisteringAgents(OracleCase):
+    async def test_from_registration_to_removal(self):
+        await self.begin()
+        page = f"{AGENTS}/{AGENT}"
+        made = await self.do("POST", AGENTS, registration(), status=201)
+        standing = made.pop("initial_e_base")
+        self.assertEqual(made, {"agent_id": AGENT})
+        self.assertGreater(standing, 0)
+        found = await self.do("GET", page)
+        self.assertEqual(found.pop("current_e_base"), standing)
+        self.assertEqual((await self.do("GET", AGENTS))["agents"], [found])
+        del found["registered_at"]
+        self.assertEqual(found, registration())
+        found = await self.do("PATCH", page, {"metadata": {"purpose": "Reads"}})
+        self.assertEqual(found["metadata"]["purpose"], "Reads")
+        self.assertIsNone(await self.do("DELETE", page, status=204))
+        await self.refused(404, "TRUST_AGENT_UNKNOWN", "GET", page)
+        await self.refused(404, "TRUST_AGENT_UNKNOWN", "DELETE", page)
+        self.assertEqual(
+            self.waiting()["agent_registered"]["content"]["by"],
+            "operator:zone:test:operator-1",
+        )
+
+    async def test_a_long_history_fits(self):
+        await self.begin()
+        history = [crisis(f"{number:0100}") for number in range(500)]
+        body = registration(resilience_history=history)
+        await self.do("POST", AGENTS, body, status=201)
+
+    async def test_an_agent_sees_only_itself(self):
+        """The answer about another one does not say whether there is one."""
+        await self.begin()
+        await self.do("POST", AGENTS, registration(), status=201)
+        body = registration(agent_id=OTHER, lineage_id="lineage-2")
+        await self.do("POST", AGENTS, body, status=201)
+        found = await self.do("GET", f"{AGENTS}/{AGENT}", kind="agent")
+        self.assertEqual(found["agent_id"], AGENT)
+        nobody = "agent:guarantor:7gen:optimized:00000000"
+        messages = {
+            await self.refused(
+                404, "TRUST_AGENT_UNKNOWN", "GET", f"{AGENTS}/{name}", kind="agent"
+            )
+            for name in (OTHER, nobody)
+        }
+        self.assertEqual(len(messages), 1)
+
+
+class Reporting(OracleCase):
+    async def test_a_sensor_reports_its_own_feed(self):
+        await self.begin()
+        path = f"{FEED}/readings"
+        found = await self.do(
+            "POST", path, reading(self.at(50)), kind="sensor", status=202
+        )
+        self.assertTrue(found["accepted"])
+        self.assertRegex(found["reading_id"], r"\Areading-")
+        batch = {"readings": [reading(self.at(40)), reading(self.at(9999))]}
+        found = await self.do("POST", f"{path}/batch", batch, kind="sensor", status=202)
+        self.assertEqual(found, {"accepted_count": 1, "rejected_count": 1})
+        for sent in (path, f"{path}/batch"):
+            with self.subTest(path=sent):
+                await self.refused(
+                    404, "NOT_FOUND", "POST", sent, batch, kind="sensor", name="other"
+                )
+
+    async def test_the_operator_sees_which_sensors_are_silent(self):
+        await self.begin()
+        at = self.at()
+        await self.do(
+            "POST", f"{FEED}/readings", reading(at), kind="sensor", status=202
+        )
+        feeds = {
+            feed.pop("feed"): feed
+            for feed in (await self.do("GET", "/v1/sensors"))["feeds"]
+        }
+        self.assertEqual(
+            feeds["anomaly"],
+            {
+                "signal": "world.security.anomaly_score",
+                "sensor": "sensor:zone:test:monitor",
+                "observed_at": at,
+                "silent": False,
+            },
+        )
+        self.assertEqual(len(feeds), 5)
+        self.assertEqual(feeds["drift"]["observed_at"], None)
+        self.assertTrue(feeds["drift"]["silent"])
+        warnings = (await self.do("GET", "/v1/status"))["warnings"]
+        self.assertIn(
+            "no current reading: actions, controller, drift, stability", warnings
+        )
+
+
+class Entering(OracleCase):
+    async def begin(self):
+        await super().begin()
+        await self.do("POST", AGENTS, registration(), status=201)
+
+    async def test_an_answer_of_a_framework(self):
+        await self.begin()
+        missing = f"no answer of example-registry about {REPORT}"
+        self.assertIn(missing, (await self.do("GET", "/v1/status"))["warnings"])
+        body = {
+            "framework": "example-registry",
+            "operation": REPORT,
+            "state": "clear",
+            "until": self.at(-1_000_000),
+            "reason": "Asked on the phone",
+            "constraint": None,
+        }
+        self.assertEqual(await self.do("POST", SOUL, body, status=201), body)
+        self.assertEqual(await self.do("GET", SOUL), {"answers": [body]})
+        self.assertNotIn(missing, (await self.do("GET", "/v1/status"))["warnings"])
+
+    async def test_a_breach(self):
+        await self.begin()
+        body = {
+            "agent_id": AGENT,
+            "entry_class": "misattestation",
+            "breached_at": self.at(),
+            "affected": ["zone:test"],
+            "reason": "It said that it had asked",
+        }
+        found = await self.do("POST", BREACHES, body, status=201)
+        name = found["breach_id"]
+        (breach,) = (await self.do("GET", BREACHES))["breaches"]
+        self.assertEqual({key: breach[key] for key in body}, body)
+        warnings = (await self.do("GET", "/v1/status"))["warnings"]
+        self.assertIn("an open breach stops the whole zone", warnings)
+        agent = await self.do("GET", f"{AGENTS}/{AGENT}")
+        self.assertIsNone(agent["current_e_base"])
+        body = {"breach_id": name, "reason": "The log was wrong"}
+        self.assertEqual(
+            await self.do("POST", f"{BREACHES}/withdraw", body),
+            {"breach_id": name, "status": "withdrawn"},
+        )
+        self.assertEqual(await self.do("GET", BREACHES), {"breaches": []})
+
+    async def test_a_readiness_test(self):
+        await self.begin()
+        body = {"agent_id": AGENT, "operation": REPORT, "assessor": "assessor-1"}
+        order = await self.do("POST", ASSESSMENTS, body, status=201)
+        now = int(time.time())
+        checks = {name: (now, digest(1)) for name in order["required_checks"]}
+        signed = sign_order(order, checks, key=ASSESSOR, kid="assessor-key-1", now=now)
+        found = await self.do("POST", f"{ASSESSMENTS}/enter", signed)
+        self.assertEqual(found["readiness_epoch"], 1)
+        (found,) = (await self.do("GET", ASSESSMENTS))["assessments"]
+        self.assertTrue(found["counts"])
+        body = {"agent_id": AGENT, "operation": REPORT, "reason": "It failed"}
+        self.assertEqual(
+            await self.do("POST", f"{ASSESSMENTS}/suspend", body),
+            {"agent_id": AGENT, "operation": REPORT, "status": "suspended"},
+        )
+        self.assertEqual(await self.do("GET", ASSESSMENTS), {"assessments": []})
+
+    async def test_the_oracle_has_no_key_of_an_assessor(self):
+        """KTP wants somebody else to judge an agent than the one who relies on it."""
+        await self.begin()
+        await self.until(lambda: self.oracle.program.keys.problem() is None)
+        keys = (await self.do("GET", "/v1/keys"))["keys"]
+        self.assertEqual(
+            {key["key_id"].rsplit("-", 1)[0] for key in keys},
+            {"trust-proof", "readiness-decision"},
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

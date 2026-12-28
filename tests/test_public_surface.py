@@ -77,6 +77,7 @@ class PublicSurfaceTests(unittest.TestCase):
             project["scripts"],
             {
                 "ktp-admin": "kinetic_trust_service.server.admin:main",
+                "ktp-oracle": "kinetic_trust_service.server.oracle.app:main",
                 "ktp-recorder": "kinetic_trust_service.server.recorder.app:main",
             },
         )

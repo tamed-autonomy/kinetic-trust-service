@@ -60,7 +60,12 @@ class ZoneRules:
         self.signals = rules.signals
         self.assessors = rules.assessors
         self.actions = rules.actions
-        self.breach_classes = tuple(sorted(rules.body["repair"]["classes"]))
+        self.frameworks = tuple(rules.body["soul_veto"]["frameworks"])
+        self.breach_deltas = {
+            name: entry["delta"]
+            for name, entry in sorted(rules.body["repair"]["classes"].items())
+        }
+        self.breach_classes = tuple(self.breach_deltas)
         self._window = rules.body["repair"]["window_seconds"]
         self._windows = rules.body["repair"]["windows"]
         self._requests = {
