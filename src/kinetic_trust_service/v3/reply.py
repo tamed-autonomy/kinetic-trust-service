@@ -1,5 +1,6 @@
 """The HTTP reply to a refused action, as KTP-ENFORCE and KTP-CORE describe it."""
 
+import json
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -17,6 +18,12 @@ class _Kind:
     remediation: str
 
 
+_MISSING_PROOF = _Kind(
+    401,
+    "MISSING_TRUST_PROOF",
+    "The request has no Trust Proof",
+    "Request a Trust Proof, and send it with the action.",
+)
 _INVALID_PROOF = _Kind(
     401,
     "INVALID_TRUST_PROOF",
@@ -86,22 +93,42 @@ def _current_trust(account, *, proof_is_current):
     return min((score for score in scores if score is not None), default=None)
 
 
-def refusal_reply(decision):
+def _asked_for(request_bytes):
+    """Return the request ID and the action that the caller sent, if readable."""
+    try:
+        request = json.loads(request_bytes)
+    except (ValueError, RecursionError):
+        request = None
+    if type(request) is not dict:
+        return None, None
+    values = request.get("request_id"), request.get("operation")
+    return tuple(value if type(value) is str else None for value in values)
+
+
+def refusal_reply(decision, request_bytes):
     """Return the status, headers and body for an action that was refused.
+
+    ``request_bytes`` is what the caller sent. The caller gets an answer to that,
+    even if it is a substitute for the action that the record names.
 
     The body never holds the internal reason, which is evidence for the record.
     """
     account = decision.account
-    kind = _KINDS.get(decision.reason, _POLICY)
-    trust = _current_trust(account, proof_is_current=kind is not _INVALID_PROOF)
+    if decision.association.compact_proof:
+        kind = _KINDS.get(decision.reason, _POLICY)
+    else:
+        kind = _MISSING_PROOF
+    trust = _current_trust(account, proof_is_current=kind.status != 401)
     tier = None if trust is None else classify_trust_tier(Decimal(str(trust)))
     if decision.reason == "SOFTWARE_TIER_RESTRICTED" and (
         tier is None or not tier_allows_action(tier, account.action_class)
     ):
         # KTP-ENFORCE, Veto Evaluation Order: the tier comes before A <= E.
         kind = _TIER
+    request_id, action = _asked_for(request_bytes)
+    same = (request_id, action) == (account.request_id, account.action)
     details = {
-        "action": account.action,
+        "action": action,
         "tier": tier,
         "soul_clear": account.soul_clear,
         "remediation": kind.remediation,
@@ -109,7 +136,8 @@ def refusal_reply(decision):
     # KTP hand-back, section 4.4: numbers may be withheld where it is declared.
     if not account.hand_back:
         details |= {
-            "action_risk": account.action_risk,
+            # Nobody classified the risk of another action.
+            "action_risk": account.action_risk if same else None,
             "e_trust": trust,
             # Library does not compute trust velocity. Null means unavailable.
             "de_dt": None,
@@ -123,6 +151,6 @@ def refusal_reply(decision):
         "message": kind.message,
         "details": details,
         "retry_after": None,
-        "request_id": account.request_id,
+        "request_id": request_id,
     }
     return kind.status, headers, rfc8785.dumps(body)

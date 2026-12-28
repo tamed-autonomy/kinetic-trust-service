@@ -91,10 +91,10 @@ def _decode(raw, invocation_evidence, binding, *, cross_zone):
     ), envelope.get("decision_carrier")
 
 
-def _reply(result, *, cross_zone):
+def _reply(result, request_bytes, *, cross_zone):
     """Return the status, headers and body for one evaluated action."""
     if result.supervision == "silent_veto":
-        return refusal_reply(result)
+        return refusal_reply(result, request_bytes)
     if cross_zone:
         # This acknowledges receipt. The receiving product keeps its verified
         # local result and owns the dispatch boundary.
@@ -122,7 +122,7 @@ def exercise_authenticated_transport(
     invocation, *, evaluate, invocation_evidence, carrier=None
 ):
     """Evaluate over loopback mTLS using a locally configured artifact mapping."""
-    results = []
+    results, replies = [], []
     requests_received = 0
     cross_zone = carrier is not None
     binding = dict(_BINDING)
@@ -170,7 +170,10 @@ def exercise_authenticated_transport(
                 else evaluate(candidate)
             )
             results.append(result)
-            status, headers, response = _reply(result, cross_zone=cross_zone)
+            replies.append(
+                _reply(result, candidate.request_bytes, cross_zone=cross_zone)
+            )
+            status, headers, response = replies[-1]
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             for name, value in headers.items():
@@ -262,8 +265,7 @@ def exercise_authenticated_transport(
                 status, body = post(rfc8785.dumps(envelope))
                 if len(results) != (2 if cross_zone else 1):
                     raise RuntimeError("authenticated request was not evaluated")
-                expected = _reply(results[-1], cross_zone=cross_zone)
-                if (status, body) != (expected[0], expected[2]):
+                if (status, body) != (replies[-1][0], replies[-1][2]):
                     raise RuntimeError(
                         "authenticated response differs from the evaluated artifacts"
                     )

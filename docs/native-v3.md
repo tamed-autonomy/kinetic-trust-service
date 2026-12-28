@@ -94,13 +94,16 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   are missing, so the database itself needs separate custody.
 * Over transport, a refusal has the status, `X-KTP-Veto` header and body that
   KTP-ENFORCE and KTP-CORE describe: an error code, the action's risk, the current
-  trust score and tier, and what the caller can do next. The status is 401 for an
-  invalid or expired proof and 403 for every other refusal. A Soul stop names its
-  source. `de_dt` is null because Library does not compute trust velocity yet. The
-  RFC has no code for missing evidence or a request that does not match, so those
-  use `POLICY_VIOLATION`. A deployment that declares the hand-back gets no numbers
-  in the reply. The internal reason stays in the record. The reply describes the
-  evaluation: the target can still refuse the write afterwards if time runs out.
+  trust score and tier, and what the caller can do next. It answers the request
+  that was sent, while the record names the operation that was prepared. The status
+  is 401 for a missing, invalid or expired proof and 403 for every other refusal. A
+  Soul stop names its source. `de_dt` is null because Library does not compute trust
+  velocity yet. The RFC has no code for missing evidence, a request that does not
+  match or closer supervision, so those use `POLICY_VIOLATION`. A deployment that
+  declares the hand-back gets no numbers in the reply. It also gets no reference to
+  its hand-back, which this example does not deliver. The internal reason stays in
+  the record. The reply describes the evaluation: the target can still refuse the
+  write afterwards if time runs out or something changes.
 * The receiver accepts only the exact artifacts that were issued. It refuses and
   records a substitute, over transport as well, without using up the real
   request's reservation. If the evaluation itself fails, the action is refused as

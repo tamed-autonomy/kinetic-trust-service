@@ -102,6 +102,36 @@ class ReplyTests(LocalCase):
         self.clock.advance(8)
         self.refused(action, 401, "INVALID_TRUST_PROOF", **nothing_verified)
 
+    def test_missing_proof(self):
+        action = self.action()
+        invocation = replace(action.invocation, compact_proof="")
+        without = replace(action, invocation=invocation)
+        self.refused(without, 401, "MISSING_TRUST_PROOF", e_trust=None, tier=None)
+
+    def test_reply_names_the_request_that_was_sent(self):
+        """The record names the real operation. The caller asked for another."""
+        action = self.action("issued")
+        other = json.loads(action.invocation.request_bytes)
+        other |= {"request_id": "sent", "operation": "urn:ktp:operation:delete"}
+        for name, raw, seen in (
+            ("another", json.dumps(other), ("sent", "urn:ktp:operation:delete", None)),
+            ("unnamed", '{"request_id":1,"operation":null}', (None, None, None)),
+            ("not an object", "[]", (None, None, None)),
+            ("unreadable", "{", (None, None, None)),
+            ("too deep", "[" * 100_000, (None, None, None)),
+        ):
+            with self.subTest(sent=name):
+                changed = replace(action.invocation, request_bytes=raw.encode())
+                _, status, _, body = self.send(replace(action, invocation=changed))
+                body = json.loads(body)
+                details = body["details"]
+                self.assertEqual(
+                    (body["request_id"], details["action"], details["action_risk"]),
+                    seen,
+                )
+                self.assertEqual((status, body["error"]), (403, "POLICY_VIOLATION"))
+                self.assertEqual(self.recover()[-1]["request_id"], "issued")
+
     def test_supervision_that_this_deployment_cannot_provide(self):
         self.current = replace(history(), stress=0.1)
         _, body = self.refused(
