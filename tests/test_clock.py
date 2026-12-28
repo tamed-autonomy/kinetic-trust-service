@@ -100,6 +100,29 @@ class ClockTests(TestCase):
 
         self.assertFalse(ForwardClock(Imprecise()).read().healthy)
 
+    def test_forward_clock_distrusts_a_malformed_reading(self):
+        class Incomplete:
+            time = 1000
+
+        class Private:
+            time = 1000
+
+            @property
+            def healthy(self):
+                raise LookupError("private time server")
+
+        for malformed in (None, 1000, (1000, True), Incomplete(), Private()):
+            source = SimulatedClock(1000)
+            clock = ForwardClock(source)
+            clock.read()
+            source.read = lambda malformed=malformed: malformed
+            with (
+                self.subTest(malformed=type(malformed).__name__),
+                self.assertLogs("kinetic_trust_service.v3", "WARNING") as logged,
+            ):
+                self.assertEqual(clock.read(), ClockReading(1000, False))
+            self.assertNotIn("private", logged.output[0])
+
 
 if __name__ == "__main__":
     main()
