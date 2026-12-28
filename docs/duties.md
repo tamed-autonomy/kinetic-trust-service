@@ -16,7 +16,7 @@ packages**. None of them means the `kinetic-trust-service` package.
 |---|---|---|
 | Authenticate every source, key, registry and measurement before returning it as `Authenticated…` | [usage: Installed graph][usage] | Fixtures only. Nothing is authenticated. |
 | Supply a trusted clock and its health | [evaluation: Flow][evaluation] | `SystemClock`, which notices being set back but does not check that the time is right. Tests install `SimulatedClock`. |
-| Hold signing keys, rotate them and revoke old ones | [usage: Live proof keys and rotation][usage] | `LocalOracle`, with keys in memory |
+| Hold signing keys, rotate them and revoke old ones | [usage: Live proof keys and rotation][usage] | `LocalOracle`, with keys in memory. `rotate()` keeps the KTP-CRYPTO overlap and grace periods, and `revoke()` is immediate. |
 | Reserve each request once, and hold each proof ID to one proof, in durable state shared by every receiver | [evaluation: Flow, step 7][evaluation] | `ReplayLedger`, one SQLite file for every replay domain that one authority covers |
 | Intercept every protected request and refuse it unless a current decision allows it | [usage: Installed graph][usage] | `ReportTarget` checks one kind of write |
 | Commit the effect only while its grant, constraints and deadline still hold | [usage: release checks][usage] | `ReportTarget` locks its database, evaluates the action again, reads the clock, checks supervision, constraints and deadline, and writes in the same SQLite transaction. The grant is a fixture. |

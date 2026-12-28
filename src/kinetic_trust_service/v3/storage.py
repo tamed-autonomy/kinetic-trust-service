@@ -3,7 +3,7 @@
 import json
 import logging
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 
 from .clock import ClockReading
 from .decision import VALID
@@ -171,10 +171,20 @@ def unmet_condition(result):
 class ReportTarget:
     """Local report target with durable, atomic duplicate admission."""
 
-    def __init__(self, database, allowed_request, recorder=None):
+    def __init__(
+        self,
+        database,
+        allowed_request,
+        recorder=None,
+        *,
+        keys_held=nullcontext(),
+        revocations=lambda: 0,
+    ):
         self.database = database
         self.allowed_request = allowed_request
         self.recorder = recorder
+        self.keys_held = keys_held
+        self.revocations = revocations
         with closing(self._connect()) as connection, connection:
             connection.execute(REPORT_TABLE)
             if self.recorder is not None:
@@ -224,32 +234,48 @@ class ReportTarget:
         vetoes may have changed while this waited for the lock. It must not use
         either database, because both stay locked until the write is done.
 
+        ``keys_held`` is entered after that evaluation until the commit, so no key
+        is revoked during the write. It is not held while this waits for a lock or
+        evaluates, because a revocation must not wait for either. If ``revocations``
+        changes during the evaluation, the action is evaluated once more.
+
         Return whether it wrote, and the decision it recorded.
         """
-        request = json.loads(self.allowed_request)
         with closing(self._connect()) as connection, connection:
             # Wait for other readers here too. They would delay the commit.
             connection.execute("BEGIN EXCLUSIVE")
             records = [] if self.recorder is None else self.recorder.recover(connection)
             result, reading = self._check(result, clock, records)
-            if result.reason == VALID:
-                # Nothing slow may follow the last reading. The check takes time,
-                # as the wait did, and all of it counts against the expiry.
-                result, reading = self._check(check_again(), clock, records)
-            outcome = "denied"
-            if result.reason == VALID:
-                inserted = connection.execute(
-                    """INSERT INTO report (replay_domain, request_id) VALUES (?, ?)
-                       ON CONFLICT (replay_domain, request_id) DO NOTHING""",
-                    (request["replay_domain"], request["request_id"]),
-                )
-                outcome = "appended" if inserted.rowcount == 1 else "duplicate"
-            if self.recorder is not None:
-                self.recorder.record(
-                    connection,
-                    result,
-                    operation=request,
-                    reading=reading,
-                    outcome=outcome,
-                )
-            return outcome == "appended", result
+            while result.reason == VALID:
+                revocations = self.revocations()
+                checked = check_again()
+                with self.keys_held:
+                    if checked.reason == VALID and self.revocations() != revocations:
+                        continue
+                    # Nothing slow may follow the last reading. The check takes time,
+                    # as the wait did, and all of it counts against the expiry.
+                    result, reading = self._check(checked, clock, records)
+                    return self._write(connection, result, reading), result
+            return self._write(connection, result, reading), result
+
+    def _write(self, connection, result, reading):
+        """Commit the effect of a valid result, and the record of any result."""
+        request = json.loads(self.allowed_request)
+        outcome = "denied"
+        if result.reason == VALID:
+            inserted = connection.execute(
+                """INSERT INTO report (replay_domain, request_id) VALUES (?, ?)
+                   ON CONFLICT (replay_domain, request_id) DO NOTHING""",
+                (request["replay_domain"], request["request_id"]),
+            )
+            outcome = "appended" if inserted.rowcount == 1 else "duplicate"
+        if self.recorder is not None:
+            self.recorder.record(
+                connection,
+                result,
+                operation=request,
+                reading=reading,
+                outcome=outcome,
+            )
+        connection.commit()
+        return outcome == "appended"

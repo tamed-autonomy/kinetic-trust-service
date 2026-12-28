@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
-from typing import Callable
+from typing import Callable, ContextManager, Mapping
 
 import rfc8785
 from kinetic_trust_library import InstalledNativeEvaluationVerifier, ValidationError
@@ -82,9 +82,18 @@ class UnsupportedDeployment(ValueError):
 
 @dataclass(frozen=True)
 class Observation:
+    """What the product's sources say now.
+
+    ``soul`` gives each declared sovereignty framework's own answer: "clear",
+    "veto", or "unanswered". A framework that is left out has not answered. Without
+    ``soul``, ``veto`` answers for every framework. A true ``veto`` always stops. Any
+    value of it but True or False counts as unknown, which clears nothing.
+    """
+
     history: tuple[dict, ...]
     stress: float = 0
     veto: bool = False
+    soul: Mapping[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -129,6 +138,8 @@ class PendingAction:
     _fail: Callable
     _carrier: str | None
     _clock: Clock
+    _keys_held: ContextManager
+    _revocations: Callable[[], int]
 
     def _check_again(self):
         """Evaluate now an action whose request is already reserved."""
@@ -161,7 +172,13 @@ class PendingAction:
         over_transport = transport or self._carrier is not None
         result = self._send() if over_transport else self._receive(self.invocation)
         # The invocation may be a substitute. The record names the real operation.
-        report = ReportTarget(target, self._operation, FlightRecorder(self._ledger))
+        report = ReportTarget(
+            target,
+            self._operation,
+            FlightRecorder(self._ledger),
+            keys_held=self._keys_held,
+            revocations=self._revocations,
+        )
         written, result = report.dispatch(
             result, clock=self._clock, check_again=self._check_again
         )
@@ -418,8 +435,19 @@ def _issue(
     proof_expires_at = now + _PROOF_SECONDS
     evaluation_expires_at = now + _EVALUATION_SECONDS
     level = oracle.level
-    if level == 3 and (cross_zone or frost_tools is None):
-        raise UnsupportedDeployment("Level 3 requires local geometry and 3-of-5 FROST")
+    if level == 1 and frost_tools is not None:
+        raise UnsupportedDeployment(
+            "Level 1 has no threshold. Pass LocalOracle(2) or LocalOracle(3) with "
+            "the FROST tools"
+        )
+    if level != 1 and frost_tools is None:
+        threshold = "3-of-5" if level == 3 else "2-of-3"
+        raise UnsupportedDeployment(
+            f"Level {level} requires {threshold} FROST. Pass frost_tools, or use "
+            "Level 1, which needs none"
+        )
+    if level == 3 and cross_zone:
+        raise UnsupportedDeployment("Level 3 requires local geometry")
     algorithm = attempt.algorithm
     operation = inputs["operation"]
     readiness = install_readiness(inputs, level, algorithm, now)
@@ -462,7 +490,7 @@ def _issue(
             )
         )
         claims = NativeCoreClaimsSource(core, standing, context, metadata)
-        issued = InstalledProofIssuer(claims, signer, pv, "EdDSA", kid).issue(
+        issued = InstalledProofIssuer(claims, signer, pv, oracle.algorithm, kid).issue(
             now=now, clock_healthy=True
         )
     except ValidationError as exc:
@@ -682,5 +710,13 @@ def _issue(
         return decision if reason is None else decision.refuse(reason)
 
     return PendingAction(
-        invocation, actual_bytes, ledger, receive, fail, carrier, clock
+        invocation,
+        actual_bytes,
+        ledger,
+        receive,
+        fail,
+        carrier,
+        clock,
+        oracle.keys_held,
+        lambda: oracle.revocations,
     )

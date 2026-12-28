@@ -67,6 +67,8 @@ PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -t . -v
 
 The suite issues, evaluates and records real v3 requests through the installed
 Library. Its evidence sources are fixtures, and most tests move the clock by hand.
+The tests of levels 2 and 3 are skipped unless `KTP_FROST_TOOLS` names the
+directory of Library's built FROST tools.
 
 Maintainers preparing a package publication must follow the
 [PyPI release procedure](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/releasing.md).

@@ -63,11 +63,33 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   reservations and all the `flight_head` rows into one file before you start them
   again. Choosing one file forgets the requests that the others reserved, and
   upgrading each file by itself keeps proof IDs apart that must agree.
+* `Observation.soul` holds each declared sovereignty framework's own answer. One
+  veto stops the action. So does one framework that does not answer or is left
+  out. `Observation.veto` is the simple form: it answers for every framework.
+  Any value of it but `True` or `False` counts as unknown, and nothing is then clear.
 * Service composes Library standing, classification, boundary, proof issuance,
   geometry, readiness and optional threshold verification. Library creates the
   Trust Proof and signed geometry carrier. Local assessor and decision adapters
-  sign separate readiness evidence. `LocalOracle.rotate()` replaces the active
-  signing key and revokes its predecessor.
+  sign separate readiness evidence.
+* `LocalOracle()` works at conformance level 1, Basic: ES256 proofs, SHA-256 and
+  no threshold. `LocalOracle(2)` for Standard and `LocalOracle(3)` for Full also
+  need `frost_tools`, which `prepare_action` uses for 2-of-3 or 3-of-5 FROST
+  participation. Without those tools they raise `UnsupportedDeployment`. The level
+  selects algorithms and checks. It does not make this example a conformant
+  deployment.
+* A signing key lasts one year. Nothing replaces it on its own, so call
+  `LocalOracle.rotate()` at least seven days before the year ends. After the year,
+  `prepare_action` raises `IssuanceFailure` with the reason `TP_TIME` until you do.
+  A key never outlives its year, so a later rotation gets a shorter overlap and
+  logs a warning. `rotate()` returns the time when the former key ends.
+* `LocalOracle.rotate()` replaces the signing key as planned. This Oracle
+  stops signing with the former key, and proofs that it signed stay valid. The key
+  itself is valid for seven days of overlap, then only verifies old signatures for
+  thirty more. If a key may be compromised, `LocalOracle.revoke()` stops it and
+  its proofs at once and installs a new one. Pass a key ID to revoke a key that
+  was already replaced. An ID that the Oracle does not know is refused. A key that
+  is made while the clock is unhealthy starts its year at the first healthy reading
+  of the shared clock, by an issuance or by a dispatch.
 * `PendingAction.dispatch(target)` evaluates again with the current
   source. Only a stable, current, request-bound result with the supported
   constraints can write. Nobody supervises this example, so an action that needs
@@ -134,15 +156,19 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   evaluation lasts six seconds and the proof eight. After that it is refused and
   recorded.
 * The target first waits until nobody else reads or writes its database or the
-  replay database. Then it evaluates the action once more, so a veto or a lost
-  source that arrived during the wait still stops the write. Last, it reads the
-  clock, so time spent evaluating or waiting counts against the deadline. It
+  replay database. Then it evaluates the action once more, so a revoked key, a
+  veto or a lost source that arrived during the wait still stops the write. Last,
+  it reads the clock, so time spent evaluating or waiting counts against the
+  deadline. If a key is revoked during that evaluation, the target evaluates once
+  more. `revoke()` waits only for a write that already passed its last check. It
   refuses a late write as `NATIVE_EVALUATION_EXPIRED`. It refuses as
   `CLOCK_UNTRUSTED` if the clock is unhealthy or reads earlier than the newest
   record made with a healthy clock.
 * Both databases stay locked during that last evaluation, so `read` must not use
-  either of them. A dispatch that cannot lock both within 30 seconds raises
-  `sqlite3.OperationalError`. It has then written nothing and recorded nothing.
+  either of them, and it needs a time limit of its own: other actions with the same
+  target or replay database wait for it. A dispatch that cannot lock both within 30
+  seconds raises `sqlite3.OperationalError`. It has then written nothing and
+  recorded nothing.
 * These tools simulate a single-zone product with generated keys, modeled
   credentials, a fixed local report grant and optional loopback mTLS. They are
   for integration testing. Real products supply authenticated sources, policy,

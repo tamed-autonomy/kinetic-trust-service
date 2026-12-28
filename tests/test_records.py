@@ -70,7 +70,7 @@ class DispatchRecordTests(LocalCase):
     def test_revoked_key_gives_no_score(self):
         oracle = local.LocalOracle(clock=self.clock)
         action = self.action(oracle=oracle)
-        oracle.rotate()
+        oracle.revoke()
         self.record(
             action,
             reason="RB_PROOF",
