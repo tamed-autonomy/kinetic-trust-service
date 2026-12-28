@@ -34,16 +34,18 @@ class SystemClock:
     def __init__(self):
         self._lock = Lock()
         self._last = time.time(), time.monotonic()
+        self._lag = 0
 
     def read(self):
         with self._lock:
             wall, steady = time.time(), time.monotonic()
             last_wall, last_steady = self._last
+            self._last = wall, steady
+            # The lag adds up, so that many small set-backs count as one large one.
             # Allow one second, and one part in a thousand, for ordinary drift.
-            healthy = wall - last_wall >= (steady - last_steady) * 0.999 - 1
-            if healthy:
-                self._last = wall, steady
-            return ClockReading(int(wall), healthy)
+            passed = (steady - last_steady) * 0.999
+            self._lag = max(0, self._lag + passed - (wall - last_wall))
+            return ClockReading(int(wall), self._lag <= 1)
 
 
 @dataclass

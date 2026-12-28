@@ -36,6 +36,39 @@ class ClockTests(TestCase):
             wall[0] = 1012.0
             self.assertTrue(clock.read().healthy)
 
+    def test_small_set_backs_add_up(self):
+        """Each one is within the allowance for drift. Together they are not."""
+        wall, steady = [1000.0], [0.0]
+        with (
+            patch("time.time", lambda: wall[0]),
+            patch("time.monotonic", lambda: steady[0]),
+        ):
+            clock = SystemClock()
+            seen = []
+            for _ in range(4):
+                # Half a second passes, and each time the clock is set back by it.
+                steady[0] += 0.5
+                seen.append(clock.read().healthy)
+            self.assertEqual(seen, [True, True, False, False])
+            # The clock is right again, so its lag is gone.
+            wall[0] += 2
+            self.assertTrue(clock.read().healthy)
+
+    def test_ordinary_drift_is_forgiven_for_good(self):
+        wall, steady = [1000.0], [0.0]
+        with (
+            patch("time.time", lambda: wall[0]),
+            patch("time.monotonic", lambda: steady[0]),
+        ):
+            clock = SystemClock()
+            for _ in range(1000):
+                steady[0] += 60
+                wall[0] += 60 * 0.9995
+                self.assertTrue(clock.read().healthy)
+            # The time that has passed does not excuse a real set-back.
+            wall[0] -= 2
+            self.assertFalse(clock.read().healthy)
+
     def test_forward_clock_distrusts_a_rollback_until_time_catches_up(self):
         source = SimulatedClock(1009)
         clock = ForwardClock(source)
