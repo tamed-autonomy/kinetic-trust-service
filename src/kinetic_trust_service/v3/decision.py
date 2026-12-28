@@ -55,15 +55,19 @@ class Decision:
     tightened_constraints_bytes: bytes | None = None
     live_reading_bytes: bytes | None = None
     readiness: object = None
+    # The proof that was presented fails its own checks, whatever else is wrong.
+    proof_is_invalid: bool = False
 
     def refuse(self, reason):
         """Refuse the action, keeping the evidence that was evaluated."""
         return replace(self, reason=reason, supervision="silent_veto")
 
 
-def decide(result, account):
+def decide(result, account, *, proof_is_invalid):
     return Decision(
-        account=account, **{name: getattr(result, name) for name in _RESULT}
+        account=account,
+        proof_is_invalid=proof_is_invalid,
+        **{name: getattr(result, name) for name in _RESULT},
     )
 
 

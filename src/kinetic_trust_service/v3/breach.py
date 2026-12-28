@@ -20,7 +20,7 @@ from kinetic_trust_library.v3.installed_repair import (
     InstalledRepairVerifier,
 )
 
-__all__ = ["install_breach_checks"]
+__all__ = ["BreachUnknown", "install_breach_checks"]
 
 _ENTRY = "act-outside-decision"
 # A reading must outlast any proof that relies on it.
@@ -45,6 +45,10 @@ _REPAIR = dict(
         for name in sorted(HARD_ENTRIES)
     },
 )
+
+
+class BreachUnknown(Exception):
+    """The audit gave no answer. Library reports this as an unavailable source."""
 
 
 def _ambient_profile(digest):
@@ -91,6 +95,7 @@ def install_breach_checks(deployment, operation, algorithm, digest, now, read):
 
     ``read`` returns the current ``Observation``. Its ``open_breach`` tells
     whether the audit holds a breach by this agent that nobody has reconciled.
+    Anything but True or False means that the audit cannot tell, which refuses.
     """
     deployment_bytes = rfc8785.dumps(deployment)
     ambient_profile = _ambient_profile(digest)
@@ -106,7 +111,10 @@ def install_breach_checks(deployment, operation, algorithm, digest, now, read):
         )
 
     def breaches():
-        if not read().open_breach:
+        open_breach = read().open_breach
+        if type(open_breach) is not bool:
+            raise BreachUnknown("the audit does not say whether a breach is open")
+        if not open_breach:
             return []
         return [
             dict(

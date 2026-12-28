@@ -61,11 +61,31 @@ class BreachTests(LocalCase):
             self.refused(action, "REPAIR_UNAVAILABLE")
         self.assertNotIn("private", "".join(logged.output))
 
+    def test_a_breach_audit_without_an_answer_stops_the_action(self):
+        """Unknown is not the same as no breach."""
+        for answer in (None, 0, ""):
+            with self.subTest(answer=answer):
+                self.current = history()
+                action = self.action(f"before-{answer!r}")
+                self.current = replace(history(), open_breach=answer)
+                with self.assertLogs("kinetic_trust_library.v3", "WARNING"):
+                    self.refused(action, "REPAIR_UNAVAILABLE")
+                with self.assertRaisesRegex(local.IssuanceFailure, "breach is open"):
+                    self.action(f"after-{answer!r}")
+                record = local.recover_issuances(self.ledger)[-1]
+                self.assertEqual(
+                    (record["outcome"], record["reason"]),
+                    ("refused", "REPAIR_UNAVAILABLE"),
+                )
 
-    def test_an_open_breach_counts_against_the_repair_capacity(self):
-        """The repair check stops this agent first, so ask the zone's own check."""
+    def test_an_open_breach_leaves_the_repair_capacity_unproven(self):
+        """The repair check stops this agent first, so ask the zone's own check.
+
+        The zone has never repaired a breach, and one is open now. Library then
+        no longer relies on the capacity that the zone declares.
+        """
         operation = self.profile["operation"]
-        for observed, load in ((history(), 0), (breached(), Fraction(1, 4))):
+        for observed, load in ((history(), 0), (breached(), None)):
             with self.subTest(open_breach=observed.open_breach):
                 _, ambient = install_breach_checks(
                     self.profile["deployment"],
@@ -79,7 +99,7 @@ class BreachTests(LocalCase):
                     actual_operation=operation, evaluated_at=1000, clock_healthy=True
                 )
                 self.assertEqual(assessed.maximum_utilization, load)
-                self.assertEqual(assessed.pressure_floor, 0)
+                self.assertEqual(assessed.pressure_floor, load)
 
     def test_breaches_beyond_the_repair_capacity_add_pressure(self):
         pressure = _Pressure()
@@ -91,7 +111,8 @@ class BreachTests(LocalCase):
         ):
             with self.subTest(index=index, banked=banked):
                 self.assertEqual(
-                    pressure.normalize(index=index, banked_excess=banked), Decimal(floor)
+                    pressure.normalize(index=index, banked_excess=banked),
+                    Decimal(floor),
                 )
 
 

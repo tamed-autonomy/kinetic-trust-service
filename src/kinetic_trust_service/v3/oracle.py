@@ -1,5 +1,8 @@
 """Ephemeral local key registry and signer adapters for Library issuance."""
 
+import logging
+from threading import RLock
+
 import rfc8785
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -21,6 +24,8 @@ from .clock import ForwardClock, SystemClock
 from .readiness import segment
 
 
+_LOG = logging.getLogger("kinetic_trust_service.v3")
+
 _DAY = 24 * 60 * 60
 # KTP-CRYPTO, Key Rotation: an Oracle signing key is replaced every year. The
 # former key stays valid for the overlap, then only verifies during the grace.
@@ -35,6 +40,24 @@ def _coordinate(number):
     return number.to_bytes(32, "big")
 
 
+class _KeyDatingClock:
+    """The clock that an Oracle shares, which also dates the Oracle's new key.
+
+    A key that was made while the clock was unhealthy starts its year at the first
+    healthy reading, whoever reads it. Nothing is signed before that.
+    """
+
+    def __init__(self, clock, date_key):
+        self._clock = ForwardClock(clock)
+        self._date_key = date_key
+
+    def read(self):
+        reading = self._clock.read()
+        if reading.healthy:
+            self._date_key(reading.time)
+        return reading
+
+
 class LocalOracle:
     """Generate, rotate and revoke local signing keys, which live in memory.
 
@@ -44,6 +67,9 @@ class LocalOracle:
 
     The Oracle and every receiver of its proofs share ``clock``. It is the
     operating system's clock unless a test installs another.
+
+    A signing key lasts one year and is not replaced on its own. Call ``rotate``
+    at least seven days before the year ends. After it, issuance fails.
     """
 
     issuer = "https://oracle.example.com"
@@ -53,48 +79,61 @@ class LocalOracle:
             raise ValueError("expected level 1 (Basic), 2 (Standard) or 3 (Full)")
         self.level = level
         self.algorithm = "ES256" if level == 1 else "EdDSA"
-        self.clock = ForwardClock(clock or SystemClock())
+        # Whoever holds this sees no key change. Never wait for a database with it.
+        self.keys_held = RLock()
+        self.clock = _KeyDatingClock(clock or SystemClock(), self._date_key)
         self._keys = {}
         self._forgotten_at = {}
         self._companions = {}
-        self._replace_key()
+        with self.keys_held:
+            self._replace_key()
 
-    def read_clock(self):
-        """Read the shared clock, and date the signing key if it has no dates yet.
-
-        A key that was made while the clock was unhealthy starts its year at the
-        first healthy reading. Nothing is signed before that.
-        """
-        reading = self.clock.read()
-        key = self._keys[self._kid]
-        if reading.healthy and "not_before" not in key:
-            key.update(not_before=reading.time, not_after=reading.time + _LIFETIME)
-        return reading
+    def _date_key(self, now):
+        with self.keys_held:
+            key = self._keys[self._kid]
+            if "not_before" not in key:
+                key.update(not_before=now, not_after=now + _LIFETIME)
 
     def rotate(self):
-        """Replace the signing key as planned, so that valid proofs still verify."""
-        reading = self.read_clock()
-        if not reading.healthy:
-            raise ValueError("planned rotation requires a healthy clock")
-        former = self._keys[self._kid]
-        overlap_ends = reading.time + _OVERLAP
-        former["not_after"] = min(former["not_after"], overlap_ends)
-        self._forgotten_at[self._kid] = overlap_ends + _GRACE
-        self._replace_key()
+        """Replace the signing key as planned, so that valid proofs still verify.
+
+        Return when the former key stops being valid. That is after the overlap,
+        but never after the key's own year, which a late rotation cannot extend.
+        """
+        with self.keys_held:
+            reading = self.clock.read()
+            if not reading.healthy:
+                raise ValueError("planned rotation requires a healthy clock")
+            former = self._keys[self._kid]
+            overlap_ends = reading.time + _OVERLAP
+            if former["not_after"] < overlap_ends:
+                _LOG.warning(
+                    "late key rotation: the former key's year ends before the overlap"
+                )
+            former["not_after"] = min(former["not_after"], overlap_ends)
+            self._forgotten_at[self._kid] = overlap_ends + _GRACE
+            self._replace_key()
+            return former["not_after"]
 
     def revoke(self, kid=None):
         """Stop trusting a key at once, by default the one that signs now.
 
-        Use this when a key may be compromised. Its unexpired proofs also stop.
+        Use this when a key may be compromised. Its unexpired proofs also stop. A
+        write that already passed its last check is committed first.
         """
-        kid = kid or self._kid
-        self._keys[kid]["revoked"] = True
-        # A revoked key stays listed, so that its proofs fail as revoked.
-        self._forgotten_at.pop(kid, None)
-        if kid == self._kid:
-            self._replace_key()
+        with self.keys_held:
+            if kid is None:
+                kid = self._kid
+            if kid not in self._keys:
+                raise ValueError("this Oracle has no key with that ID")
+            self._keys[kid]["revoked"] = True
+            # A revoked key stays listed, so that its proofs fail as revoked.
+            self._forgotten_at.pop(kid, None)
+            if kid == self._kid:
+                self._replace_key()
 
     def _replace_key(self):
+        """Install a new signing key. Nobody else may read the keys meanwhile."""
         self._kid = f"local-{len(self._keys) + 1}"
         if self.level == 3:
             from cryptography.hazmat.primitives.asymmetric.ed448 import Ed448PrivateKey
@@ -122,7 +161,7 @@ class LocalOracle:
                 self._pq.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
             )
         self._keys[self._kid] = key
-        self.read_clock()
+        self.clock.read()
 
     def _public_key(self):
         public = self._private.public_key()
@@ -137,6 +176,10 @@ class LocalOracle:
         )
 
     def sign(self, signing_input, *, algorithm, kid):
+        with self.keys_held:
+            return self._sign(signing_input, algorithm=algorithm, kid=kid)
+
+    def _sign(self, signing_input, *, algorithm, kid):
         if kid != self._kid or algorithm != self.algorithm:
             raise ValueError("inactive key")
         if self.level == 1:
@@ -159,14 +202,15 @@ class LocalOracle:
 
     def install(self, operation, algorithm):
         def registry(*, issuer, zone, evaluated_at):
-            keys = {
-                kid: key
-                for kid, key in self._keys.items()
-                if self._lists(kid, evaluated_at)
-            }
-            return AuthenticatedProofKeys(
-                issuer, zone, evaluated_at, rfc8785.dumps(keys), self._kid
-            )
+            with self.keys_held:
+                keys = {
+                    kid: key
+                    for kid, key in self._keys.items()
+                    if self._lists(kid, evaluated_at)
+                }
+                return AuthenticatedProofKeys(
+                    issuer, zone, evaluated_at, rfc8785.dumps(keys), self._kid
+                )
 
         def companion(raw, *, evaluated_at):
             return self._companions.get(raw)
@@ -213,4 +257,5 @@ class LocalOracle:
             key_source=registry,
             hybrid_signature_source=companion if self.level == 3 else None,
         )
-        return verifier, self, self._kid
+        with self.keys_held:
+            return verifier, self, self._kid

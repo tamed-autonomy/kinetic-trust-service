@@ -56,7 +56,9 @@ def install_sources(inputs, algorithm, digest, read, now):
     )
 
     def breach_checks(read):
-        return install_breach_checks(deployment, operation, algorithm, digest, now, read)
+        return install_breach_checks(
+            deployment, operation, algorithm, digest, now, read
+        )
 
     from kinetic_trust_library.v3.assessed_root_selection import select_assessed_roots
     from kinetic_trust_library.v3.core_projection import (
@@ -145,9 +147,7 @@ def install_sources(inputs, algorithm, digest, read, now):
                     {
                         "factors": {
                             name: {
-                                "signals": dict.fromkeys(
-                                    config["signals"], self.stress
-                                )
+                                "signals": dict.fromkeys(config["signals"], self.stress)
                             }
                             for name, config in deployment["risk_factors"].items()
                         }
