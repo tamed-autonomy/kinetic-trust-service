@@ -64,8 +64,8 @@ python3 -m venv .venv
 .venv/bin/python -m pip install '../kinetic-trust-library[v3-proofs]' .
 ```
 
-The server needs more packages. For it, and to run all tests, install `'.[server]'`
-instead of `.`.
+The server needs more packages: install `'.[server]'` instead of `.`. To run all
+tests, install `'httpx[http2]'` as well.
 
 Library and Service share a `major.minor` series that follows the KTP release
 they implement. Patch versions advance independently.

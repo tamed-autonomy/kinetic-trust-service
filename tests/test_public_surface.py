@@ -71,7 +71,7 @@ class PublicSurfaceTests(unittest.TestCase):
             )
         self.assertEqual(
             project["optional-dependencies"],
-            {"server": ["hypercorn==0.18.0", "httpx[http2]>=0.28,<0.30"]},
+            {"server": ["hypercorn==0.18.0", "httpcore[asyncio,http2]>=1.0.9,<2"]},
         )
         self.assertEqual(
             project["scripts"], {"ktp-admin": "kinetic_trust_service.server.admin:main"}
@@ -170,15 +170,17 @@ class PublicSurfaceTests(unittest.TestCase):
     def test_the_package_works_without_the_packages_of_the_server(self):
         script = """
 import sys
-sys.modules["hypercorn"] = sys.modules["httpx"] = None
+sys.modules["hypercorn"] = sys.modules["httpcore"] = None
 import kinetic_trust_service, kinetic_trust_service.v3.local
 import kinetic_trust_service.server.admin
-try:
-    import kinetic_trust_service.server.common.web
-except ImportError as error:
-    assert "kinetic-trust-service[server]" in str(error), error
-else:
-    raise AssertionError("hypercorn was found")
+from importlib import import_module
+for name in ("web", "client"):
+    try:
+        import_module("kinetic_trust_service.server.common." + name)
+    except ImportError as error:
+        assert "kinetic-trust-service[server]" in str(error), error
+    else:
+        raise AssertionError(name + " needs no other package")
 """
         attempt = subprocess.run(
             [sys.executable, "-c", script], capture_output=True, text=True

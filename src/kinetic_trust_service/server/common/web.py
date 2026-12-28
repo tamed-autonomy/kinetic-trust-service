@@ -252,6 +252,7 @@ class Server:
 
     Every reply has ``headers`` besides its own. A handler always runs to its end,
     even if the caller hangs up. ``now`` tells when a certificate has expired.
+    ``check`` takes the caller and the headers, and raises a Refusal.
     """
 
     def __init__(
@@ -263,6 +264,7 @@ class Server:
         limits=Limits(),
         headers=None,
         now=lambda: int(time.time()),
+        check=lambda caller, headers: None,
     ):
         self._routes = []
         for route in routes:
@@ -274,6 +276,7 @@ class Server:
         self._context = identity.context(server=True)
         self._revocations = revocations
         self._now = now
+        self._check = check
         self._fixed = {**(headers or {}), "X-KTP-Zone-ID": identity.zone}
         self._open = Counter()
         self._allowances = {}
@@ -526,6 +529,7 @@ class Server:
 
     async def _dispatch(self, caller, scope, body, request_id, received_at):
         headers = _headers(scope["headers"], self._limits.header_bytes)
+        self._check(caller, headers)
         path = scope["raw_path"].decode("latin-1")
         route, parts = self._find(scope["method"], path)
         if route.callers is not None and caller.kind not in route.callers:

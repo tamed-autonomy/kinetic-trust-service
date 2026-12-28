@@ -79,7 +79,7 @@ class WebCase(unittest.IsolatedAsyncioTestCase):
         self.oracle = self.zone.issue("oracle", "oracle-1")
         self.agent = self.zone.issue("agent", "writer")
 
-    async def serve(self, routes=(), *, limits=None, identity=None, **more):
+    async def serve(self, routes=(), *, limits=None, identity=None, port=0, **more):
         server = Server(
             [
                 Route("GET", "/who", who),
@@ -92,7 +92,7 @@ class WebCase(unittest.IsolatedAsyncioTestCase):
             limits=limits or self.limits,
             **more,
         )
-        await server.start("127.0.0.1", 0)
+        await server.start("127.0.0.1", port)
         self.addAsyncCleanup(server.stop)
         self.url = f"https://localhost:{server.port}"
         return server
