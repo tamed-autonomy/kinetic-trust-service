@@ -11,7 +11,6 @@ import logging
 import time
 from contextlib import closing, suppress
 from functools import partial
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from .certificates import (
@@ -34,6 +33,7 @@ from .keys import KEY_TABLES, KeyRefused, Keys
 from .outbox import OUTBOX_TABLES, Outbox
 from .sealed import create_secret, load_secret
 from .store import Store
+from .versions import SOFTWARE
 from .web import Limits, Refusal, Route, Server, json_response
 
 __all__ = ["SIGNING_TABLES", "Program", "ProgramRefused", "create_program"]
@@ -44,11 +44,6 @@ SIGNING_TABLES = (KEY_TABLES, OUTBOX_TABLES)
 _LOG = logging.getLogger("kinetic_trust_service.server")
 _LOOK_EVERY = 5
 _NO_STANDING = "this program's certificate is revoked or has ended"
-
-try:
-    _VERSION = version("kinetic-trust-service")
-except PackageNotFoundError:  # run from a checkout
-    _VERSION = "unknown"
 
 
 class ProgramRefused(Exception):
@@ -96,6 +91,7 @@ class Program:
         key, operator = read_operator_key(zone_directory)
         raw = read_public(zone_directory / "declaration.json")
         self.declaration = load_declaration(raw, key)
+        self.declaration.check_software()
         self._address = self.declaration.program(kind)
         body = self.declaration.body
         authority = read_authority(zone_directory / "authority.pem")
@@ -125,10 +121,9 @@ class Program:
                 )
             if known != (1, operator):
                 raise ProgramRefused("the zone has another operator than before")
-            self.declaration.check_floor(self.store.floor("declaration"))
-            self.store.raise_floor(
-                "declaration", self.declaration.version, self.declaration.digest
-            )
+            self.declaration.check_floors(self.store.floor)
+            for name, edition in self.declaration.editions.items():
+                self.store.raise_floor(name, *edition)
             self.revocations = Revocations(
                 self.identity.revoked,
                 self.identity.authority,
@@ -261,7 +256,7 @@ class Program:
         """Return what the Flight Recorder keeps about the start of a program."""
         return {
             "event": "program_started",
-            "version": _VERSION,
+            "version": SOFTWARE["service"],
             "declaration": self._declared(),
         }
 
@@ -327,7 +322,7 @@ class Program:
         return json_response(
             {
                 **self._names(),
-                "version": _VERSION,
+                "version": SOFTWARE["service"],
                 "uptime_seconds": int(time.monotonic() - self._started),
                 "declaration": self._declared(),
                 "time_servers": {

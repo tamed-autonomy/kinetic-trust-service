@@ -24,7 +24,7 @@ from kinetic_trust_service.server.common.declaration import (
 from kinetic_trust_service.server.common.files import FileRefused
 from kinetic_trust_service.server.common.sealed import SealRefused
 
-from .zone import PASSPHRASE
+from .zone import PASSPHRASE, REPORT, zone_rules
 
 BODY = {
     "zone": "zone:test",
@@ -41,6 +41,8 @@ BODY = {
     },
     "time_servers": [{"host": "time.example.com", "port": 123}],
     "limits": {"connections": 8, "requests": 100},
+    "replay_domain": 1,
+    "rules": zone_rules(),
     "records": {**RECORDS, "owner": "Audit", "authority": "The data policy"},
 }
 
@@ -106,6 +108,15 @@ class Content(unittest.TestCase):
             ("limits.requests", 1.5),
             ("limits.connections", None),
             ("limits.body", 1),
+            ("replay_domain", None),
+            ("replay_domain", 0),
+            ("replay_domain", "1"),
+            ("rules", None),
+            ("rules", []),
+            ("rules.version", 0),
+            ("rules.mass_ceiling", None),
+            # Only Library knows that this is too much.
+            ("rules.risk_factors.trust_trend.weight", 0.5),
             ("records", None),
             ("records.owner", ""),
             ("records.authority", " "),
@@ -146,6 +157,7 @@ class Signed(unittest.TestCase):
         self.assertRegex(found.digest, r"\Asha256:[0-9a-f]{64}\Z")
         self.assertEqual(found.program("pep")["port"], 8445)
         self.assertEqual(found.tag, f"3 {found.digest}")
+        self.assertEqual(list(found.rules.actions), [REPORT])
 
     def test_the_digest_stands_for_the_content(self):
         again = self.load(sign_declaration(copy.deepcopy(BODY), self.key))
@@ -206,12 +218,41 @@ class Signed(unittest.TestCase):
 
     def test_an_older_version_is_refused(self):
         found = self.load()
-        for floor in ((0, ""), (2, "sha256:other"), (3, found.digest)):
-            with self.subTest(floor=floor):
-                found.check_floor(floor)
-        for floor in ((4, found.digest), (3, "sha256:other")):
-            with self.subTest(floor=floor), self.assertRaises(DeclarationRefused):
-                found.check_floor(floor)
+        for name, (version, digest) in found.editions.items():
+            for floor, fits in (
+                ((0, ""), True),
+                ((version - 1, "sha256:other"), True),
+                ((version, digest), True),
+                ((version + 1, digest), False),
+                ((version, "sha256:other"), False),
+            ):
+                floors = {**found.editions, name: floor}
+                with self.subTest(name=name, floor=floor):
+                    if fits:
+                        found.check_floors(floors.get)
+                        continue
+                    with self.assertRaisesRegex(DeclarationRefused, f"^{name}"):
+                        found.check_floors(floors.get)
+
+    def test_the_rules_have_a_version_of_their_own(self):
+        """A readiness test counts for one version of them, so nothing else ends it."""
+        before = self.load().editions
+        other = self.load(sign_declaration(changed("limits.requests", 99), self.key))
+        self.assertNotEqual(other.editions["declaration"], before["declaration"])
+        self.assertEqual(other.editions["rules"], before["rules"])
+        other = self.load(sign_declaration(changed("rules.mass_ceiling", 90), self.key))
+        self.assertNotEqual(other.editions["rules"], before["rules"])
+
+    def test_other_software_than_declared_is_refused(self):
+        self.load().check_software()
+        for name in ("service", "library"):
+            body = changed(f"rules.software.{name}", "9.9.9")
+            found = self.load(sign_declaration(body, self.key))
+            with (
+                self.subTest(name=name),
+                self.assertRaisesRegex(DeclarationRefused, "9.9.9"),
+            ):
+                found.check_software()
 
 
 class OperatorKey(unittest.TestCase):

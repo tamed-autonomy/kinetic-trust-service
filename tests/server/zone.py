@@ -1,9 +1,13 @@
 """A zone made fresh for one test: its authority, its declaration, its programs."""
 
+import base64
+import copy
 import socket
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kinetic_trust_service.server.common.certificates import (
     Authority,
@@ -20,11 +24,47 @@ from kinetic_trust_service.server.common.declaration import (
 )
 from kinetic_trust_service.server.common.files import write_public
 from kinetic_trust_service.server.common.program import create_program
+from kinetic_trust_service.server.common.rules import RULES
 
 ZONE = "zone:test"
 AGENT = "agent:guarantor:7gen:optimized:a1b2c3d4"
 PASSPHRASE = "a passphrase for tests"
 SECRET = bytes(range(32))
+# Only for tests, so everybody may know it.
+ASSESSOR = Ed25519PrivateKey.from_private_bytes(bytes(32))
+REPORT = "urn:ktp:operation:write-report"
+
+
+def assessor_key(key=ASSESSOR):
+    """Return what a declaration says about the key of an assessor."""
+    x = base64.urlsafe_b64encode(key.public_key().public_bytes_raw())
+    return {
+        "assessor": "assessor-1",
+        "alg": "EdDSA",
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": x.rstrip(b"=").decode(),
+        "not_before": "2020-01-01T00:00:00Z",
+        "not_after": "2100-01-01T00:00:00Z",
+    }
+
+
+def zone_rules():
+    """Return the drafted rules, with an answer to everything that they leave open."""
+    rules = copy.deepcopy(RULES)
+    rules["soul_veto"]["frameworks"] = ["example-registry"]
+    rules["external_root"]["adjudicator"] = "example-adjudicator"
+    rules["boundary"]["jurisdictions"] = ["example-jurisdiction"]
+    rules["boundary"]["authority_limits"] = ["reports of this zone only"]
+    rules["boundary"]["affected_outside"] = [
+        {"class": "customer", "review_route": "https://example.com/review"}
+    ]
+    rules["repair"]["route"] = "https://example.com/repair"
+    rules["assessors"] = {"assessor-key-1": assessor_key()}
+    report = rules["actions"][REPORT]
+    report["affected_outside"] = ["customer"]
+    report["assessment"]["specification"] = "sha256:" + "0" * 64
+    return rules
 
 
 def free_ports(count):
@@ -103,6 +143,8 @@ class Zone:
             },
             "time_servers": [],
             "limits": {"connections": 8, "requests": 100},
+            "replay_domain": 1,
+            "rules": zone_rules(),
             "records": {**RECORDS, "owner": "Audit", "authority": "The data policy"},
             **changes,
         }

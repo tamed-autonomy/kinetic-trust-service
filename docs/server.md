@@ -38,9 +38,8 @@ ktp-admin declaration sign /srv/ktp/zone draft.json
 ```
 
 `draft` prints the next version: the first one with default values, or the present
-one with a higher number. Edit it before you sign it. The first one also needs two
-answers that only you have: who is responsible for the records, and by what right they
-are kept.
+one with a higher number. Edit it before you sign it. The first one also has empty
+places for answers that only you have. `sign` names the next one that is missing.
 
 | Member | Content |
 |---|---|
@@ -49,10 +48,63 @@ are kept.
 | `time_servers` | Host and port of each time server. The list can be empty. |
 | `limits` | Connections, and requests in a second, that one caller may use |
 | `records` | How long the Flight Recorder keeps what, and why. See [below](#how-long-records-are-kept). |
+| `replay_domain` | A number that goes into every Trust Proof. Proofs from before a change of it count no more. |
+| `rules` | What agents can ask for, and how trust is measured. See [below](#the-rules). |
 
 Restart the programs after signing. A program refuses a declaration that is older
-than the one it used last, or that has another content under the same number. Every
-reply names the declaration in `X-KTP-Declaration`.
+than the one it used last, or that has another content under the same number. The
+same holds for the `rules`, which have a number of their own. Every reply names the
+declaration in `X-KTP-Declaration`.
+
+### The rules
+
+You write each decision once. The programs make KTP's profiles and their digests from
+it. `sign` also lets the Library check them, so rules that it would refuse later are
+never signed. **The numbers in the draft are proposals.** They make the programs work
+together. Nobody has tested whether they fit your zone.
+
+| Member | Content |
+|---|---|
+| `version` | A number that must rise with each change of the rules |
+| `software` | The versions of this package and of the Library. A program with other versions does not start. |
+| `risk_factors` | For each of KTP's five factors its signals, how they are combined, and its weight. The weights add up to 1. |
+| `sensors` | For each signal what is `calm`, what is `alarm`, and the `feeds` that report it |
+| `soul_veto` | The frameworks that are asked before every action, and can forbid it, for example a law. At least one. |
+| `external_root` | Who decides whether somebody attested something false, and how far away the root outside the zone can be |
+| `boundary` | The resources, which classes of agents may act, and who outside can be affected |
+| `mass_ceiling` | The most trust that anybody can have here |
+| `margins` | How much room an action needs to be allowed, and what happens with less |
+| `repair` | What a breach costs, how fast it is repaired, and how many the zone can bear |
+| `assessors` | The public keys of those who test agents |
+| `actions` | Everything that an agent can ask for |
+
+**Empty places.** These you have to fill in: `soul_veto.frameworks`,
+`external_root.adjudicator`, `boundary.jurisdictions` and `.authority_limits`,
+`boundary.affected_outside`, `repair.route`, `assessors`, and for each action
+`affected_outside` and the digest of the document that says how it is tested. Nobody
+is affected outside? Then say so with an empty list.
+
+**Sensors.** A signal is a number between `calm` and `alarm`, or one of the `labels`
+that you give a stress from 0 to 1. `alarm` can be the lower number. The name in
+`sensor` is the one in the certificate. The first feed counts. The others are its
+backups, in that order, and each needs another sensor, another `group` and `evidence`
+that it is independent.
+
+**Actions.** An action is one method, one path and one content, and nothing else is
+the same action. The method is `PATCH`, `POST` or `PUT`. The paths `/v1/…` and
+`/.well-known/…` belong to the programs. `class` and `demand` say how risky it is, and
+`limits.max_bytes` how large a request can be.
+
+**When a readiness test has to be repeated.** It counts for one version of the rules.
+So every change of the rules ends it, and so does new software. After an upgrade
+`draft` prints the new versions, and you sign again. Two builds with the same version
+number look alike, so give your own builds their own numbers. Changes outside `rules`,
+such as another port, do not end a test.
+
+**What the rules cannot say yet.** KTP knows more than this package does here: an
+enclosure for agents, a policy about people, handing control back, an emergency
+policy, demand that depends on inputs, and several Oracles that agree. `sign` refuses
+members that it does not know.
 
 ## Give a component its certificate
 
@@ -91,8 +143,8 @@ adds: an agent's certificate cannot belong to a server.
 
 A program has a directory that only its own system user can open: `secret`,
 `tls.key`, `tls.pem` and `state.db`. The database belongs to one program with one
-name. It remembers the operator, and the highest number of the declaration, of the
-list of revoked certificates and of the clock that the program has seen.
+name. It remembers the operator, and the highest number of the declaration, of its
+rules, of the list of revoked certificates and of the clock that the program has seen.
 
 - A program does not start if a file is missing, damaged or open to other users. It
   never makes a new database by itself, because an empty one would have forgotten

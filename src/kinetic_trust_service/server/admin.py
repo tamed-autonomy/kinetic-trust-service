@@ -34,8 +34,10 @@ from .common.documents import moment, read_object
 from .common.files import FileRefused, read_public, write_public
 from .common.keys import PURPOSES, REASONS
 from .common.records import RECORD_TYPES
+from .common.rules import RULES
 from .common.sealed import create_secret, load_secret
 from .common.store import Store
+from .common.versions import SOFTWARE
 
 __all__ = ["main"]
 
@@ -82,6 +84,9 @@ def _declaration_draft(options):
     current = _current(options.directory)
     if current is not None:
         body = {**current.body, "version": current.version + 1}
+        if body["rules"]["software"] != SOFTWARE:
+            body["rules"]["software"] = SOFTWARE
+            body["rules"]["version"] += 1
     else:
         body = {
             "zone": zone,
@@ -99,6 +104,8 @@ def _declaration_draft(options):
             "time_servers": [],
             "limits": {"connections": 8, "requests": 100},
             "records": RECORDS,
+            "replay_domain": 1,
+            "rules": RULES,
         }
     print(json.dumps(body, indent=2))
 
@@ -112,14 +119,18 @@ def _declaration_sign(options):
         options.directory, ask_passphrase(options, "Zone passphrase")
     )
     raw = sign_declaration(body, key)
+    declared = load_declaration(raw, key.public_key())
+    declared.check_software()
     zone, authority = _authority(options)
     if body["zone"] != zone:
         raise Mistake(f"zone: this directory belongs to {zone}")
     if body["authority"] != authority:
         raise Mistake(f"authority: the zone's own is {authority}")
     current = _current(options.directory)
-    if current is not None and body["version"] <= current.version:
-        raise Mistake(f"version: needs to be higher than {current.version}")
+    if current is not None:
+        if declared.version <= current.version:
+            raise Mistake(f"version: needs to be higher than {current.version}")
+        declared.check_floors(current.editions.get)
     write_public(options.directory / "declaration.json", raw, replace=True)
     print(f"Signed version {body['version']}. Restart every program to use it.")
 
