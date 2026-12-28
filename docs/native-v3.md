@@ -111,15 +111,15 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   the score in the proof, if the receiver verified who signed it. `live_e_trust`
   is the score computed from live evidence. `live_reading` holds the risk and
   capacity that Library compared at dispatch. A value that was not established is
-  null.
+  null. That includes a live score for which a measurement was missing.
 * `recover_issuances(ledger)` returns a record of every proof that was issued or
   refused, including refusals for a veto, an outage, an unhealthy clock, an
   unsupported deployment or a mistake in the profile. Only a profile that is too
   incomplete to name its request leaves no record. A proof is not released until
-  its record is committed. A second proof with an ID that was
-  already issued is refused as `PROOF_ID_REUSED`. This history is a digest chain in
-  the replay database. Nothing outside that database shows when its newest records
-  are missing, so the database itself needs separate custody.
+  its record is committed. A second proof with an ID that was already issued is
+  refused as `PROOF_ID_REUSED`. This history is a digest chain in the replay
+  database. Nothing outside that database shows when its newest records are
+  missing, so the database itself needs separate custody.
 * Over transport, a refusal has the status, `X-KTP-Veto` header and body that
   KTP-ENFORCE and KTP-CORE describe: an error code, the action's risk, the current
   trust score and tier, and what the caller can do next. It answers the request

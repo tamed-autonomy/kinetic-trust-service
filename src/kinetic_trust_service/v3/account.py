@@ -54,6 +54,9 @@ class Accounts:
     def of(self, *, action_risk=None, claims=None, core=None):
         """Use only verified proof ``claims`` and this attempt's live ``core``."""
         capacity = None if core is None else core.capacity
+        # Library still computes a bound when a measurement is missing. That bound
+        # can only restrict. It is nobody's score.
+        known = capacity is not None and capacity.capacity_known
         return Account(
             request_id=self._operation["request_id"],
             agent=self._operation["actor"],
@@ -62,9 +65,9 @@ class Accounts:
             action_risk=action_risk,
             e_trust=None if claims is None else claims["e_trust"],
             live_e_trust=(
-                None
-                if capacity is None
-                else wire_number(wire_floor(capacity.decision_effective_trust))
+                wire_number(wire_floor(capacity.decision_effective_trust))
+                if known
+                else None
             ),
             soul_clear=(
                 None if core is None else core.soul.state is SoulGateState.CLEAR
