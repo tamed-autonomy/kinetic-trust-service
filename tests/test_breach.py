@@ -119,13 +119,23 @@ class BreachTests(LocalCase):
 
 class DeclarationTests(LocalCase):
     def test_a_signal_without_a_feed_gives_no_proof(self):
-        del self.profile["deployment"]["feeds"]["feed-04"]
+        """The factor's other signal has one, so the factor is only in part unknown."""
+        del self.profile["deployment"]["feeds"]["feed-03"]
         with self.assertRaisesRegex(local.IssuanceFailure, "TP_UNDETERMINED"):
             self.action()
         (record,) = local.recover_issuances(self.ledger)
         # Nobody measured the zone, so nobody knows the score.
         self.assertIsNone(record["live_e_trust"])
         self.assertEqual(record["action_risk"], 24)
+
+    def test_a_risk_factor_without_any_feed_is_refused_by_name(self):
+        del self.profile["deployment"]["feeds"]["feed-04"]
+        with self.assertRaisesRegex(
+            local.UnsupportedDeployment, "no feed for attestation_coverage"
+        ):
+            self.action()
+        (record,) = local.recover_issuances(self.ledger)
+        self.assertEqual(record["reason"], "UNSUPPORTED_DEPLOYMENT")
 
     def test_a_signal_that_goes_silent_gives_no_live_score(self):
         action = self.action()

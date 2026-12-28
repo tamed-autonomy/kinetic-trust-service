@@ -72,7 +72,7 @@ class KeyTests(LocalCase):
         # Another Oracle node that still holds the former key.
         former = copy(self.oracle)
         self.oracle.rotate()
-        verifier, _, _ = self.oracle.install(self.profile["operation"], "sha256")
+        verifier, _, _ = self.oracle.install(self.profile["operation"], "sha256", {})
 
         def verify(proof, now):
             return verifier.verify(proof, now=now, clock_healthy=True).reason
@@ -111,6 +111,37 @@ class KeyTests(LocalCase):
         self.assertTrue(after.dispatch(self.target).dispatched)
         self.assertEqual(self.kid(self.issue("later")), self.kid(after))
 
+    def test_one_proof_can_be_revoked(self):
+        first, second = self.issue("first"), self.issue("second")
+        self.oracle.revoke_proof("proof-first")
+        self.refused(first, "TP_PROOF_REVOKED")
+        self.assertTrue(second.dispatch(self.target).dispatched)
+        self.assertEqual(self.kid(self.issue("later")), self.kid(first))
+
+    def test_a_proof_can_be_revoked_before_it_is_issued(self):
+        self.oracle.revoke_proof("proof-first")
+        with self.assertRaisesRegex(local.IssuanceFailure, "TP_PROOF_REVOKED"):
+            self.issue("first")
+
+    def test_a_proof_is_revoked_by_a_readable_id(self):
+        for proof_id in (None, "", 1, b"proof-first"):
+            with self.subTest(proof_id=proof_id):
+                with self.assertRaisesRegex(ValueError, "by its ID"):
+                    self.oracle.revoke_proof(proof_id)
+
+    def test_a_proof_revoked_during_the_last_check_stops_the_write(self):
+        action = self.issue("first")
+        check = local.PendingAction._check_again
+
+        def revoking(action):
+            result = check(action)
+            self.oracle.revoke_proof("proof-first")
+            return result
+
+        with patch.object(local.PendingAction, "_check_again", revoking):
+            self.refused(action, "TP_PROOF_REVOKED")
+        self.assertEqual(self.written(), [])
+
     def test_planned_rotation_needs_a_healthy_clock(self):
         """The overlap could not be measured. An emergency does not wait for it."""
         before = self.kid(self.issue("before"))
@@ -143,6 +174,7 @@ class KeyTests(LocalCase):
                         self.issue(request_id)
                     self.clock.time, self.clock.healthy = 2 * 10**9, True
                     target = self.root / f"{request_id}.sqlite"
+                    self.ledger = self.root / f"{request_id}-ledger.sqlite"
                     action = self.issue(request_id)
                     self.assertTrue(action.dispatch(target).dispatched)
                     # The year starts now, not at the wrong time.
@@ -297,6 +329,58 @@ class KeyTests(LocalCase):
 
         with patch.object(local.PendingAction, "_check_again", revoking):
             self.assertTrue(action.dispatch(self.target).dispatched)
+        self.assertEqual(len(checks), 1)
+
+    def test_revoking_other_proofs_does_not_repeat_the_last_check(self):
+        """Both databases are locked for it, so others wait until it ends."""
+        action = self.issue("first")
+        check, checks = local.PendingAction._check_again, []
+
+        def revoking(action):
+            self.oracle.revoke_proof(f"proof-of-another-{len(checks)}")
+            checks.append(check(action).reason)
+            self.oracle.revoke_proof("proof-of-another")
+            self.assertLess(len(checks), 5)
+            return check(action)
+
+        with patch.object(local.PendingAction, "_check_again", revoking):
+            self.assertTrue(action.dispatch(self.target).dispatched)
+        self.assertEqual(len(checks), 1)
+
+    def test_a_proof_that_is_revoked_is_checked_only_once_more(self):
+        """The second check names the reason. Nothing can make it valid again."""
+        for name, revoke in (
+            ("proof", lambda: self.oracle.revoke_proof("proof-proof")),
+            ("key", self.oracle.revoke),
+        ):
+            with self.subTest(revoked=name):
+                action = self.issue(name)
+                check, checks = local.PendingAction._check_again, []
+
+                def revoking(action):
+                    result = check(action)
+                    checks.append(result.reason)
+                    if len(checks) == 1:
+                        revoke()
+                    return result
+
+                with patch.object(local.PendingAction, "_check_again", revoking):
+                    self.assertFalse(action.dispatch(self.target).dispatched)
+                self.assertEqual(checks, ["NATIVE_PREREQUISITES_VALID", "RB_PROOF"])
+
+    def test_a_check_that_overlooks_a_revocation_does_not_write(self):
+        action = self.issue("first")
+        check, checks = local.PendingAction._check_again, []
+
+        def overlooking(action):
+            checks.append(check(action))
+            self.oracle.revoke_proof("proof-first")
+            return checks[0]
+
+        with patch.object(local.PendingAction, "_check_again", overlooking):
+            outcome = action.dispatch(self.target)
+        self.assertEqual((outcome.dispatched, outcome.reason), (False, "RB_PROOF"))
+        self.assertEqual(self.written(), [])
         self.assertEqual(len(checks), 2)
 
     def test_a_source_may_date_its_evidence_on_another_thread(self):
@@ -387,7 +471,7 @@ class KeyTests(LocalCase):
         action = self.issue("before")
         self.oracle.rotate()
         self.oracle.revoke(self.kid(action))
-        verifier, _, _ = self.oracle.install(self.profile["operation"], "sha256")
+        verifier, _, _ = self.oracle.install(self.profile["operation"], "sha256", {})
         late = verifier.verify(
             action.invocation.compact_proof, now=1000 + 37 * DAY, clock_healthy=True
         )

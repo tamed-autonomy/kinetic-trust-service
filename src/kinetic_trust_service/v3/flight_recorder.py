@@ -112,6 +112,8 @@ def _facts(account, *, denied):
         "action_risk": account.action_risk,
         "e_trust": account.e_trust,
         "live_e_trust": account.live_e_trust,
+        # KTP-ENFORCE, Tier Transitions: entering and leaving it is logged.
+        "hibernating": account.hibernating,
         "soul_constraints": account.soul_constraints,
         # KTP deployment profile, Boundary: a denial records the declared route.
         "review_routes": account.review_routes if denied else [],
@@ -337,6 +339,11 @@ class FlightRecorder:
                     None
                     if result.checks_not_installed is None
                     else list(result.checks_not_installed)
+                ),
+                "settings_missing": (
+                    None
+                    if result.settings_missing is None
+                    else list(result.settings_missing)
                 ),
                 "request_digest": _digest(association.canonical_request_bytes),
                 "proof_digest": _proof_digest(association.compact_proof),

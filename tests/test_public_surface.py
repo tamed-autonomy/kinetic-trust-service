@@ -9,8 +9,6 @@ import tomllib
 import unittest
 
 import kinetic_trust_service
-import kinetic_trust_service.evidence as evidence
-import kinetic_trust_service.issuance as issuance
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -155,28 +153,23 @@ class PublicSurfaceTests(unittest.TestCase):
     def test_root_and_focused_exports_are_exact_and_identical(self) -> None:
         self.assertEqual(set(kinetic_trust_service.__all__), SERVICE_EXPORTS)
         self.assertEqual(tuple(kinetic_trust_service.__all__), tuple(sorted(SERVICE_EXPORTS)))
-        self.assertEqual(evidence.__all__, (
-            "EvidenceAdapter", "EvidenceAdapterError", "EvidenceHost", "EvidenceQuery"
-        ))
-        self.assertEqual(issuance.__all__, [
-            "EvaluatedWithoutProof", "IssuedProof", "IssuanceOutcome", "Issuer", "RejectedIssuance"
-        ])
         for name in SERVICE_EXPORTS:
             owner = kinetic_trust_service.v3
             self.assertIs(getattr(kinetic_trust_service, name), getattr(owner, name))
         self.assertFalse(hasattr(kinetic_trust_service, "SensorPluginHost"))
         self.assertFalse(hasattr(kinetic_trust_service, "SensorPluginError"))
-        self.assertIsNone(find_spec("kinetic_trust_service.plugins"))
+        for removed in ("plugins", "evidence", "issuance"):
+            self.assertIsNone(find_spec("kinetic_trust_service." + removed))
 
     def test_a_library_build_that_is_too_old_is_named_at_import(self):
         """Both builds declare the same prerelease version.
 
-        The live reading came with the last of the changes that Service needs.
+        Supervision evidence came with the last of the changes that Service needs.
         """
         script = """
 import dataclasses, kinetic_trust_library
 from kinetic_trust_library import NativeEvaluationResult as current
-kept = [f.name for f in dataclasses.fields(current) if f.name != "live_reading_bytes"]
+kept = [f.name for f in dataclasses.fields(current) if f.name != "supervision_evidence"]
 older = dataclasses.make_dataclass("NativeEvaluationResult", kept)
 kinetic_trust_library.NativeEvaluationResult = older
 import kinetic_trust_service.v3.local

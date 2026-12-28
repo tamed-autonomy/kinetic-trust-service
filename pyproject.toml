@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "kinetic-trust-service"
 version = "3.0.0.dev0"
-description = "Synchronous KTP evidence, issuance and native v3 invocation composition"
+description = "Synchronous composition of native KTP v3 evaluations"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["kinetic-trust-library[v3-proofs]==3.0.0.dev0"]

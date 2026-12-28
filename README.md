@@ -18,7 +18,10 @@ certified, maintained, or endorsed by NMCITRA.
 |---|---|
 | `kinetic_trust_service` | `Invocation`, `evaluate_invocation` and `revalidate_invocation`: evaluate one v3 request with your installed Library policy. See the [native wiring guide](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/native-v3.md). |
 | `kinetic_trust_service.v3.local` | Offline adapters for integration tests, used by the separate `kinetic-trust-reference` project. Evidence and credentials are simulated. The clock is real unless a test installs its own. Do not use them in production. |
-| `kinetic_trust_service.evidence`, `kinetic_trust_service.issuance` | The [version 2.1 helpers](#version-21-helpers). |
+
+The version 2.1 modules `evidence` and `issuance` are gone, because Library 3.0.0
+has no version 2.1 code to compose. For KTP v2.1.0, stay on the published 2.1
+packages.
 
 ## Who does what
 
@@ -75,125 +78,6 @@ directory of Library's built FROST tools.
 
 Maintainers preparing a package publication must follow the
 [PyPI release procedure](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/releasing.md).
-
-## Version 2.1 helpers
-
-These modules compose Library's KTP v2.1.0 evaluation. They do not evaluate v3
-requests. Import them from their own modules: the package root no longer exports
-them. The published 2.1 packages stay pinned to the immutable KTP v2.1.0 tag.
-
-### Direct evidence injection
-
-The product supplies `product_declarations`: a tuple of complete, product- or
-adapter-owned Library `ObservationDeclaration` values. These include source
-identity, sequence, class-specific measurement facts, domain, and times; see
-[Library's declaration documentation](https://github.com/tamed-autonomy/kinetic-trust-library/blob/main/CONTEXT.md)
-and the
-[declaration model](https://github.com/tamed-autonomy/kinetic-trust-library/blob/main/src/kinetic_trust_library/models/evidence.py).
-The product owns external clients, configuration, credentials, and source
-authenticity and completeness. Service neither creates nor repairs semantic
-evidence.
-
-```python
-from datetime import datetime, timezone
-
-from kinetic_trust_library.models.evidence import ObservationDeclaration
-from kinetic_trust_service.evidence import EvidenceHost, EvidenceQuery
-
-
-class ProductEvidenceAdapter:
-    def __init__(
-        self,
-        declarations: tuple[ObservationDeclaration, ...],
-    ) -> None:
-        self._declarations = declarations
-
-    @property
-    def adapter_id(self) -> str:
-        return "adapter:product-evidence"
-
-    def collect(
-        self,
-        query: EvidenceQuery,
-        /,
-    ) -> tuple[ObservationDeclaration, ...]:
-        return self._declarations
-
-
-host = EvidenceHost((ProductEvidenceAdapter(product_declarations),))
-observations = host.collect(
-    EvidenceQuery(
-        operation_id="operation:example:1",
-        subject="urn:agent:example",
-        cutoff=datetime(2026, 10, 7, 12, 0, tzinfo=timezone.utc),
-    )
-)
-```
-
-This is an integration skeleton: `product_declarations` must already exist.
-`EvidenceQuery` carries an operational request, not evidence. `adapter_id`
-identifies an integration and is never inferred as a declaration's `source_id`.
-`EvidenceHost` calls adapters in registration order and stops at the first
-failure, raising `EvidenceAdapterError` with that adapter's ID. It provides no
-retry, evidence repair, or source-health inference.
-
-### One-evaluation issuance
-
-The product assembles a complete Library `EvaluationRequest` as `request`, a
-`ProofIntent` as `proof_intent`, and a configured Library `TrustProofs` facade as
-`proofs` with a caller-owned `ProofSigner` as `signer`. See
-[Library's evaluation and proof examples](https://github.com/tamed-autonomy/kinetic-trust-library/blob/main/README.md).
-`ProofIntent` supplies proof ID, resource, context hash, trajectory ID, and
-requested lifetime; Library derives decision identity and issuance time from the
-evaluation and bounds expiry.
-
-```python
-from kinetic_trust_service.issuance import (
-    EvaluatedWithoutProof,
-    IssuedProof,
-    Issuer,
-    RejectedIssuance,
-)
-
-outcome = Issuer(proofs).issue(
-    request,
-    proof=proof_intent,
-    signer=signer,
-)
-
-if type(outcome) is RejectedIssuance:
-    rejection = outcome.rejection
-elif type(outcome) is EvaluatedWithoutProof:
-    evaluation = outcome.evaluation
-    core_capacity = evaluation.core_capacity
-    envelope = evaluation.envelope
-    record = outcome.record
-else:
-    assert type(outcome) is IssuedProof
-    evaluation = outcome.evaluation
-    core_capacity = evaluation.core_capacity
-    envelope = evaluation.envelope
-    record = outcome.record
-    proof_token = outcome.proof
-```
-
-`Issuer` evaluates once. A rejected request returns `RejectedIssuance` without
-a record or proof. A valid evaluation produces Library's deterministic
-`DecisionRecord`; non-clear Soul assessments return `EvaluatedWithoutProof`,
-while Soul-clear evaluations proceed to proof issuance and return `IssuedProof`.
-Operational errors propagate to the caller, which owns recovery and
-retry/reconciliation.
-
-`evaluation.core_capacity` (Core Capacity Result) and `evaluation.envelope`
-(Kinetic Envelope Result) are separate returned facts, not one combined decision.
-On the Soul short path, `record.core_capacity_digest` and
-`record.capacity_relation` are `None`.
-
-A Soul-clear evaluation can receive a proof even when Envelope supervision is
-`SILENT_VETO`. Proof is not permission. These outcomes and
-returned records do not establish storage, acceptance, execution, or
-enforcement. The product decides whether and how to store results, recover
-from operational errors, enforce policy, or execute actions.
 
 ## Contributing and security
 

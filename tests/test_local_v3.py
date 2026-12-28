@@ -4,15 +4,22 @@ import json
 import sqlite3
 import traceback
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import fields, replace
 from hashlib import sha256
+from inspect import signature
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, main
 from unittest.mock import patch
 
-from kinetic_trust_service import evaluate_invocation, revalidate_invocation
+from kinetic_trust_library import InstalledNativeEvaluationVerifier
+
+from kinetic_trust_service import (
+    Invocation,
+    evaluate_invocation,
+    revalidate_invocation,
+)
 from kinetic_trust_service.v3 import local, transport
 from kinetic_trust_service.v3.decision import Decision
 from kinetic_trust_service.v3.storage import ReportTarget
@@ -98,6 +105,7 @@ class LocalEvaluationTests(LocalCase):
                 "human_eligibility",
                 "normative_demand",
                 "readiness_threshold",
+                "supervision",
             ],
         )
 
@@ -128,7 +136,7 @@ class LocalEvaluationTests(LocalCase):
 
     def test_supervision_that_nobody_provides_is_refused_by_name(self):
         self.current = replace(history(), stress=0.1)
-        self.denied(self.action(), "SUPERVISION_UNAVAILABLE")
+        self.denied(self.action(), "SUPERVISION_POLICY_REQUIRED")
         record = self.recover()[-1]
         self.assertEqual(record["supervision"], "silent_veto")
         evaluated = json.loads(record["geometry"])["result"]
@@ -137,6 +145,55 @@ class LocalEvaluationTests(LocalCase):
     def test_constraint_that_the_target_cannot_enforce_is_refused_by_name(self):
         self.profile["authority"]["grant"]["ceilings"]["max_calls"] = 7
         self.denied(self.action(), "CONSTRAINTS_UNSUPPORTED")
+
+    def test_the_product_can_raise_the_supervision_that_an_action_needs(self):
+        seen = []
+
+        def stricter(verifier, invocation, **options):
+            seen.append(
+                evaluate_invocation(
+                    verifier, invocation, minimum_supervision="assisted", **options
+                )
+            )
+            return seen[-1]
+
+        with patch.object(local, "evaluate_invocation", stricter):
+            self.denied(self.action(), "SUPERVISION_POLICY_REQUIRED")
+        self.assertEqual(seen[0].supervision, "assisted")
+        self.assertEqual(self.recover()[-1]["supervision"], "silent_veto")
+
+    def test_every_input_of_the_library_can_be_supplied(self):
+        """An input that Service leaves out could never satisfy its check."""
+
+        class Recorder:
+            def verify(self, *args, **options):
+                return self.of("verify", *args, **options)
+
+            def revalidate_existing(self, *args, **options):
+                return self.of("revalidate_existing", *args, **options)
+
+            def of(self, method, *args, **options):
+                method = getattr(InstalledNativeEvaluationVerifier, method)
+                return signature(method).bind(self, *args, **options).arguments
+
+        def expected(method):
+            return set(signature(method).parameters) - {"self"}
+
+        given = {field.name: object() for field in fields(Invocation)}
+        options = dict(now=1000, clock_healthy=True, minimum_supervision="regulated")
+        passed = evaluate_invocation(Recorder(), Invocation(**given), **options)
+        del passed["self"]
+        self.assertEqual(set(passed), expected(InstalledNativeEvaluationVerifier.verify))
+        self.assertEqual(passed, {**given, **options})
+
+        method = InstalledNativeEvaluationVerifier.revalidate_existing
+        options |= {
+            name: object() for name in expected(method) - {"previous", *options}
+        }
+        previous = object()
+        passed = revalidate_invocation(Recorder(), previous, **options)
+        del passed["self"]
+        self.assertEqual(passed, {"previous": previous, **options})
 
     def test_target_checks_the_result_itself(self):
         """The receiver checked it too, but the target owns the effect."""
@@ -216,8 +273,8 @@ class LocalEvaluationTests(LocalCase):
             def sign(self, message, **scope):
                 raise OSError("key store offline")
 
-        def broken(operation, algorithm):
-            verifier, _, kid = install(operation, algorithm)
+        def broken(*scope):
+            verifier, _, kid = install(*scope)
             return verifier, Signer(), kid
 
         with patch.object(oracle, "install", broken):

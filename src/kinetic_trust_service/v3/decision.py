@@ -2,6 +2,7 @@
 
 import logging
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from pathlib import Path
 from traceback import extract_tb
 
@@ -19,6 +20,8 @@ _RESULT = (
     "checked_at",
     "expires_at",
     "checks_not_installed",
+    "settings_missing",
+    "trust_velocity",
     "canonical_geometry_bytes",
     "tightened_constraints_bytes",
     "live_reading_bytes",
@@ -51,6 +54,9 @@ class Decision:
     checked_at: int | None = None
     expires_at: int | None = None
     checks_not_installed: tuple[str, ...] | None = None
+    settings_missing: tuple[str, ...] | None = None
+    # dE/dt in points per second, if two scores show it.
+    trust_velocity: Decimal | None = None
     canonical_geometry_bytes: bytes | None = None
     tightened_constraints_bytes: bytes | None = None
     live_reading_bytes: bytes | None = None
@@ -64,11 +70,16 @@ class Decision:
 
 
 def decide(result, account, *, proof_is_invalid):
-    return Decision(
+    decision = Decision(
         account=account,
         proof_is_invalid=proof_is_invalid,
         **{name: getattr(result, name) for name in _RESULT},
     )
+    if decision.reason == VALID:
+        return decision
+    # Library can name the supervision that a refused action still needs. Its
+    # geometry keeps that. Here every refusal has the same level.
+    return decision.refuse(decision.reason)
 
 
 def decide_error(invocation, error, reason, account):

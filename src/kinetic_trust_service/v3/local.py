@@ -18,8 +18,10 @@ from typing import Callable, ContextManager, Mapping
 import rfc8785
 from kinetic_trust_library import (
     InstalledNativeEvaluationVerifier,
+    InstalledZoneMassCeiling,
     NativeEvaluationResult,
     ValidationError,
+    wire_number,
 )
 from kinetic_trust_library.v3.core_claims import NativeCoreClaimsSource
 from kinetic_trust_library.v3.geometry_verifier import InstalledGeometryVerifier
@@ -41,6 +43,7 @@ from kinetic_trust_library.v3.soul import SoulGateState
 from kinetic_trust_service import Invocation, evaluate_invocation
 
 from .account import Accounts, classified_risk, known
+from .agents import AgentMemory, is_behind
 from .breach import BreachUnknown
 from .clock import Clock, SimulatedClock, SystemClock
 from .decision import VALID, decide, decide_error
@@ -48,11 +51,13 @@ from .flight_recorder import FlightRecorder, IssuanceJournal, ProofIdReused
 from .oracle import LocalOracle
 from .providers import AFFECTED_OUTSIDE, install_sources
 from .readiness import install_readiness
+from .sensors import unobserved_factors
+from .sponsor import ObligationsUnknown
 from .storage import ReplayLedger, ReportTarget, unmet_condition
 from .transport import exercise_authenticated_transport, unsent_fields
 
 # Library builds share one prerelease version, so the dependency accepts older ones.
-if "live_reading_bytes" not in NativeEvaluationResult.__dataclass_fields__:
+if "supervision_evidence" not in NativeEvaluationResult.__dataclass_fields__:
     raise ImportError(
         "this Service needs a newer build of kinetic-trust-library 3.0.0.dev0: "
         "install the commit that its CI workflow names"
@@ -110,6 +115,10 @@ class Observation:
 
     ``open_breach`` tells whether the zone's audit holds a breach by this agent
     that nobody has reconciled. Any value but True or False counts as unknown.
+
+    ``obligations`` holds every bond that this agent answers for as a sponsor, each
+    as Library's sponsor obligations describe it. The empty tuple says that there
+    are none. Anything but a tuple counts as unknown, and then no proof is issued.
     """
 
     history: tuple[dict, ...]
@@ -117,6 +126,7 @@ class Observation:
     veto: bool = False
     soul: Mapping[str, str] | None = None
     open_breach: bool = False
+    obligations: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -162,7 +172,8 @@ class PendingAction:
     _carrier: str | None
     _clock: Clock
     _keys_held: ContextManager
-    _revocations: Callable[[], int]
+    _revoked: Callable[[], bool]
+    _memory: AgentMemory
 
     def _check_again(self):
         """Evaluate now an action whose request is already reserved."""
@@ -195,16 +206,22 @@ class PendingAction:
         over_transport = transport or self._carrier is not None
         result = self._send() if over_transport else self._receive(self.invocation)
         # The invocation may be a substitute. The record names the real operation.
-        report = ReportTarget(
-            target,
-            self._operation,
-            FlightRecorder(self._ledger),
-            keys_held=self._keys_held,
-            revocations=self._revocations,
-        )
-        written, result = report.dispatch(
-            result, clock=self._clock, check_again=self._check_again
-        )
+        try:
+            report = ReportTarget(
+                target,
+                self._operation,
+                FlightRecorder(self._ledger),
+                keys_held=self._keys_held,
+                revoked=self._revoked,
+                joining=self._memory.within,
+            )
+            written, result = report.dispatch(
+                result, clock=self._clock, check_again=self._check_again
+            )
+        except Exception:
+            # Nothing was recorded, but a low score that was read still counts.
+            self._memory.save()
+            raise
         return Outcome(
             written,
             result.reason,
@@ -378,6 +395,7 @@ def prepare_action(
                 ValidationError: "EVIDENCE_INVALID",
             }.get(type(error), "ISSUANCE_ERROR")
             attempt.record("refused", reason)
+        attempt.memory.save()
         raise
 
 
@@ -399,6 +417,27 @@ class _Attempt:
         self._journal = journal
         self._issuer = oracle.issuer
         self._proof_id = known(inputs.get("proof_id"))
+        self.memory = AgentMemory(
+            journal.database,
+            agent=known(self.operation.get("actor")),
+            zone="zone:alpha",
+        )
+        self._hibernating = None
+
+    def live_reading(self, core):
+        return self._accounts.reading(core)
+
+    def keep_reading(self, core):
+        """Count the reading that this attempt was made with."""
+        effective_trust, soul_clear = self.live_reading(core)
+        now = self.reading.time
+        state = self.memory.keep(
+            effective_trust=effective_trust, soul_clear=soul_clear, now=now, start=True
+        )
+        self._hibernating = state.hibernating
+        if is_behind(now, state):
+            message = "the clock is behind the last reading of this agent"
+            raise self.refused("CLOCK_UNTRUSTED", message, core=core)
 
     def account(self, **known):
         return self._accounts.of(**known)
@@ -407,7 +446,12 @@ class _Attempt:
         payload = None if issued is None else json.loads(issued.payload_bytes)
         claims = None if payload is None else payload["ktp"]
         self._journal.record(
-            self.account(action_risk=classified_risk(core), claims=claims, core=core),
+            self.account(
+                action_risk=classified_risk(core),
+                claims=claims,
+                core=core,
+                hibernating=self._hibernating,
+            ),
             operation=self.operation,
             reading=self.reading,
             outcome=outcome,
@@ -452,6 +496,10 @@ def _issue(
         )
     if deployment["peer_share"] != 0:
         raise UnsupportedDeployment("This local provider has no peer evidence")
+    if unobserved := unobserved_factors(deployment):
+        raise UnsupportedDeployment(
+            f"The profile declares no feed for {', '.join(unobserved)}"
+        )
     clock = oracle.clock
     now = attempt.reading.time
     proof_expires_at = now + _PROOF_SECONDS
@@ -473,7 +521,16 @@ def _issue(
     algorithm = attempt.algorithm
     operation = inputs["operation"]
     readiness = install_readiness(inputs, level, algorithm, now)
-    pv, signer, kid = oracle.install(operation, algorithm)
+    # KTP-CORE: every zone defines this. Library reports it when it is missing.
+    ceiling = inputs.get("zone_mass_ceiling")
+    zone_mass = (
+        None if ceiling is None else InstalledZoneMassCeiling("zone:alpha", ceiling)
+    )
+    pv, signer, kid = oracle.install(
+        operation,
+        algorithm,
+        {} if zone_mass is None else {"zone_mass": wire_number(zone_mass.ceiling)},
+    )
     failures = []
 
     def observe():
@@ -486,7 +543,7 @@ def _issue(
             raise
 
     software, bv, repair, ambient = install_sources(
-        inputs, algorithm, readiness.digest, observe, now
+        inputs, algorithm, readiness.digest, observe, now, zone_mass
     )
     computed = None
     try:
@@ -497,6 +554,8 @@ def _issue(
         raise refused(reason, str(exc)) from exc
     except BreachUnknown as exc:
         raise refused("REPAIR_UNAVAILABLE", str(exc)) from exc
+    except ObligationsUnknown as exc:
+        raise refused("SPONSOR_OBLIGATIONS_UNAVAILABLE", str(exc)) from exc
     except Exception:
         # Library handles a source failure at dispatch. Other errors are defects.
         if not failures:
@@ -506,6 +565,8 @@ def _issue(
         _LOG.warning("software source is unavailable: %s", failures[0])
         raise refused("SOFTWARE_SOURCE_UNAVAILABLE", "source unavailable")
     core, context, standing = computed
+    # This is a reading too. One below 22 puts the agent into Hibernation.
+    attempt.keep_reading(core)
     if core.soul.state is not SoulGateState.CLEAR:
         # No other evidence was needed, so there is nothing to put in a proof.
         reason = _SOUL_STOPS[core.soul.state]
@@ -521,7 +582,15 @@ def _issue(
                 advancement_floor=0,
             )
         )
-        claims = NativeCoreClaimsSource(core, standing, context, metadata)
+        claims = NativeCoreClaimsSource(
+            core,
+            standing,
+            context,
+            metadata,
+            previous_measurement=attempt.memory.last_score(
+                standing.deployment_digest, now=now
+            ),
+        )
         issued = InstalledProofIssuer(claims, signer, pv, oracle.algorithm, kid).issue(
             now=now, clock_healthy=True
         )
@@ -541,6 +610,8 @@ def _issue(
         record("issued", issued.verification.reason, core=core, issued=issued)
     except ProofIdReused as exc:
         raise refused("PROOF_ID_REUSED", str(exc), core=core) from exc
+    score = json.loads(issued.payload_bytes)["ktp"]["e_trust"]
+    attempt.memory.keep_score(standing.deployment_digest, score, now=now)
     ordinary_compact = issued.compact
     evaluation = inputs["geometry_profile"]
     evaluation["core_deployment_digest"] = readiness.digest(deployment)
@@ -668,6 +739,8 @@ def _issue(
         boundary_verifier=bv,
         repair_verifier=repair,
         ambient_verifier=ambient,
+        zone_mass=zone_mass,
+        hibernation_source=attempt.memory.dormancy,
         # Library treats every other requester as a person.
         software_requesters=tuple(inputs.get("software_requesters", ())),
     )
@@ -686,7 +759,10 @@ def _issue(
                 AssociationGeometryCarrier(signed_carrier, carrier_verifier),
             )
             native = InstalledNativeEvaluationVerifier(
-                protected, dv, software_source=live, **checks
+                protected,
+                dv,
+                software_source=live,
+                **checks,
             )
         else:
             av = InstalledRequestAssociationVerifier(
@@ -731,17 +807,38 @@ def _issue(
             )
         return verified is not None and verified.stage != _FULLY_VERIFIED
 
+    def hibernates(live, reading, *, accepted):
+        """Count this reading, and tell whether the agent hibernates, if known."""
+        if live.core is None:
+            return None
+        effective_trust, soul_clear = attempt.live_reading(live.core)
+        state = attempt.memory.keep(
+            effective_trust=effective_trust,
+            soul_clear=soul_clear,
+            now=reading.time,
+            accepted=accepted,
+        )
+        return None if state is None else state.hibernating
+
     def receive(received, signed_carrier=None, *, reserved=False):
         substituted = received != invocation or signed_carrier != carrier
         reserve = not substituted and not reserved
         live = _LiveSoftware(software)
         try:
             reading = clock.read()
-            result = evaluate(received, signed_carrier, live, reading, reserve)
+            try:
+                result = evaluate(received, signed_carrier, live, reading, reserve)
+            except Exception:
+                hibernates(live, reading, accepted=False)
+                raise
+            # Library reports a good score only if nothing stopped the action before.
+            hibernating = hibernates(
+                live, reading, accepted=result.hibernation is not None
+            )
             claims = _verified_claims(result.association, issued)
             decision = decide(
                 result,
-                account(claims=claims, core=live.core),
+                account(claims=claims, core=live.core, hibernating=hibernating),
                 proof_is_invalid=proof_is_invalid(result.association, reading),
             )
         except Exception as error:
@@ -761,5 +858,6 @@ def _issue(
         carrier,
         clock,
         oracle.keys_held,
-        lambda: oracle.revocations,
+        partial(oracle.has_revoked, kid=kid, proof_id=inputs["proof_id"]),
+        attempt.memory,
     )
