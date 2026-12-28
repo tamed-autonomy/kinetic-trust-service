@@ -338,6 +338,11 @@ class FlightRecorder:
                     if result.checks_not_installed is None
                     else list(result.checks_not_installed)
                 ),
+                "settings_missing": (
+                    None
+                    if result.settings_missing is None
+                    else list(result.settings_missing)
+                ),
                 "request_digest": _digest(association.canonical_request_bytes),
                 "proof_digest": _proof_digest(association.compact_proof),
                 "geometry": self._text(result.canonical_geometry_bytes),

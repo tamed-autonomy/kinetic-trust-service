@@ -1,6 +1,8 @@
 """What a caller sees over HTTP when its action is refused."""
 
 import json
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from unittest import main
 from unittest.mock import patch
@@ -99,6 +101,10 @@ class ReplyTests(LocalCase):
             de_dt=None,
             soul_clear=None,
         )
+        self.refused(action, 401, "INVALID_TRUST_PROOF", **nothing_verified)
+        oracle = local.LocalOracle(clock=self.clock)
+        action = self.action("one-revoked", oracle=oracle)
+        oracle.revoke_proof("proof-one-revoked")
         self.refused(action, 401, "INVALID_TRUST_PROOF", **nothing_verified)
         action = self.action("expired")
         self.clock.advance(8)
@@ -219,6 +225,44 @@ class ReplyTests(LocalCase):
                     soul_clear=True,
                 )
                 self.assertIsNone(headers["X-KTP-Veto-Type"])
+
+    def test_a_refusal_tells_how_fast_trust_changes(self):
+        action = self.action()
+        self.clock.advance(5)
+        self.current = replace(history(), stress=0.25)
+        self.refused(action, 403, "TRUST_INSUFFICIENT", e_trust=22.5, de_dt=-1.5)
+
+    def test_a_refusal_without_a_score_tells_no_velocity(self):
+        self.action("first")
+        self.clock.advance(5)
+        self.current = replace(history(), stress=0.1)
+        action = self.action("second")
+        self.current = replace(history(), stress=None)
+        self.refused(action, 403, "TRUST_INSUFFICIENT", e_trust=None, de_dt=None)
+
+    def test_an_agent_that_hibernates_is_told_to_recover(self):
+        action = self.action("fall")
+        self.current = replace(history(), stress=0.5)
+        self.refused(action, 403, "TRUST_INSUFFICIENT", tier="hibernation")
+        self.current = history()
+        # The score is good again, but it has to stay so for a minute.
+        _, body = self.refused(
+            self.action("again"),
+            403,
+            "TIER_RESTRICTION",
+            e_trust=30,
+            tier="hibernation",
+            soul_clear=True,
+        )
+        self.assertIn("hibernates", body["message"])
+        self.assertIn("minute", body["details"]["remediation"])
+
+    def test_an_agent_that_nobody_remembers_is_told_of_missing_evidence(self):
+        action = self.action()
+        with closing(sqlite3.connect(self.ledger)) as db, db:
+            db.execute("DELETE FROM agent_dormancy")
+        _, body = self.refused(action, 403, "POLICY_VIOLATION")
+        self.assertIn("unavailable", body["message"])
 
     def test_trust_that_rose_shows_the_score_that_still_bounds_the_action(self):
         self.profile["action_class"] = "Write (modify)"

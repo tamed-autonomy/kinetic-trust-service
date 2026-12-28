@@ -6,6 +6,8 @@ import rfc8785
 from kinetic_trust_library import ValidationError
 
 from .breach import install_breach_checks
+from .sensors import ModeledSensors, sensor_configurations
+from .sponsor import install_sponsor_obligations
 
 # A boundary reading must outlast any proof that relies on it.
 _BOUNDARY_SECONDS = 10
@@ -14,7 +16,7 @@ _BOUNDARY_SECONDS = 10
 AFFECTED_OUTSIDE = ("customer",)
 
 
-def install_sources(inputs, algorithm, digest, read, now):
+def install_sources(inputs, algorithm, digest, read, now, zone_mass):
     deployment = inputs["deployment"]
     operation = inputs["operation"]
     software_classifier = inputs["classifier"]
@@ -71,7 +73,6 @@ def install_sources(inputs, algorithm, digest, read, now):
         InstalledDemandVerifier,
     )
     from kinetic_trust_library.v3.installed_environment import (
-        AuthenticatedEnvironmentEvidence,
         InstalledEnvironmentVerifier,
     )
     from kinetic_trust_library.v3.installed_soul import (
@@ -140,25 +141,6 @@ def install_sources(inputs, algorithm, digest, read, now):
                 for name, state in answers.items()
             )
 
-    class Environment:
-        def __init__(self, stress):
-            self.stress = stress
-
-        def verify(self, *args, **kwargs):
-            return AuthenticatedEnvironmentEvidence(
-                rfc8785.dumps(
-                    {
-                        "factors": {
-                            name: {
-                                "signals": dict.fromkeys(config["signals"], self.stress)
-                            }
-                            for name, config in deployment["risk_factors"].items()
-                        }
-                    }
-                ),
-                ("body.hardware.bmc_reachable",),
-            )
-
     class Demand:
         def verify(self, *args, **kwargs):
             raise DemandVerificationFailure("use the conservative fixture demand")
@@ -167,6 +149,7 @@ def install_sources(inputs, algorithm, digest, read, now):
             return software_classifier["value"]
 
     deployment_bytes = rfc8785.dumps(deployment)
+    sensors = sensor_configurations(deployment)
 
     class Software:
         def assess(self, operation_bytes, *, evaluated_at):
@@ -185,6 +168,7 @@ def install_sources(inputs, algorithm, digest, read, now):
                 algorithm,
                 repair_profile_bytes=repair.profile_bytes,
                 ambient_profile_bytes=ambient.profile_bytes,
+                sensor_config_bytes=sensors,
             )
             soul = InstalledSoulVerifier(
                 deployment_bytes, Soul(snapshot), algorithm
@@ -222,6 +206,10 @@ def install_sources(inputs, algorithm, digest, read, now):
                 algorithm,
                 require_resilience_history=True,
                 repair_verifier=repair,
+                zone_mass=zone_mass,
+                sponsor_obligations_verifier=install_sponsor_obligations(
+                    deployment, operation, algorithm, digest, snapshot.obligations
+                ),
             ).evaluate(b"authenticated-fixture-history", roots=roots, **facts)
             adapter = Demand()
             demand = InstalledDemandVerifier(
@@ -244,10 +232,16 @@ def install_sources(inputs, algorithm, digest, read, now):
                 demand=classified,
                 environment=InstalledEnvironmentVerifier(
                     deployment_bytes,
-                    Environment(snapshot.stress),
+                    ModeledSensors(deployment, snapshot.stress),
                     algorithm,
+                    sensors,
                     ambient_verifier=ambient,
-                ).evaluate(b"authenticated-environment", **facts),
+                ).evaluate(
+                    b"authenticated-environment",
+                    evaluated_at_ms=evaluated_at * 1000,
+                    clock_healthy=True,
+                    **facts,
+                ),
                 boundary=boundary,
             )
             return core, context, standing

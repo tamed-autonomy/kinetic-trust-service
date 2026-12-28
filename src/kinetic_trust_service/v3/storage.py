@@ -179,12 +179,14 @@ class ReportTarget:
         *,
         keys_held=nullcontext(),
         revocations=lambda: 0,
+        joining=nullcontext,
     ):
         self.database = database
         self.allowed_request = allowed_request
         self.recorder = recorder
         self.keys_held = keys_held
         self.revocations = revocations
+        self.joining = joining
         with closing(self._connect()) as connection, connection:
             connection.execute(REPORT_TABLE)
             if self.recorder is not None:
@@ -231,8 +233,9 @@ class ReportTarget:
         """Write once, if ``result`` still holds when the write can happen.
 
         ``check_again`` evaluates the same action anew. Its keys, sources and
-        vetoes may have changed while this waited for the lock. It must not use
-        either database, because both stay locked until the write is done.
+        vetoes may have changed while this waited for the lock. Both databases stay
+        locked until the write is done, so it can use them only through this
+        connection, which ``joining`` lends to it for that time.
 
         ``keys_held`` is entered after that evaluation until the commit, so no key
         is revoked during the write. It is not held while this waits for a lock or
@@ -248,7 +251,8 @@ class ReportTarget:
             result, reading = self._check(result, clock, records)
             while result.reason == VALID:
                 revocations = self.revocations()
-                checked = check_again()
+                with self.joining(connection):
+                    checked = check_again()
                 with self.keys_held:
                     if checked.reason == VALID and self.revocations() != revocations:
                         continue

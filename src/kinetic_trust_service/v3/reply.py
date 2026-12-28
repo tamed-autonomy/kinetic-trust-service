@@ -6,6 +6,7 @@ from decimal import Decimal
 
 import rfc8785
 from kinetic_trust_library.v3.trust_tier import classify_trust_tier
+from kinetic_trust_library.v3.wire_precision import wire_number
 
 from .account import known
 
@@ -43,6 +44,12 @@ _TIER = _Kind(
     "TIER_RESTRICTION",
     "The agent's trust tier does not permit this action",
     "Request an action that this tier permits, or wait until trust recovers.",
+)
+_HIBERNATION = _Kind(
+    403,
+    "TIER_RESTRICTION",
+    "The agent hibernates, so it can only send a heartbeat",
+    "Send heartbeats until trust has stayed at 24 or more for a minute.",
 )
 _TRUST = _Kind(
     403,
@@ -89,7 +96,9 @@ _KINDS = {
     "SOVEREIGNTY_UNDETERMINED": _SOVEREIGNTY,
     "TRUST_INSUFFICIENT": _TRUST,
     "SOFTWARE_TIER_RESTRICTED": _TIER,
+    "SOFTWARE_HIBERNATING": _HIBERNATION,
     "SOFTWARE_SUPERVISION_RAISED": _SUPERVISION,
+    "SUPERVISION_POLICY_REQUIRED": _UNSUPERVISED,
     "SUPERVISION_UNAVAILABLE": _UNSUPERVISED,
     "NATIVE_EVALUATION_RESTRICTED": _TRUST,
     "REPAIR_UNRECONCILED": _BREACH,
@@ -101,6 +110,7 @@ _KINDS = {
     "RB_REPLAY_STATE": _UNAVAILABLE,
     "READINESS_UNAVAILABLE": _UNAVAILABLE,
     "SOFTWARE_SOURCE_UNAVAILABLE": _UNAVAILABLE,
+    "HIBERNATION_UNAVAILABLE": _UNAVAILABLE,
 }
 
 
@@ -146,6 +156,10 @@ def refusal_reply(decision, request_bytes):
         kind = _KINDS.get(decision.reason, _POLICY)
     trust = _current_trust(account, kind)
     tier = None if trust is None else classify_trust_tier(Decimal(str(trust)))
+    if tier is not None and getattr(decision.hibernation, "hibernating", False):
+        # The score can be higher than that while the agent recovers.
+        tier = "hibernation"
+    velocity = None if trust is None else decision.trust_velocity
     request_id, action = _asked_for(request_bytes)
     details = {
         "action": action,
@@ -163,8 +177,8 @@ def refusal_reply(decision, request_bytes):
                 else None
             ),
             "e_trust": trust,
-            # Library does not compute trust velocity. Null means unavailable.
-            "de_dt": None,
+            # Null means that no two scores show it.
+            "de_dt": None if velocity is None else wire_number(velocity),
         }
     headers = {"X-KTP-Veto": "true"}
     if kind is _SOVEREIGNTY:

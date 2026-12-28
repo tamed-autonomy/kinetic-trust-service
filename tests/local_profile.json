@@ -244,6 +244,7 @@
     "source": "urn:ktp:source:calendar",
     "provenance_required": true
   },
+  "zone_mass_ceiling": 95,
   "software_requesters": [
     "urn:ktp:requester:fixture"
   ],

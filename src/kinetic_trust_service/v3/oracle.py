@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from kinetic_trust_library.v3.complete_proof_verifier import (
     AuthenticatedProofKeys,
+    AuthenticatedProofStatus,
     InstalledProofVerifier,
 )
 from kinetic_trust_library.v3.installed_root import InstalledRootVerifier
@@ -81,9 +82,10 @@ class LocalOracle:
         self.algorithm = "ES256" if level == 1 else "EdDSA"
         # Whoever holds this sees no key change. Never wait for a database with it.
         self.keys_held = RLock()
-        # How often a key was revoked. Whoever checked a proof before the last
-        # time has to check it again.
+        # How often a key or a proof was revoked. Whoever checked a proof before the
+        # last time has to check it again.
         self.revocations = 0
+        self._revoked_proofs = set()
         self.clock = _KeyDatingClock(clock or SystemClock(), self._date_key)
         self._keys = {}
         self._forgotten_at = {}
@@ -135,6 +137,18 @@ class LocalOracle:
             self._forgotten_at.pop(kid, None)
             if kid == self._kid:
                 self._replace_key()
+
+    def revoke_proof(self, proof_id):
+        """Stop one proof at once, even during its last check. Others stay valid.
+
+        This Oracle remembers the ID for as long as it exists. A product keeps it
+        at least until the proof expires, where every receiver can read it.
+        """
+        if type(proof_id) is not str or not proof_id:
+            raise ValueError("a proof is revoked by its ID")
+        with self.keys_held:
+            self._revoked_proofs.add(proof_id)
+            self.revocations += 1
 
     def _replace_key(self):
         """Install a new signing key, or change nothing if it cannot be made."""
@@ -203,7 +217,7 @@ class LocalOracle:
         forgotten_at = self._forgotten_at.get(kid)
         return forgotten_at is None or now < forgotten_at
 
-    def install(self, operation, algorithm):
+    def install(self, operation, algorithm, required_ceilings):
         def registry(*, issuer, zone, evaluated_at):
             with self.keys_held:
                 keys = {
@@ -214,6 +228,11 @@ class LocalOracle:
                 return AuthenticatedProofKeys(
                     issuer, zone, evaluated_at, rfc8785.dumps(keys), self._kid
                 )
+
+        def revocation(*, issuer, zone, jti, evaluated_at):
+            with self.keys_held:
+                revoked = jti in self._revoked_proofs
+            return AuthenticatedProofStatus(issuer, zone, jti, evaluated_at, revoked)
 
         def companion(raw, *, evaluated_at):
             return self._companions.get(raw)
@@ -250,7 +269,7 @@ class LocalOracle:
                     zone="zone:alpha",
                     subject=operation["actor"],
                     subject_kind="software_agent",
-                    required_ceilings={},
+                    required_ceilings=required_ceilings,
                     ring_depth=0,
                 )
             ),
@@ -259,6 +278,7 @@ class LocalOracle:
             eddsa_curve="Ed448" if self.level == 3 else "Ed25519",
             key_source=registry,
             hybrid_signature_source=companion if self.level == 3 else None,
+            revocation_source=revocation,
         )
         with self.keys_held:
             return verifier, self, self._kid

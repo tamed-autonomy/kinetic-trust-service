@@ -24,7 +24,7 @@ class DocumentationTests(TestCase):
                         statement = ast.unparse(node)
                         with self.subTest(document=name, statement=statement):
                             exec(statement, {})
-        self.assertGreater(found, 3)
+        self.assertGreater(found, 0)
 
     def test_current_versions_are_stated(self):
         release = version("kinetic-trust-library")

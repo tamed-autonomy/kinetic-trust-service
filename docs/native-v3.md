@@ -30,6 +30,14 @@ carrier. Preserve the result's reason, supervision, constraints and expiry.
 A valid prerequisite result is conditional. The product still applies its
 authorization and commit conditions on the protected path before dispatch.
 
+An action above `stable` also needs evidence that somebody supervises it. Work out
+the level from the geometry, collect the supervisors' signed statements, and only
+then call `evaluate_invocation` with them in `supervision_statements`: the call uses
+up the request ID, even if a statement is missing. A person who
+supervises also needs a claim in `supervision_human_claims`, and a person who asks
+for the action needs one in `human_claims_bytes`. Pass `minimum_supervision` to
+require a higher level than Library does. It cannot lower the level.
+
 For continuing use, call `revalidate_invocation` with the original evaluation
 result, the installed reservation verifier, fresh authenticated invocation
 evidence and the trusted clock. Pass refreshed readiness or adjudication
@@ -75,7 +83,34 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   sovereignty frameworks are asked first, so neither a breach nor unusable evidence
   hides a veto.
 * The product profile must declare a feed for every signal in `risk_factors`. A
-  signal without one is unknown, so no proof supports an action.
+  signal without one is unknown, so no proof supports an action. A Risk Factor for
+  which no signal has a feed is refused as `UNSUPPORTED_DEPLOYMENT`.
+  `Observation.stress` is what every modeled sensor reports, from 0 to 1. Each feed
+  gives it as a raw value on its declared `source_range`, and Library normalizes it.
+  A label, or a rule other than min-max, comes from the source already normalized. A
+  signal may have several feeds. They back each other up in the order in which
+  `feeds` declares them.
+* `zone_mass_ceiling` in the product profile is the Mass Ceiling that KTP-ENFORCE
+  requires of every zone. No agent's standing passes it, and every proof names it.
+  Without it, each record lists `zone_mass_ceiling` in `settings_missing`.
+* `Observation.obligations` holds every bond that the agent answers for as a sponsor,
+  each as Library's `InstalledSponsorObligationsVerifier` reads it. An adjudicated
+  violation lowers the agent's standing. Anything but a tuple means that the registry
+  cannot tell. That refuses the proof as `SPONSOR_OBLIGATIONS_UNAVAILABLE`, and at
+  dispatch the action as `SOFTWARE_SOURCE_UNAVAILABLE`.
+* An agent whose score fell below 22 hibernates. It acts again after its score has
+  been 24 or more for 60 seconds without a veto, and until then every other action is
+  refused as `SOFTWARE_HIBERNATING`. Each issuance and each evaluation is a reading. A
+  reading speaks for ten seconds, so a longer silence starts the minute again. The
+  agent still receives proofs, because a heartbeat needs one.
+  The replay database holds this state, one for each agent and zone, so that every
+  receiver knows it. An action whose agent has none is refused as
+  `HIBERNATION_UNAVAILABLE`: the file was then lost or replaced. The next issuance
+  starts the agent anew, awake. So whoever can change or replace the replay database
+  can wake an agent. Actions of one agent may overlap, so a reading may be stored up
+  to six seconds after a later one, and the stricter outcome of the two is kept. An
+  issuance with a clock further behind the agent's last reading is refused as
+  `CLOCK_UNTRUSTED`.
 * `software_requesters` in the product profile names each requester that the
   product has authenticated as software. Library treats every other requester as a
   person and refuses the action as `HUMAN_POLICY_REQUIRED`, because this
@@ -103,10 +138,15 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   was already replaced. An ID that the Oracle does not know is refused. A key that
   is made while the clock is unhealthy starts its year at the first healthy reading
   of the shared clock, by an issuance or by a dispatch.
+* `LocalOracle.revoke_proof(proof_id)` stops one proof at once, and leaves the key and
+  every other proof alone. The action is refused as `RB_PROOF` with the proof's own
+  reason `TP_PROOF_REVOKED`. This Oracle remembers the ID only while it exists. A
+  product keeps it at least until the proof expires, where every receiver reads it.
 * `PendingAction.dispatch(target)` evaluates again with the current
   source. Only a stable, current, request-bound result with the supported
   constraints can write. Nobody supervises this example, so an action that needs
-  supervision is refused as `SUPERVISION_UNAVAILABLE`. Any limit other than its one
+  supervision is refused as `SUPERVISION_POLICY_REQUIRED`. Its recorded geometry names
+  the level. Any limit other than its one
   ceiling is refused as `CONSTRAINTS_UNSUPPORTED`. `Outcome.dispatched` reports the
   actual effect.
   `recover_reports(target, ledger=...)` checks the journal against the stored
@@ -153,9 +193,13 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   request is exactly the one that was classified. The score and tier are null when
   the live score is unknown: the score in the proof is not a current one. A Soul
   stop comes before any measurement, so it shows the score in the proof. A
-  Soul stop names its source. `de_dt` is null because Library does not compute trust
-  velocity yet. The RFC has no code for missing evidence, a request that does not
-  match, closer supervision or an open breach, so those use `POLICY_VIOLATION`. A
+  Soul stop names its source. `de_dt` is how fast trust changes, in points per second,
+  from the score in the proof to the live one. If both were read in the same second, it
+  is what the proof says, which is the change since the agent's last proof under the
+  same declaration. It is null when no two scores show it. The RFC has no code for
+  missing evidence, a request that does not match, closer supervision or an open
+  breach, so those use `POLICY_VIOLATION`. An agent that hibernates gets
+  `TIER_RESTRICTION` and the tier `hibernation`, even while its score is higher. A
   deployment that declares the hand-back gets no numbers in the reply. It also gets
   no reference to its hand-back, which this example does not deliver. The internal
   reason stays in the record. The reply describes the evaluation: the target can
@@ -182,7 +226,8 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   `CLOCK_UNTRUSTED` if the clock is unhealthy or reads earlier than the newest
   record made with a healthy clock.
 * Both databases stay locked during that last evaluation, so `read` must not use
-  either of them, and it needs a time limit of its own: other actions with the same
+  either of them. The agent's state is read and kept through the target's own
+  connection. `read` also needs a time limit of its own: other actions with the same
   target or replay database wait for it. A dispatch that cannot lock both within 30
   seconds raises `sqlite3.OperationalError`. It has then written nothing and
   recorded nothing.

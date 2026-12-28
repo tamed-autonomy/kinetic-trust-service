@@ -22,9 +22,11 @@ FROST = os.environ.get("KTP_FROST_TOOLS")
 
 class DeadlineTests(LocalCase):
     def begin(self, start=1000):
-        """Start a new clock with a new target, whose history it cannot precede."""
+        """Start a new clock with new databases, whose history it cannot precede."""
         self.clock = local.SimulatedClock(start)
-        self.target = self.root / f"target-{len(list(self.root.iterdir()))}.sqlite"
+        number = len(list(self.root.iterdir()))
+        self.ledger = self.root / f"ledger-{number}.sqlite"
+        self.target = self.root / f"target-{number}.sqlite"
 
     def test_action_works_until_its_earliest_deadline(self):
         """The local evaluation profile lasts six seconds, the proof eight."""
@@ -251,6 +253,9 @@ class WriteTests(LocalCase):
         def revoke():
             self.oracle.revoke()
 
+        def revoke_proof():
+            self.oracle.revoke_proof("proof-revoke-proof")
+
         def veto():
             self.current = replace(self.current, veto=True)
 
@@ -263,8 +268,10 @@ class WriteTests(LocalCase):
         for name, change, reason in (
             ("revoke", revoke, "RB_PROOF"),
             ("veto", veto, "SOVEREIGNTY_CONSTRAINT"),
-            ("worse", worse, "TRUST_INSUFFICIENT"),
             ("outage", outage, "REPAIR_UNAVAILABLE"),
+            ("revoke-proof", revoke_proof, "RB_PROOF"),
+            # Last, because the agent hibernates afterwards.
+            ("worse", worse, "TRUST_INSUFFICIENT"),
         ):
             with self.subTest(change=name):
                 self.current = history()
