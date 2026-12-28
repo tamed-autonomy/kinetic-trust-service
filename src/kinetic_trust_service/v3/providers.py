@@ -80,6 +80,7 @@ def install_sources(inputs, algorithm, digest, read, now):
         AuthenticatedStandingEvidence,
         InstalledStandingVerifier,
     )
+    from kinetic_trust_library.v3.soul import SoulGateState
 
     class History:
         def __init__(self, snapshot):
@@ -173,6 +174,30 @@ def install_sources(inputs, algorithm, digest, read, now):
             snapshot = read()
             repair, ambient = breach_checks(lambda: snapshot)
             actual_operation = json.loads(operation_bytes)
+            facts = dict(actual_operation=actual_operation, evaluated_at=evaluated_at)
+            context = NativeCoreContext(
+                deployment_bytes,
+                operation_bytes,
+                evaluated_at,
+                algorithm,
+                repair_profile_bytes=repair.profile_bytes,
+                ambient_profile_bytes=ambient.profile_bytes,
+            )
+            soul = InstalledSoulVerifier(
+                deployment_bytes, Soul(snapshot), algorithm
+            ).evaluate(**facts)
+            boundary = bv.evaluate(clock_healthy=True, **facts)
+            if soul.gate.state is not SoulGateState.CLEAR:
+                # KTP-CORE 6.7: Soul is first. Nothing below can hide its stop.
+                stopped = project_classified_native_core(
+                    soul,
+                    standing=None,
+                    environment=None,
+                    demand=None,
+                    context=context,
+                    boundary=boundary,
+                )
+                return stopped, context, None
             roots = select_assessed_roots(
                 (),
                 context_bytes=rfc8785.dumps(
@@ -194,13 +219,7 @@ def install_sources(inputs, algorithm, digest, read, now):
                 algorithm,
                 require_resilience_history=True,
                 repair_verifier=repair,
-            ).evaluate(
-                b"authenticated-fixture-history",
-                roots=roots,
-                actual_operation=actual_operation,
-                evaluated_at=evaluated_at,
-            )
-            facts = dict(actual_operation=actual_operation, evaluated_at=evaluated_at)
+            ).evaluate(b"authenticated-fixture-history", roots=roots, **facts)
             adapter = Demand()
             demand = InstalledDemandVerifier(
                 deployment_bytes,
@@ -215,18 +234,8 @@ def install_sources(inputs, algorithm, digest, read, now):
                 algorithm,
                 rfc8785.dumps(software_classifier),
             ).classify(demand, clock_healthy=True, **facts)
-            context = NativeCoreContext(
-                deployment_bytes,
-                operation_bytes,
-                evaluated_at,
-                algorithm,
-                repair_profile_bytes=repair.profile_bytes,
-                ambient_profile_bytes=ambient.profile_bytes,
-            )
             core = project_classified_native_core(
-                InstalledSoulVerifier(
-                    deployment_bytes, Soul(snapshot), algorithm
-                ).evaluate(**facts),
+                soul,
                 standing=standing,
                 context=context,
                 demand=classified,
@@ -236,9 +245,8 @@ def install_sources(inputs, algorithm, digest, read, now):
                     algorithm,
                     ambient_verifier=ambient,
                 ).evaluate(b"authenticated-environment", **facts),
-                boundary=bv.evaluate(clock_healthy=True, **facts),
+                boundary=boundary,
             )
-
             return core, context, standing
 
     return Software(), bv, *breach_checks(read)

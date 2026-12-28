@@ -81,6 +81,33 @@ class FrameworkTests(LocalCase):
         self.answer({"one": "clear", "two": "clear"}, veto=True)
         self.assertEqual(action.dispatch(self.target).reason, "SOVEREIGNTY_CONSTRAINT")
 
+    def test_nothing_hides_a_stop(self):
+        """KTP-CORE 6.7: Soul is asked first, whatever else is wrong."""
+        for number, (name, value) in enumerate(
+            (
+                ("open_breach", True),
+                ("stress", 2),
+                ("stress", None),
+                ("history", ({"unreadable": 1},)),
+            )
+        ):
+            for soul, stop, _ in (STOPS[0], STOPS[3]):
+                with self.subTest(soul=soul, **{name: value}):
+                    self.current = history()
+                    action = self.action(f"hidden-{number}-{stop}")
+                    self.answer(soul, **{name: value})
+                    self.assertEqual(
+                        action.dispatch(self.target).reason, f"SOVEREIGNTY_{stop}"
+                    )
+                    record = self.recover()[-1]
+                    self.assertTrue(record["soul_constraints"])
+                    reason = "TP_VETO" if stop == "CONSTRAINT" else "TP_UNDETERMINED"
+                    with self.assertRaisesRegex(local.IssuanceFailure, reason):
+                        self.action(f"hidden-proof-{number}-{stop}")
+                    record = local.recover_issuances(self.ledger)[-1]
+                    self.assertEqual(record["reason"], reason)
+                    self.assertTrue(record["soul_constraints"])
+
     def test_answer_that_cannot_be_used_is_not_clear(self):
         for number, soul in enumerate(
             (

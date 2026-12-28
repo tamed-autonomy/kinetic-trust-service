@@ -204,8 +204,8 @@ class LocalEvaluationTests(LocalCase):
             self.assertIn(failure.__name__, logged.output[0])
 
     def test_configuration_mistake_is_not_reported_as_a_source_outage(self):
-        del self.profile["deployment"]["external_root"]["hop_bound"]
-        with self.assertRaisesRegex(KeyError, "hop_bound"):
+        del self.profile["supplier_profile_payload"]
+        with self.assertRaisesRegex(KeyError, "supplier_profile_payload"):
             self.action()
 
     def test_signing_failure_is_not_reported_as_a_source_outage(self):

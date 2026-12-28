@@ -31,6 +31,7 @@ from kinetic_trust_library.v3.request_association import (
     InstalledRequestAssociationVerifier,
     RequestContextFailure,
 )
+from kinetic_trust_library.v3.soul import SoulGateState
 
 from kinetic_trust_service import Invocation, evaluate_invocation
 
@@ -61,6 +62,10 @@ __all__ = [
 _LOG = logging.getLogger("kinetic_trust_service.v3")
 
 _UNRECONCILED = "REPAIR_UNRECONCILED"
+_SOUL_STOPS = {
+    SoulGateState.VETO: "TP_VETO",
+    SoulGateState.UNDETERMINED: "TP_UNDETERMINED",
+}
 
 # Lifetimes from the moment of issuance. The earliest one ends the action.
 _PROOF_SECONDS = 8
@@ -456,6 +461,10 @@ def _issue(
         _LOG.warning("software source is unavailable: %s", failures[0])
         raise refused("SOFTWARE_SOURCE_UNAVAILABLE", "source unavailable")
     core, context, standing = computed
+    if core.soul.state is not SoulGateState.CLEAR:
+        # No other evidence was needed, so there is nothing to put in a proof.
+        reason = _SOUL_STOPS[core.soul.state]
+        raise refused(reason, f"Soul does not clear this action ({reason})", core=core)
     try:
         metadata = rfc8785.dumps(
             dict(

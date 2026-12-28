@@ -58,7 +58,9 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
 * `Observation.open_breach` tells whether the zone's audit holds a breach by this
   agent that nobody has reconciled. Library asks at issuance and again at
   dispatch, and refuses as `REPAIR_UNRECONCILED`. The local audit is a model of a
-  zone that has no other breaches and a declared repair capacity.
+  zone that has no other breaches and a declared repair capacity. The sovereignty
+  frameworks are asked first, so neither a breach nor unusable evidence hides a
+  veto.
 * The product profile must declare a feed for every signal in `risk_factors`. A
   signal without one is unknown, so no proof supports an action.
 * `software_requesters` in the product profile names each requester that the
