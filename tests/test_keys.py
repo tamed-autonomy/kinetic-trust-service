@@ -416,11 +416,13 @@ class KeyTests(LocalCase):
         with (
             ThreadPoolExecutor(1) as pool,
             closing(sqlite3.connect(self.target, isolation_level=None)) as lock,
+            self.arrival_at_the_target() as arrived,
         ):
             # A reader delays the write, and nothing before it.
             lock.execute("BEGIN")
             lock.execute("SELECT * FROM report").fetchall()
             waiting = pool.submit(action.dispatch, self.target)
+            self.assertTrue(arrived.wait(30))
             sleep(0.2)
             self.assertFalse(waiting.done())
             started = monotonic()
