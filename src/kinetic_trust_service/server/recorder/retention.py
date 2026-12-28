@@ -6,6 +6,7 @@ A hold keeps records longer. It says for whom, why, until when, and who reviews 
 
 import logging
 import re
+import sqlite3
 import time
 import uuid
 
@@ -42,6 +43,8 @@ _LONGEST_HOLD = 366
 # After so many days without a look, the date could as well be wrong.
 _LONGEST_PAUSE = 31
 _LOOK_EVERY = 3600
+# This writes the whole file, so not every hour.
+_REWRITE_EVERY = 24 * 3600
 _TEXT = re.compile(r"\S(.{0,998}\S)?")
 
 # Which contents a hold covers: those that a search with the same filters finds.
@@ -102,6 +105,10 @@ class Retention:
         self._sure = sure
         self._steady = steady
         self._next = steady()
+        # The last program may have ended before the file was written anew.
+        self._unclean = True
+        self._next_rewrite = steady()
+        self._failure = None
 
     def look(self):
         """Delete everything that is due, if the last time was an hour ago."""
@@ -129,7 +136,22 @@ class Retention:
         if count:
             _LOG.info("deleted the contents of %d records", count)
             self._store.shred()
+            self._unclean = True
         self._remember(now)
+        if self._unclean and self._steady() >= self._next_rewrite:
+            self._rewrite()
+
+    def _rewrite(self):
+        """Let nothing of the deleted contents stay between the others."""
+        try:
+            self._store.rewrite()
+        except sqlite3.Error as error:
+            # Most likely there is no room. The next look tries it again.
+            self._failure = f"deleted content is still in the file: {error}"
+            _LOG.error("%s", self._failure)
+            return
+        self._unclean, self._failure = False, None
+        self._next_rewrite = self._steady() + _REWRITE_EVERY
 
     def _remember(self, now):
         # In seconds, as the clock's own floor. The operator can set back both.
@@ -154,12 +176,13 @@ class Retention:
         self._remember(now)
 
     def _end_holds(self):
-        with self._store.read() as db:
+        # In one transaction, because an operator could end one of them meanwhile.
+        with self._store.write() as db:
             over = db.execute(
                 "SELECT hold_id FROM holds WHERE ends_at <= ?", (self._now(),)
             ).fetchall()
-        for (name,) in over:
-            self.end(name, "Its last day has passed", by=self._chain.owner)
+            for (name,) in over:
+                self._end(db, name, "Its last day has passed", self._chain.owner)
 
     def place(self, given, *, by):
         """Keep what a search with this scope finds. Return the hold."""
@@ -185,18 +208,29 @@ class Retention:
                 row[:1],
             ).fetchone()
             hold = _shown(row)
-            self._chain.add(db, {"event": "hold_placed", **hold, "records": records})
-        return {**hold, "records": records}
+            hold["records"] = records
+            receipt = self._chain.add(db, {"event": "hold_placed", **hold})
+        return {
+            **hold,
+            "receipt": {
+                "record_id": receipt.record_id,
+                "record_hash": receipt.record_hash,
+                "chain_position": receipt.position,
+            },
+        }
 
     def end(self, name, reason, *, by):
         """Stop keeping what only this hold keeps."""
         reason = _read("reason", reason)
         with self._store.write() as db:
-            found = db.execute("DELETE FROM holds WHERE hold_id = ?", (name,))
-            if not found.rowcount:
-                raise HoldRefused(f"{name}: there is no such hold")
-            content = {"event": "hold_ended", "hold_id": name, "reason": reason}
-            self._chain.add(db, {**content, "by": by})
+            self._end(db, name, reason, by)
+
+    def _end(self, db, name, reason, by):
+        found = db.execute("DELETE FROM holds WHERE hold_id = ?", (name,))
+        if not found.rowcount:
+            raise HoldRefused(f"{name}: there is no such hold")
+        content = {"event": "hold_ended", "hold_id": name, "reason": reason}
+        self._chain.add(db, {**content, "by": by})
 
     def holds(self):
         """Return the holds that count now."""
@@ -206,7 +240,7 @@ class Retention:
 
     def warnings(self):
         """Say what somebody should look at."""
-        found = []
+        found = [] if self._failure is None else [self._failure]
         now = write_time(self._now())
         if (known := self._pause()) is not None:
             found.append(

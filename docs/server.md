@@ -185,6 +185,9 @@ To see what a program needs, ask it. `--as` names your own directory with `secre
 ktp-admin program status /srv/ktp/zone --as ~/ktp recorder
 ```
 
+**Room on the disk.** With less than 1 GiB, the status page warns. With less than
+64 MiB, a program does no more work and its health page says 503.
+
 **Two pages.** `GET /v1/health` is for everyone in the zone. It answers 200, or 503
 when the program cannot work. `GET /v1/status` is for operators and auditors, and
 names the problems. KTP-TRANSPORT also shows `mesh_status` on the health page. It is
@@ -258,16 +261,23 @@ to type it at each start.
 |---|---|---|
 | `POST /v1/flight-recorder/records` | Oracle, enforcement point | Stores one record and answers 202 with a receipt |
 | `GET /v1/flight-recorder/records` | Operators, auditors | Searches, the oldest record first |
+| `GET /v1/flight-recorder/chain` | Operators, auditors | Shows the chain without the contents, 1,000 records on a page |
 | `POST /v1/flight-recorder/verify` | Operators, auditors | Checks the chain from `start_record_id` to `end_record_id`, at most 10,000 records |
 | `GET /v1/flight-recorder/holds` | Operators, auditors | Shows the holds that count now |
 | `POST /v1/flight-recorder/holds` | Operators | Places a hold |
 | `POST /v1/flight-recorder/holds/end` | Operators | Ends the hold `hold_id` for a `reason` |
 | `POST /v1/flight-recorder/date` | Operators | Confirms the `date` after a long pause |
 
+An operator or auditor gets one answer after the other. Whoever asks for a second
+thing meanwhile gets 429. Many large checks at once would keep the records of the
+other programs waiting, and that stops the zone.
+
 **A record** has exactly the members `record_id`, `record_type`, `timestamp`,
 `agent_id`, `action`, `resource`, `supervision`, `reason`, `carrier` and `content`.
 All can be null except the first three and `content`, which is an object for whatever
-else belongs to the record. `carrier` holds the signed Decision Geometry exactly as it
+else belongs to the record. An `authorization_decision` also needs `agent_id`,
+`action` and `supervision`. Numbers from 2^53 on are refused, because not every
+reader of canonical JSON takes them. `carrier` holds the signed Decision Geometry exactly as it
 was signed. The types and the identifiers are those of KTP-AUDIT. It has no schema for
 the rest, so that is this package's choice.
 
@@ -284,20 +294,31 @@ KTP-AUDIT hashes the content itself. Here the chain covers only the content's ha
 so that a content can be deleted one day while the chain still holds. The random salt
 keeps anyone from finding out what a deleted content was.
 
+A search shows only records that still have their content. To follow the chain across
+the others, read `GET /v1/flight-recorder/chain`. It has the members of `record_hash`
+for every record, and in `deleted_by` the number of the record that says why a content
+was deleted. `begins_after` names the last record that was cut off. `cursor` gives the
+next page. This is recorded like a search.
+
 `verify` counts the records whose place in the chain is right (`records_checked`), and
 how many of them have no content any more (`contents_deleted`). `chain_unbroken` is
 about the first, and `verified` is true only if no content is missing. KTP-AUDIT asks
 that evidence which is gone never counts as verified.
 
-**When something is wrong.** The recorder checks its whole chain at each start and
-every hour. If a record was changed or is missing, it takes no new records and answers
-no searches, and its health page says 503. As KTP-AUDIT asks, it repairs nothing.
-`verify` still works then, and says which record is the first wrong one.
+**When something is wrong.** At each start the recorder checks its newest 100,000
+records before it does anything else. If there are more, it then checks the whole
+chain while it already works, and does so again every hour. It takes 100,000 records
+every few seconds, so a chain with a hundred million takes more than an hour. If a
+record was changed or is missing, it takes no new records and answers no searches, and
+its health page says 503. As KTP-AUDIT asks, it repairs nothing. `verify` still works
+then, and says which record is the first wrong one.
 
 A chain cannot show that its newest records were cut off, for example because an old
 copy of the database was restored. So a sender names its newest receipt with each new
 record: `X-KTP-Last-Receipt: <chain_position> <record_hash>`. If the recorder does not
-have it, it answers 409 `RECORDER_IS_BEHIND` and stops working until its next start.
+have it, it answers 409 `RECORDER_IS_BEHIND`, records which sender showed which
+receipt, and stops working until its next start. A program with a wrong receipt can
+stop it this way as well. The record `receipt_unknown` then shows which one it was.
 If it has newer ones of the same sender, it answers `SENDER_IS_BEHIND`. The same
 record sent again gets the same receipt.
 
@@ -323,11 +344,17 @@ the program has forgotten the key.
   new name, and make that one with `create`.
 - *The recorder's database is lost or old, or its chain is broken.* Keep its directory
   as evidence. Declare a recorder with a new name, and make it with `create`. The other
-  programs begin a new chain there with the record of their next start.
+  programs begin a new chain there with the record of their next start. It knows no
+  holds, so place yours again.
+
+An old copy of the recorder's database can also have lost holds, searches and
+deletions without a sign, if no other program has sent a record since. `hold place`
+prints the identifier and the number of its record. Keep them. If `verify` does not
+know that identifier, the hold was lost.
 
 **Searching.** The filters are `agent_id`, `record_type`, `reason`, `result`
 (`denied` for the supervision level `silent_veto`, `allowed` for the others), `start`,
-and `end`, which is not included. A page has at most 100 records (`limit`) and about
+and `end`, which is not included. Each has at most 1,000 characters. A page has at most 100 records (`limit`) and about
 512 KiB. `cursor` of one page gives the next one. A filter that does not exist is an
 error, so that a mistyped one does not look like a complete result. Each search is
 itself recorded, with who searched and which records they got.
@@ -337,7 +364,9 @@ other programs. `anchors_verified` is 0: KTP-AUDIT also wants anchors in another
 system, which KTP-CONFORMANCE requires only at its highest level. The records in the
 database are not encrypted, so use a computer with an encrypted disk. KTP-TRANSPORT
 also shows a page for many records at once and a filter for the environment. Neither
-exists here.
+exists here. KTP-AUDIT also asks for exports for compliance reports, for queries about
+what would have happened otherwise, and for one that reconstructs a decision. These
+do not exist yet either.
 
 ### How long records are kept
 
@@ -352,17 +381,23 @@ everywhere. So the signed declaration has to say it, in `records`:
 
 The draft proposes a year for most types, two years for the recorder's and the
 programs' own events, and seven years for `soul_veto`, which is what KTP-AUDIT names
-unless the law says otherwise. **These are proposals and not legal advice.** Change
+unless the law says otherwise. `sign` tells you if you declare less for them. **These are proposals and not legal advice.** Change
 them to what holds for you.
 
 - The time begins with the event, not with its arrival.
-- Every hour, the recorder deletes the contents that are due, and overwrites them in
-  its files. It first records which ones, by what declaration and why, in the same
+- Every hour, the recorder deletes the contents that are due. It first records which ones, by what declaration and why, in the same
   transaction. After a crash, both have happened or neither.
 - What stays of a record is its line in the chain: the number, the identifier, the
   type, the sender, the time of arrival and the hashes. After the days of `chain`, the
   oldest of these lines go as well, and a record names the last one. `chain` needs at
   least as many days as the longest type.
+- SQLite overwrites what it deletes, but can leave copies between the records that
+  stay. So after deletions the recorder writes its whole file anew, once a day and
+  after each start. Until then, whoever can open the file can still find remains. This
+  takes a few seconds for each GiB, and the other programs keep their records
+  meanwhile. It needs as much free room as the file has, there and in the system's
+  directory for temporary files. Without that room, the status page says so.
+- Free blocks of the disk can hold remains for longer. An encrypted disk helps there.
 - The record of a deletion stays as long as a line that it explains. A content that is
   gone without such a record breaks the chain.
 - While the chain is broken or the clock is not trusted, nothing is deleted.
@@ -371,7 +406,7 @@ them to what holds for you.
 **Holds.** A hold keeps records longer than declared, for example during a dispute. It
 covers the records that a search with the same filters finds, and those that still
 come. It needs a scope, an authority, a reason, a reviewer, a date for the review and
-an end, at most 366 days away. It ends by itself. If you still need it then, place a
+an end, at most 366 days away. It ends by itself after the day in `--until`. If you still need it then, place a
 new one, with a new reason.
 
 ```bash

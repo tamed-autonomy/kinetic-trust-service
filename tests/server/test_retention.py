@@ -1,7 +1,10 @@
 """How long the Flight Recorder keeps a record, and what can stop its deletion."""
 
 import hashlib
+import random
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from unittest.mock import patch
 
 from kinetic_trust_service.server.common.declaration import RECORDS
@@ -134,6 +137,47 @@ class Deleting(RetentionCase):
         for text in (b"personal", b"somebody"):
             self.assertFalse(any(text in f.read_bytes() for f in files))
 
+    def test_nothing_stays_between_the_records_that_are_kept(self):
+        """SQLite moves rows to other pages, and leaves copies in the old ones."""
+        rng = random.Random(1)
+        with self.store.write() as db:
+            for number in range(4000):
+                word, record = rng.choice((("gone", decision()), ("kept", veto())))
+                record.update(
+                    agent_id=f"agent:{rng.getrandbits(128):032x}:{word}",
+                    reason=f"{word}-reason-{number}",
+                    content={"text": f"{word}-text-" + "x" * rng.randrange(300)},
+                )
+                self.chain._append(db, record, OWNER, None)
+        self.later(DAYS["authorization_decision"] + 1)
+        raw = self.path.read_bytes()
+        for word in (b":%s", b"%s-reason", b"%s-text"):
+            self.assertIn(word % b"kept", raw)
+            self.assertNotIn(word % b"gone", raw)
+
+    def test_the_file_is_written_anew_once_a_day_if_something_was_deleted(self):
+        with patch.object(self.store, "rewrite", wraps=self.store.rewrite) as rewrite:
+            # The last program may have ended before it did this.
+            self.retention.look()
+            self.assertEqual(rewrite.call_count, 1)
+            self.later(2)
+            self.steady += 24 * 3600
+            self.later(1)
+            self.assertEqual(rewrite.call_count, 1)
+            for count, wait in ((2, 0), (2, 3600), (3, 22 * 3600)):
+                self.steady += wait
+                self.send(decision(timestamp=write_time(self.now - 400 * DAY)))
+                self.later(0)
+                self.assertEqual(rewrite.call_count, count)
+
+    def test_a_full_disk_does_not_end_the_program(self):
+        full = sqlite3.OperationalError("database or disk is full")
+        with patch.object(self.store, "rewrite", side_effect=full):
+            self.retention.look()
+        self.assertIn("disk is full", self.retention.warnings()[0])
+        self.later(0)
+        self.assertEqual(self.retention.warnings(), [])
+
     def test_all_that_is_due_goes_in_small_parts(self):
         """Nobody can send a record while a part is being deleted."""
         for _ in range(7):
@@ -161,7 +205,7 @@ class Deleting(RetentionCase):
         self.retention.look()
         self.assertEqual(self.kept(), [2])
 
-    def test_a_crash_deletes_nothing_or_records_it(self):
+    def test_a_deletion_that_fails_changes_nothing(self):
         self.send(decision())
         with self.store.write() as db:
             db.execute(
@@ -279,6 +323,15 @@ class Tampering(RetentionCase):
         report = self.chain.verify(name, name)
         self.assertIn("record 4 does not name", report.problem)
 
+    def test_a_deletion_whose_record_cannot_be_read_is_not_explained(self):
+        self.change(
+            "UPDATE chain SET content_hash = CAST(x'ff' AS TEXT) WHERE position = "
+            "(SELECT max(deleted_by) FROM chain)"
+        )
+        self.assertRegex(
+            self.chain.problem(), r"record \d+ does not name the deleted record 1$"
+        )
+
     def test_a_part_can_be_checked_without_the_record_of_the_deletion(self):
         with self.store.read() as db:
             (first,) = db.execute(
@@ -293,9 +346,8 @@ class Shortening(RetentionCase):
 
     def setUp(self):
         super().setUp()
-        for name in self.days:
-            self.days[name] = 10
-        self.days["chain"] = 20
+        self.short = {**dict.fromkeys(self.days, 10), "chain": 20}
+        self.days.update(self.short)
 
     def test_the_oldest_part_of_the_chain_goes(self):
         for _ in range(3):
@@ -318,6 +370,40 @@ class Shortening(RetentionCase):
         self.later(12)
         self.later(21)
         self.assertIsNone(self.open().problem())
+
+    def test_a_long_part_goes_in_several_steps(self):
+        """Nobody can send a record during one of them."""
+        for _ in range(7):
+            self.send(decision())
+        self.later(11)
+        with patch.object(chains, "_LONGEST_CUT", 3):
+            self.later(9.5)
+        found = [each["up_to"] for each in self.events("chain_shortened")]
+        self.assertEqual(found, [3, 6, 7])
+        self.assertIsNone(self.open().problem())
+
+    def test_a_check_goes_on_after_a_shortening(self):
+        for _ in range(7):
+            self.send(decision())
+        with patch.object(chains, "_PART", 2):
+            self.chain = self.open()
+            self.days.update(self.short)
+            self.chain.look()
+            self.later(11)
+            self.later(9.5)
+            self.assertGreater(self.positions()[0], 7)
+            for _ in range(9):
+                self.chain.look()
+            self.assertIsNone(self.chain.problem())
+            # It must not take an empty part for the end of the chain.
+            first = self.positions()[0]
+            db = sqlite3.connect(self.path)
+            with db:
+                db.execute("UPDATE chain SET sender = 'x' WHERE position = ?", (first,))
+            db.close()
+            self.steady += 3600
+            self.chain.look()
+        self.assertIn(f"record {first} was changed", self.chain.problem())
 
     def test_a_record_that_is_kept_keeps_all_that_follow(self):
         self.send(decision(agent_id="agent:a"))
@@ -430,7 +516,7 @@ class Holding(RetentionCase):
             decision(agent_id="agent:b"),
             decision(agent_id="agent:a", timestamp=write_time(NOW + DAY)),
             veto(agent_id="agent:a"),
-            decision(agent_id=None),
+            new_record("attestation", at=NOW, content={}),
         )
         for name, scope, expected in (
             ("agent", {"agent_id": "agent:a"}, [1, 3, 4]),
@@ -445,8 +531,8 @@ class Holding(RetentionCase):
         ):
             with self.subTest(name=name):
                 self.setUp()
-                self.days["soul_veto"] = 30
-                self.days["authorization_decision"] = 30
+                for kind in ("soul_veto", "authorization_decision", "attestation"):
+                    self.days[kind] = 30
                 for record in records:
                     self.send(record)
                 found = self.hold(**scope)
@@ -468,6 +554,23 @@ class Holding(RetentionCase):
             (ended["hold_id"], ended["by"], ended["reason"]),
             (hold["hold_id"], OWNER, "Its last day has passed"),
         )
+
+    def test_an_operator_can_be_faster_than_the_last_day(self):
+        names = [self.hold(agent_id="agent:a")["hold_id"] for _ in range(20)]
+        self.now += 91 * DAY
+        self.steady += 3600
+
+        def end():
+            for name in reversed(names):
+                with suppress(HoldRefused):
+                    self.retention.end(name, "The case is closed", by=OPERATOR)
+
+        with ThreadPoolExecutor(1) as other:
+            ending = other.submit(end)
+            self.retention.look()
+            ending.result()
+        self.assertEqual(self.retention.holds(), [])
+        self.assertEqual(len(self.events("hold_ended")), 20)
 
     def test_an_operator_ends_a_hold(self):
         self.days["authorization_decision"] = 30
@@ -492,8 +595,18 @@ class Holding(RetentionCase):
 
     def test_every_hold_is_recorded_whole(self):
         hold = self.hold(agent_id="agent:a")
+        receipt = hold.pop("receipt")
         (placed,) = self.events("hold_placed")
         self.assertEqual(placed, {"event": "hold_placed", **hold})
+        # An old copy of the database would not know this record.
+        found = self.chain.verify(receipt["record_id"], receipt["record_id"])
+        self.assertEqual((found.checked, found.problem), (1, None))
+        with self.store.read() as db:
+            row = db.execute(
+                "SELECT position, record_hash FROM chain WHERE record_id = ?",
+                (receipt["record_id"],),
+            ).fetchone()
+        self.assertEqual(row, (receipt["chain_position"], receipt["record_hash"]))
         self.assertEqual((hold["by"], hold.pop("records")), (OPERATOR, 0))
         self.assertEqual(self.retention.holds(), [hold])
         self.open()

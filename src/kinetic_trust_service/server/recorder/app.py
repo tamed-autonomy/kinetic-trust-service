@@ -17,6 +17,8 @@ UPGRADES = (CHAIN_TABLES, HOLD_TABLES)
 
 _RECEIPT = re.compile(r"([1-9][0-9]{0,14}) (sha256:[0-9a-f]{64})")
 _LIMIT = re.compile(r"[1-9][0-9]?|100")
+_POSITION = re.compile(r"[0-9]{1,15}")
+_LONGEST_FILTER = 1000
 _STATUS = {
     "BAD_REQUEST": 400,
     "NOT_FOUND": 404,
@@ -45,6 +47,9 @@ def _one_of(name, value, values):
 def _text(value):
     if not value:
         raise ValueError("a filter without a value finds nothing")
+    if len(value) > _LONGEST_FILTER:
+        # Every search is recorded, so a long one would fill the disk.
+        raise ValueError(f"a filter has at most {_LONGEST_FILTER} characters")
     return value
 
 
@@ -106,6 +111,7 @@ class Recorder:
         self.program.advice.append(self.retention.warnings)
         self.program.jobs += [self._announce, self.chain.look, self._keep]
         self._announced = False
+        self._busy = set()
         readers = frozenset({"auditor", "operator"})
         operator = frozenset({"operator"})
         self.routes = (
@@ -117,6 +123,7 @@ class Recorder:
                 body=LARGEST_RECORD,
             ),
             Route("GET", "/v1/flight-recorder/records", self._find, callers=readers),
+            Route("GET", "/v1/flight-recorder/chain", self._lines, callers=readers),
             Route("POST", "/v1/flight-recorder/verify", self._verify, callers=readers),
             Route("GET", "/v1/flight-recorder/holds", self._holds, callers=readers),
             Route("POST", "/v1/flight-recorder/holds", self._place, callers=operator),
@@ -154,6 +161,26 @@ class Recorder:
         except HoldRefused as error:
             raise Refusal(400, "BAD_REQUEST", str(error)) from None
 
+    async def _answer(self, request, function, *arguments, **more):
+        """Do the work for a reader or an operator, one thing after the other.
+
+        Each check takes the whole processor for a while. Many at once from one caller
+        would keep the records of the programs waiting, and that stops the zone.
+        """
+        caller = request.caller.ktp_id
+        if caller in self._busy:
+            raise Refusal(
+                429,
+                "RATE_LIMITED",
+                "Wait for the answer to your last request",
+                headers={"Retry-After": "1"},
+            )
+        self._busy.add(caller)
+        try:
+            return await self._work(function, *arguments, **more)
+        finally:
+            self._busy.remove(caller)
+
     async def _store(self, request):
         self._check()
         record = request.json()
@@ -175,7 +202,9 @@ class Recorder:
     async def _find(self, request):
         self._check()
         search = _search(request.query)
-        page = await self._work(self.chain.search, search, by=request.caller.ktp_id)
+        page = await self._answer(
+            request, self.chain.search, search, by=request.caller.ktp_id
+        )
         return json_response(
             {
                 "query": search.shown(),
@@ -186,11 +215,23 @@ class Recorder:
             }
         )
 
+    async def _lines(self, request):
+        self._check()
+        query = dict(request.query)
+        cursor = query.pop("cursor", "0")
+        if query or not _POSITION.fullmatch(cursor):
+            raise Refusal(400, "BAD_REQUEST", "Only cursor can be given: a number")
+        return json_response(
+            await self._answer(
+                request, self.chain.lines, int(cursor), by=request.caller.ktp_id
+            )
+        )
+
     async def _verify(self, request):
         """This also works while the chain is broken: then it is needed most."""
         body = request.members(start_record_id=str, end_record_id=str)
-        report = await self._work(
-            self.chain.verify, body["start_record_id"], body["end_record_id"]
+        report = await self._answer(
+            request, self.chain.verify, body["start_record_id"], body["end_record_id"]
         )
         right = report.problem is None
         return json_response(
@@ -207,27 +248,29 @@ class Recorder:
         )
 
     async def _holds(self, request):
-        return json_response({"holds": await self._work(self.retention.holds)})
+        return json_response(
+            {"holds": await self._answer(request, self.retention.holds)}
+        )
 
     async def _place(self, request):
         self._check()
         by = request.caller.ktp_id
         return json_response(
-            await self._work(self.retention.place, request.json(), by=by)
+            await self._answer(request, self.retention.place, request.json(), by=by)
         )
 
     async def _end(self, request):
         self._check()
         body = request.members(hold_id=str, reason=str)
         name, by = body["hold_id"], request.caller.ktp_id
-        await self._work(self.retention.end, name, body["reason"], by=by)
+        await self._answer(request, self.retention.end, name, body["reason"], by=by)
         return json_response({"hold_id": name, "status": "ended"})
 
     async def _confirm(self, request):
         self._check()
         body = request.members(date=str)
         by = request.caller.ktp_id
-        await self._work(self.retention.confirm, body["date"], by=by)
+        await self._answer(request, self.retention.confirm, body["date"], by=by)
         return json_response(body)
 
 

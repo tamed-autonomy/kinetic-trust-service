@@ -7,7 +7,9 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 from kinetic_trust_service.server.common.client import CallFailed, Reply
 from kinetic_trust_service.server.common.outbox import OUTBOX_TABLES, Outbox
@@ -49,7 +51,7 @@ class FakeRecorder:
                 "anchor_pending": True,
                 **body,
             }
-        else:
+        elif type(body) is str:
             body = {"error": {"code": body, "message": "no"}}
         return Reply(status, {}, json.dumps(body).encode())
 
@@ -201,6 +203,12 @@ class Delivering(OutboxCase):
         self.assertEqual(self.asked(), [record["record_id"]] * 2)
         self.assertEqual(self.waiting(), 0)
 
+    async def test_an_answer_that_makes_no_sense_is_a_failure(self):
+        self.recorder.answers = [(502, {}), (503, {"error": "x"}), (202, {"x": 1})]
+        self.put()
+        await self.deliver(3)
+        self.assertEqual(self.waiting(), 0)
+
     async def test_a_recorder_that_is_away_is_asked_quietly(self):
         """For hours, perhaps. Neither the log nor the processor should notice."""
         self.put()
@@ -228,6 +236,8 @@ class Delivering(OutboxCase):
             decision(content=None),
             event(text="x" * 2**20),
             event(number=2**53),
+            # The recorder could not read this one, and the next ones would wait.
+            event(number=1e16),
         ):
             with self.assertRaises(ValueError):
                 self.put(record)
@@ -259,6 +269,21 @@ class Problems(OutboxCase):
     async def begin(self):
         self.outbox.announce(START)
         await self.deliver(1)
+
+    def test_a_start_that_is_confirmed_at_once_counts(self):
+        """Another thread sends a record as soon as it is stored."""
+        write, seen = self.store.write, []
+
+        @contextmanager
+        def watched():
+            with write() as db:
+                yield db
+            seen.append(self.outbox._start)
+
+        with patch.object(self.store, "write", watched):
+            self.outbox.announce(START)
+        self.assertEqual(seen, [self.outbox._start])
+        self.assertIsNotNone(seen[0])
 
     async def test_a_minute_without_a_confirmation_is_too_long(self):
         await self.begin()

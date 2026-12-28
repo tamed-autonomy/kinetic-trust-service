@@ -206,6 +206,17 @@ class Store:
         if self.untidy:
             _LOG.warning("%s: deleted content is not overwritten yet", self._path)
 
+    def rewrite(self):
+        """Write the whole file anew, without anything that was deleted.
+
+        SQLite overwrites what it deletes. But when it moves rows to other pages, it
+        leaves copies behind that it does not know any more. Nobody can write
+        meanwhile. This needs as much room again, and fails without it.
+        """
+        with self._lock:
+            self._db.execute("VACUUM")
+        self.shred()
+
     def tidy(self):
         """Do what ``shred`` does, but only if ``untidy`` says that it is needed.
 

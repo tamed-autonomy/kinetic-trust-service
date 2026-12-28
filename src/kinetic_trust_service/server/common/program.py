@@ -12,6 +12,7 @@ import time
 from contextlib import closing, suppress
 from functools import partial
 from pathlib import Path
+from shutil import disk_usage
 
 from .certificates import (
     SERVERS,
@@ -43,6 +44,9 @@ SIGNING_TABLES = (KEY_TABLES, OUTBOX_TABLES)
 
 _LOG = logging.getLogger("kinetic_trust_service.server")
 _LOOK_EVERY = 5
+# This package's choice: with less room a program stops, or somebody should look.
+_LEAST_ROOM = 2**26
+_LITTLE_ROOM = 2**30
 _NO_STANDING = "this program's certificate is revoked or has ended"
 
 
@@ -88,6 +92,7 @@ class Program:
 
     def __init__(self, directory, zone_directory, *, kind, upgrades, ask, purposes=()):
         directory, zone_directory = Path(directory), Path(zone_directory)
+        self._directory = directory
         key, operator = read_operator_key(zone_directory)
         raw = read_public(zone_directory / "declaration.json")
         self.declaration = load_declaration(raw, key)
@@ -160,8 +165,9 @@ class Program:
         self.checks = [
             lambda: None if self.clock.read().healthy else "the clock is not trusted",
             self._check_standing,
+            self._check_room,
         ]
-        self.advice = []
+        self.advice = [self._warn_of_little_room]
         self.jobs = [self._remember, self.store.tidy]
         self.tasks = [self._look]
         if self.keys is not None:
@@ -177,6 +183,20 @@ class Program:
     def problems(self):
         """Say what keeps this program from doing its work."""
         return [problem for check in self.checks if (problem := check()) is not None]
+
+    def _room(self):
+        return disk_usage(self._directory).free
+
+    def _check_room(self):
+        """Without this, every request would fail while the program looks healthy."""
+        if self._room() < _LEAST_ROOM:
+            return "the disk is full"
+        return None
+
+    def _warn_of_little_room(self):
+        if (free := self._room()) < _LITTLE_ROOM:
+            return [f"the disk has only {free // 2**20} MiB left"]
+        return []
 
     def _has_standing(self):
         now = self._latest_time()
