@@ -1,20 +1,32 @@
 """The Oracle as a program: its pages, and who may use them.
 
-It keeps what the operator and the sensors tell it. It does not sign proofs yet.
+It keeps what the operator and the sensors tell it. From this it signs proofs for the
+agents, and gives the enforcement point what it needs for each request.
 """
 
 import asyncio
 import sys
+from dataclasses import replace
+from functools import partial
 
+from cryptography.hazmat.primitives import serialization
+from kinetic_trust_library.v3._jws_keys import public_key
+
+from ..common.forms import check_number, check_object
 from ..common.program import SIGNING_TABLES, Program
 from ..common.start import start
 from ..common.web import Refusal, Response, Route, json_response
-from .entries import unknown_agent
+from .entries import bad, checked, unknown_agent
 from .evidence import KNOWLEDGE_TABLES, Knowledge
+from .facts import Facts
+from .measuring import MEASURING_TABLES, Measuring
+from .proofs import LONGEST_PROOF, PROOF_TABLES, Proofs
+from .registry import DECISION, PROOF
+from .stops import Stops
 
 __all__ = ["UPGRADES", "Oracle", "main"]
 
-UPGRADES = (*SIGNING_TABLES, KNOWLEDGE_TABLES)
+UPGRADES = (*SIGNING_TABLES, KNOWLEDGE_TABLES, (*MEASURING_TABLES, *PROOF_TABLES))
 
 # An agent can have a history of 500 acts.
 _LARGEST_AGENT = 2**18
@@ -22,6 +34,11 @@ _LARGEST_AGENT = 2**18
 _READERS = frozenset({"operator", "auditor"})
 _OPERATOR = frozenset({"operator"})
 _SENSOR = frozenset({"sensor"})
+_AGENT = frozenset({"agent"})
+_ENFORCER = frozenset({"pep"})
+
+# KTP allows an agent to ask for up to ten seconds. It can get less.
+_LONGEST_WISH = 10
 
 
 class Oracle:
@@ -34,19 +51,37 @@ class Oracle:
             kind="oracle",
             upgrades=UPGRADES,
             ask=ask,
-            purposes=("trust-proof", "readiness-decision"),
+            purposes=(PROOF, DECISION),
         )
-        self.knowledge = Knowledge(
-            self.program.declaration.rules,
-            self.program.store,
-            put=self.program.outbox.put,
-            now=self.program.clock.milliseconds,
+        program, rules = self.program, self.program.declaration.rules
+        tools = {"put": program.outbox.put, "now": program.clock.milliseconds}
+        self.knowledge = Knowledge(rules, program.store, **tools)
+        measuring = Measuring(rules, program.store, self.knowledge, **tools)
+        self.proofs = Proofs(
+            rules, program.store, measuring, keys=program.keys, **tools
         )
-        self.program.advice.append(self.knowledge.warnings)
+        self.facts = Facts(rules, measuring, self.proofs, keys=program.keys)
+        self.stops = Stops(partial(program.client, "pep"), program.store, **tools)
+        program.advice.append(self.knowledge.warnings)
+        program.jobs.append(self.proofs.forget)
+        program.tell_revocation = partial(self.stops.tell, "key_revoked")
         self.routes = (
+            *self._proof_routes(),
             *self._agent_routes(),
             *self._sensor_routes(),
             *self._entry_routes(),
+        )
+
+    def _proof_routes(self):
+        proofs = "/v1/trust-proofs"
+        proof = f"{proofs}/{{proof_id}}"
+        return (
+            Route("GET", "/.well-known/ktp-zone", self._show_zone),
+            Route("POST", proofs, self._issue, callers=_AGENT),
+            Route("POST", f"{proof}/refresh", self._refresh, callers=_AGENT),
+            Route("DELETE", proof, self._revoke, callers=_AGENT | _OPERATOR),
+            Route("GET", f"{proof}/evidence", self._show_basis, callers=_ENFORCER),
+            Route("POST", "/v1/facts", self._tell_facts, callers=_ENFORCER),
         )
 
     def _agent_routes(self):
@@ -109,6 +144,94 @@ class Oracle:
         by = request.caller.ktp_id
         return await asyncio.to_thread(function, *arguments, by=by)
 
+    async def _work(self, function, *arguments, **more):
+        """Do what others rely on, if nothing at all is wrong with this program."""
+
+        def work():
+            if self.program.problems():
+                raise Refusal(503, "UNAVAILABLE", "The Oracle cannot do this now")
+            return function(*arguments, **more)
+
+        return await asyncio.to_thread(work)
+
+    async def _told(self, response, event, agent=None):
+        """Tell the enforcement point, and say in the answer whether it confirmed."""
+        headers = await self.stops.tell(event, agent)
+        return replace(response, headers=headers)
+
+    async def _show_zone(self, request):
+        """Say what somebody who comes here first needs, in the form of KTP-ZONES.
+
+        KTP-TRANSPORT wants the release and the profile apart from each other. This is
+        a hint. What counts is the declaration, which every program has.
+        """
+        program = self.program
+        key = program.keys.current(PROOF)
+        if key is None:
+            raise Refusal(503, "UNAVAILABLE", "The Oracle has no key yet")
+        pem = public_key(key.jwk).public_bytes(
+            serialization.Encoding.PEM,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        return json_response(
+            {
+                "zone_id": program.declaration.zone,
+                "ktp_release": "v3.0.0",
+                "transport_profiles": ["ktp-json-jws-v1"],
+                "trust_oracle": {
+                    "url": program.declaration.url("oracle"),
+                    "public_key": pem.decode("ascii"),
+                    "quorum": "1-of-1",
+                },
+                "requirements": {"soul_enforcement": True},
+                "federation": {"mode": "closed", "trusted_zones": []},
+            }
+        )
+
+    @staticmethod
+    def _wish(request, *members):
+        """Return what an agent asks for, and for how many seconds."""
+        body = request.json()
+        with checked():
+            more = ("validity_seconds", "include_context")
+            check_object(body, "the wish", *members, optional=more)
+            seconds = body.get("validity_seconds", LONGEST_PROOF)
+            check_number(seconds, _LONGEST_WISH, "validity_seconds")
+        # A proof always has the context, because KTP allows none without it.
+        if type(body.get("include_context", True)) is not bool:
+            raise bad("include_context: can be true or false")
+        return body, seconds
+
+    async def _issue(self, request):
+        body, seconds = self._wish(request, "agent_id", "action")
+        if body["agent_id"] != request.caller.ktp_id:
+            raise unknown_agent()
+        proof = await self._work(
+            self.proofs.issue, body["agent_id"], body["action"], seconds=seconds
+        )
+        return json_response(proof, 201)
+
+    async def _refresh(self, request):
+        _, seconds = self._wish(request)
+        agent, name = request.caller.ktp_id, request.parts["proof_id"]
+        return json_response(
+            await self._work(self.proofs.refresh, agent, name, seconds=seconds), 201
+        )
+
+    async def _revoke(self, request):
+        name, caller = request.parts["proof_id"], request.caller
+        only = caller.ktp_id if caller.kind == "agent" else None
+        revoke = partial(self.proofs.revoke, agent=only)
+        agent = await self._enter(revoke, name, request=request)
+        return await self._told(Response(204), "proof_revoked", agent)
+
+    async def _show_basis(self, request):
+        name = request.parts["proof_id"]
+        return json_response(await self._work(self.proofs.basis, name))
+
+    async def _tell_facts(self, request):
+        return json_response(await self._work(self.facts.about, request.json()))
+
     async def _list_agents(self, request):
         found = await asyncio.to_thread(self.knowledge.agents.listed)
         return json_response({"agents": found})
@@ -142,12 +265,13 @@ class Oracle:
         await self._enter(
             self.knowledge.agents.change, agent, request.json(), request=request
         )
-        return json_response(await self._shown(agent))
+        shown = json_response(await self._shown(agent))
+        return await self._told(shown, "agent_changed", agent)
 
     async def _remove_agent(self, request):
         agent = request.parts["agent_id"]
         await self._enter(self.knowledge.agents.remove, agent, request=request)
-        return Response(204)
+        return await self._told(Response(204), "agent_removed", agent)
 
     async def _list_feeds(self, request):
         return json_response({"feeds": self.knowledge.readings.listed()})
@@ -188,7 +312,10 @@ class Oracle:
     async def _take_answer(self, request):
         body = request.json()
         await self._enter(self.knowledge.soul.answer, body, request=request)
-        return json_response(body, 201)
+        entered = json_response(body, 201)
+        if body["state"] == "clear":
+            return entered
+        return await self._told(entered, "soul_vetoed")
 
     async def _list_breaches(self, request):
         found = await asyncio.to_thread(self.knowledge.breaches.listed)
@@ -198,7 +325,10 @@ class Oracle:
         name = await self._enter(
             self.knowledge.breaches.enter, request.json(), request=request
         )
-        return json_response({"breach_id": name}, 201)
+        # It stops every agent, not only this one.
+        return await self._told(
+            json_response({"breach_id": name}, 201), "breach_entered"
+        )
 
     async def _withdraw(self, request):
         body = request.members(breach_id=str, reason=str)
@@ -228,13 +358,13 @@ class Oracle:
     async def _suspend_test(self, request):
         body = request.json()
         await self._enter(self.knowledge.assessments.suspend, body, request=request)
-        return json_response(
-            {
-                "agent_id": body["agent_id"],
-                "operation": body["operation"],
-                "status": "suspended",
-            }
-        )
+        agent = body["agent_id"]
+        found = {
+            "agent_id": agent,
+            "operation": body["operation"],
+            "status": "suspended",
+        }
+        return await self._told(json_response(found), "test_suspended", agent)
 
 
 def main(arguments=None):

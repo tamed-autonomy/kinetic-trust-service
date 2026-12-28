@@ -175,6 +175,9 @@ class Program:
             self.advice.append(self.keys.warnings)
             self.jobs += [self._announce, self.keys.make_missing]
             self.tasks.append(self.outbox.deliver)
+        # A program that others rely on tells them about a revoked key. This returns
+        # headers for the answer to the operator.
+        self.tell_revocation = None
         self._purposes = purposes
         self.port = None
         self._limits = Limits(**body["limits"])
@@ -399,7 +402,8 @@ class Program:
         await self._change_key(
             self.keys.revoke, body["key_id"], body["reason"], by=request.caller.ktp_id
         )
-        return json_response({})
+        told = await self.tell_revocation() if self.tell_revocation else {}
+        return json_response({}, headers=told)
 
     @staticmethod
     async def _change_key(change, *arguments, by):

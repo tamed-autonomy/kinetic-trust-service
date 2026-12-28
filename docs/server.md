@@ -4,9 +4,9 @@ This is a guide to `kinetic_trust_service.server`. It will become three programs
 on one computer: the Oracle, the enforcement point and the Flight Recorder. Each
 will have its own files and its own system user.
 
-**So far** there are the Flight Recorder, what all three programs share, and an
-Oracle that knows the zone but signs no Trust Proofs yet. The enforcement point does
-not exist yet, so nothing here protects anything. Do not use it in production.
+**So far** there are the Flight Recorder, the Oracle, and what all three programs
+share. The enforcement point does not exist yet, so nothing here protects anything:
+nobody checks the proofs that the Oracle signs. Do not use it in production.
 
 It runs on Linux and macOS. Install it with its extra packages:
 
@@ -438,9 +438,9 @@ identifiers, and nothing else about a person.
 
 ## The Oracle
 
-It knows the agents of the zone and what the sensors report, and it will sign Trust
-Proofs. **It does not sign any yet.** Make it as its own system user, get its
-certificate, and run it:
+It knows the agents of the zone and what the sensors report. From that it signs Trust
+Proofs, and tells the enforcement point what it needs for each request. Make it as its
+own system user, get its certificate, and run it:
 
 ```bash
 ktp-oracle create /srv/ktp/oracle --zone /srv/ktp/zone
@@ -449,6 +449,11 @@ ktp-oracle run /srv/ktp/oracle --zone /srv/ktp/zone
 
 | Page | For | What it does |
 |---|---|---|
+| `GET /.well-known/ktp-zone` | Everyone in the zone | Shows the zone, the address and key of the Oracle, and the transport profile |
+| `POST /v1/trust-proofs`, `POST /v1/trust-proofs/{proof_id}/refresh` | Agents, for themselves | Signs a Trust Proof |
+| `DELETE /v1/trust-proofs/{proof_id}` | The agent of the proof, operators | Revokes it |
+| `GET /v1/trust-proofs/{proof_id}/evidence` | The enforcement point | Shows what a proof rests on |
+| `POST /v1/facts` | The enforcement point | Measures again for one request |
 | `GET /v1/agents` | Operators, auditors | Shows all agents |
 | `GET /v1/agents/{agent_id}` | Operators, auditors, the agent itself | Shows one, with its present standing |
 | `POST /v1/agents`, `PATCH` and `DELETE /v1/agents/{agent_id}` | Operators | Registers, changes and removes an agent |
@@ -464,7 +469,8 @@ that is not trusted, the Oracle takes nothing.
 
 The commands below need the directory of a certificate of the kind `operator`, as for
 the [signing keys](#signing-keys). `ktp-admin program status /srv/ktp/zone --as
-~/ktp-operator oracle` warns about silent sensors, missing answers and open breaches.
+~/ktp-operator oracle` warns about silent sensors, missing answers, open breaches, and
+actions that no agent can do.
 
 ### Agents
 
@@ -492,6 +498,22 @@ An agent of the generations 0 to 2 needs the bond of a sponsor. Nothing here kee
 such bonds yet, so these agents are refused. The answer to a registration also leaves
 out the tier, the bond and the credential that the example of KTP-TRANSPORT shows. A
 tier follows from each measurement, and the credential is the certificate.
+
+**With this version, no agent can do more than an Observer:** read what is public, and
+write logs. This follows from the formula of KTP-CORE. Stress that an agent has
+survived gives 70 points at most, and it takes ten times as much for every 10 points
+more. The Oracle takes 500 events for one agent. If all of them are crises of the
+highest risk, that gives a standing of about 37. An Analyst needs 58, and an Operator
+72. KTP gives up to 30 more points for an accountable root outside the zone, and
+nothing here can check one yet. The status page names the actions that no agent can
+do. If you register an agent with a history that did not happen, all of its proofs say
+something false.
+
+| Crises of risk 0.9 | 0 | 2 | 20 | 50 | 100 | 200 | 500 |
+|---|---|---|---|---|---|---|---|
+| Standing | 0 | 12.8 | 22.6 | 26.5 | 29.5 | 32.6 | 36.5 |
+
+Below 22 an agent hibernates, and can send heartbeats only.
 
 ### Sensors
 
@@ -553,6 +575,74 @@ Oracle uses, or the test proves nothing.
 A test counts once, for exactly this software, this action and these rules. It ends
 with its time, with other software, and with a new version of the rules. `assessment
 suspend` ends it at once. `assessment list` shows what counts.
+
+### Trust Proofs
+
+An agent asks with its own certificate:
+
+```http
+POST /v1/trust-proofs
+
+{"agent_id": "agent:guarantor:7gen:optimized:a1b2c3d4", "action": "urn:ktp:operation:write-report"}
+```
+
+The answer has the proof as a compact JWS in `jws`, with `proof_id`, `expires_at` and
+`valid_for_seconds`. `action` is one that the rules declare. KTP-TRANSPORT has no such
+member. It is needed here, because the sovereignty frameworks, the demand and the
+readiness test are all about one action.
+
+A proof lasts 8 seconds, or less if the agent sets `validity_seconds` or if the
+readiness test ends before. KTP allows 10 seconds, but the readings and answers behind
+a proof are too old by then. `refresh` measures again and gives a new proof. The
+former one ends in its own time.
+
+For each proof, the Oracle measures the agent with the newest readings. It refuses for
+the first of these reasons that applies:
+
+| Reason | Answer |
+|---|---|
+| Something is wrong with the Oracle itself, such as no word from the Flight Recorder | 503 `UNAVAILABLE` |
+| Another agent, or one that is not registered | 404 `TRUST_AGENT_UNKNOWN` |
+| An action that the rules do not declare | 400 `BAD_REQUEST` |
+| A framework forbids the action or has not answered | 403 `AUTHZ_SOUL_VETO` |
+| An open breach of this agent | 403 `POLICY_VIOLATION` |
+| The agent hibernates, and the action is no heartbeat | 403 `AGENT_HIBERNATING` |
+| Its trust cannot be measured, for example because a sensor is silent | 503 `UNAVAILABLE` |
+| It has no valid readiness test for this action | 403 `POLICY_VIOLATION` |
+
+An agent falls into Hibernation with one score below 22. It wakes up after a minute of
+scores of 24 or more, with a new one every 10 seconds at least. So it has to go on
+asking. This survives a restart of the Oracle.
+
+The proof says what was measured. It does not say that the agent may act: the tier and
+the demand of the action are for the enforcement point to compare. Each proof and each
+refusal goes to the Flight Recorder with all the readings, answers and breaches that
+it rests on. The record of a proof is stored before the agent gets the proof.
+
+`POST /v1/trust-proofs/validate` does not exist here. Whoever needs to check a proof
+does it with Library and `GET /v1/keys`.
+
+### Facts for the enforcement point
+
+The enforcement point asks before each request, with the agent, the action, the name
+of the request and the proof. The Oracle measures again and answers with the evidence,
+the state of the agent, whether the proof is revoked, the keys, and a signed decision
+about the readiness test. These facts count for that moment only.
+
+### When something is taken away
+
+Some changes restrict an agent: it is changed or removed, a framework no longer clears
+an action, a breach is entered, a readiness test is suspended, a proof or a key is
+revoked. The Oracle stores the change first. Then it tells the enforcement point at
+once, and waits 2 seconds at most. The answer has the header `X-KTP-Stop`:
+
+- `complete`: the enforcement point has dropped the facts that it had. No request that
+  it lets through from now on rests on what was true before.
+- `unconfirmed`: it has not answered. The change counts all the same, but a request
+  that was checked just before can still go through. The Flight Recorder has the
+  reason, and `ktp-admin` prints a warning.
+
+Neither stops work that has already begun.
 
 ## Revoke and renew certificates
 
@@ -617,7 +707,8 @@ choice. Errors have the form of KTP-TRANSPORT. For the cases that its registry d
 not name, this package adds `BAD_REQUEST`, `NOT_FOUND`, `METHOD_NOT_ALLOWED`,
 `NOT_ACCEPTABLE`, `REQUEST_TIMEOUT`, `PAYLOAD_TOO_LARGE`, `UNSUPPORTED_MEDIA_TYPE`,
 `HEADERS_TOO_LARGE`, `RATE_LIMITED`, `CALLER_NOT_PERMITTED`, `INTERNAL_ERROR`,
-`UNAVAILABLE`, `RECORD_CONFLICT`, `RECORDER_IS_BEHIND` and `SENDER_IS_BEHIND`.
+`UNAVAILABLE`, `CONFLICT`, `KEY_NOT_CHANGED`, `DECLARATION_MISMATCH`,
+`RECORD_CONFLICT`, `RECORDER_IS_BEHIND` and `SENDER_IS_BEHIND`.
 
 A handler that has begun runs to its end, even if the caller hangs up. When a
 program stops, it takes no new request and gives the running ones ten seconds.
@@ -640,3 +731,8 @@ program stops, it takes no new request and gives the running ones ten seconds.
   every zone, so this guide says them and not the declaration.
 - An unfinished TLS handshake counts for no caller, because nobody knows yet who it
   is.
+- `GET /.well-known/ktp-zone` asks for a certificate, as every page does. So nobody
+  outside the zone can discover it. It leaves out the members of KTP-ZONES that this
+  server has no answer for, such as the zone type, the ingress and the governance.
+- KTP-TRANSPORT shows `AGENT_HIBERNATING` in its example for a refused proof, and
+  `AUTHZ_HIBERNATING` in its registry of codes. The Oracle uses the one of the example.
