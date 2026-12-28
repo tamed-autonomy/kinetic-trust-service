@@ -39,6 +39,16 @@ class DispatchRecordTests(LocalCase):
         self.assertGreater(record["e_trust"], record["action_risk"])
         self.assertEqual(record["live_e_trust"], record["e_trust"])
 
+    def test_the_live_score_is_rounded_like_the_score_in_the_proof(self):
+        """The same evidence never looks as if the score had changed."""
+        for stress in (0.07, 0.123456789012):
+            with self.subTest(stress=stress):
+                self.current = replace(history(400, 1), stress=stress)
+                record = self.record(
+                    self.action(f"stress-{stress}"), outcome="appended"
+                )
+                self.assertEqual(record["live_e_trust"], record["e_trust"])
+
     def test_expired_proof_keeps_its_authentic_score(self):
         action = self.action()
         self.clock.advance(8)

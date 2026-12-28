@@ -16,7 +16,11 @@ from pathlib import Path
 from typing import Callable, ContextManager, Mapping
 
 import rfc8785
-from kinetic_trust_library import InstalledNativeEvaluationVerifier, ValidationError
+from kinetic_trust_library import (
+    InstalledNativeEvaluationVerifier,
+    NativeEvaluationResult,
+    ValidationError,
+)
 from kinetic_trust_library.v3.core_claims import NativeCoreClaimsSource
 from kinetic_trust_library.v3.geometry_verifier import InstalledGeometryVerifier
 from kinetic_trust_library.v3.native_geometry import (
@@ -48,7 +52,7 @@ from .storage import ReplayLedger, ReportTarget, unmet_condition
 from .transport import exercise_authenticated_transport, unsent_fields
 
 # Library builds share one prerelease version, so the dependency accepts older ones.
-if "software_requesters" not in InstalledNativeEvaluationVerifier.__dataclass_fields__:
+if "live_reading_bytes" not in NativeEvaluationResult.__dataclass_fields__:
     raise ImportError(
         "this Service needs a newer build of kinetic-trust-library 3.0.0.dev0: "
         "install the commit that its CI workflow names"

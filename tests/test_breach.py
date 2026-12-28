@@ -82,10 +82,10 @@ class BreachTests(LocalCase):
         """The repair check stops this agent first, so ask the zone's own check.
 
         The zone has never repaired a breach, and one is open now. Library then
-        no longer relies on the capacity that the zone declares.
+        relies on what the zone has shown, which is nothing.
         """
         operation = self.profile["operation"]
-        for observed, load in ((history(), 0), (breached(), None)):
+        for observed, capacity, load in ((history(), 4, 0), (breached(), 0, None)):
             with self.subTest(open_breach=observed.open_breach):
                 _, ambient = install_breach_checks(
                     self.profile["deployment"],
@@ -98,6 +98,7 @@ class BreachTests(LocalCase):
                 assessed = ambient.evaluate(
                     actual_operation=operation, evaluated_at=1000, clock_healthy=True
                 )
+                self.assertEqual(assessed.capacity.effective_capacity, capacity)
                 self.assertEqual(assessed.maximum_utilization, load)
                 self.assertEqual(assessed.pressure_floor, load)
 

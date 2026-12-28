@@ -169,13 +169,16 @@ class PublicSurfaceTests(unittest.TestCase):
         self.assertIsNone(find_spec("kinetic_trust_service.plugins"))
 
     def test_a_library_build_that_is_too_old_is_named_at_import(self):
-        """Both builds declare the same prerelease version."""
+        """Both builds declare the same prerelease version.
+
+        The live reading came with the last of the changes that Service needs.
+        """
         script = """
 import dataclasses, kinetic_trust_library
-from kinetic_trust_library import InstalledNativeEvaluationVerifier as current
-kept = [f.name for f in dataclasses.fields(current) if f.name != "software_requesters"]
-older = dataclasses.make_dataclass("InstalledNativeEvaluationVerifier", kept)
-kinetic_trust_library.InstalledNativeEvaluationVerifier = older
+from kinetic_trust_library import NativeEvaluationResult as current
+kept = [f.name for f in dataclasses.fields(current) if f.name != "live_reading_bytes"]
+older = dataclasses.make_dataclass("NativeEvaluationResult", kept)
+kinetic_trust_library.NativeEvaluationResult = older
 import kinetic_trust_service.v3.local
 """
         attempt = subprocess.run(

@@ -69,11 +69,11 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   Any value of it but `True` or `False` counts as unknown, and nothing is then clear.
 * `Observation.open_breach` tells whether the zone's audit holds a breach by this
   agent that nobody has reconciled. Any value but `True` or `False` means that the
-  audit cannot tell. That refuses as `REPAIR_UNAVAILABLE`. Library asks at issuance and again at
-  dispatch, and refuses as `REPAIR_UNRECONCILED`. The local audit is a model of a
-  zone that has no other breaches and a declared repair capacity. The sovereignty
-  frameworks are asked first, so neither a breach nor unusable evidence hides a
-  veto.
+  audit cannot tell. That refuses as `REPAIR_UNAVAILABLE`. Library asks at issuance
+  and again at dispatch, and refuses as `REPAIR_UNRECONCILED`. The local audit is a
+  model of a zone that has no other breaches and a declared repair capacity. The
+  sovereignty frameworks are asked first, so neither a breach nor unusable evidence
+  hides a veto.
 * The product profile must declare a feed for every signal in `risk_factors`. A
   signal without one is unknown, so no proof supports an action.
 * `software_requesters` in the product profile names each requester that the
@@ -147,8 +147,9 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   KTP-ENFORCE and KTP-CORE describe: an error code, the action's risk, the current
   trust score and tier, and what the caller can do next. It answers the request
   that was sent, while the record names the operation that was prepared. The status
-  is 401 for a missing, invalid or expired proof, even if something else was wrong
-  as well, and 403 for every other refusal. The action's risk is null unless the
+  is 401 for a proof that was found missing, invalid or expired, even if something
+  else was wrong as well, and 403 for every other refusal. If the evaluation itself
+  fails, nothing was found out about the proof. The action's risk is null unless the
   request is exactly the one that was classified. The score and tier are null when
   the live score is unknown: the score in the proof is not a current one. A Soul
   stop comes before any measurement, so it shows the score in the proof. A

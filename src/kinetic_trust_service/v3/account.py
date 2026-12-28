@@ -7,7 +7,11 @@ import json
 from dataclasses import dataclass, field
 
 from kinetic_trust_library.v3.soul import SoulGateState
-from kinetic_trust_library.v3.wire_precision import wire_bound, wire_floor, wire_number
+from kinetic_trust_library.v3.wire_precision import (
+    project_wire_trust,
+    wire_bound,
+    wire_number,
+)
 
 __all__ = ["Account", "Accounts", "classified_risk", "known"]
 
@@ -78,6 +82,7 @@ class Accounts:
             "resource": known(operation.get("resource")),
         }
         deployment = deployment if type(deployment) is dict else {}
+        self._deployment = deployment
         self._hand_back = "hand_back" in deployment
         routes = _declared_routes(deployment)
         self._review_routes = [
@@ -96,11 +101,7 @@ class Accounts:
             action_risk=action_risk,
             classified_request=classified_request,
             e_trust=None if claims is None else claims["e_trust"],
-            live_e_trust=(
-                wire_number(wire_floor(capacity.decision_effective_trust))
-                if measured
-                else None
-            ),
+            live_e_trust=self._live_e_trust(core) if measured else None,
             soul_clear=(
                 None if core is None else core.soul.state is SoulGateState.CLEAR
             ),
@@ -108,6 +109,15 @@ class Accounts:
             review_routes=self._review_routes,
             hand_back=self._hand_back,
         )
+
+    def _live_e_trust(self, core):
+        """Return E as a proof would carry it, so that equal evidence looks equal."""
+        factors = self._deployment["risk_factors"].items()
+        weights = {name: factor["weight"] for name, factor in factors}
+        written = project_wire_trust(
+            core.standing.base_trust, core.risk, weights=weights
+        )
+        return wire_number(written.effective_trust)
 
 
 def classified_risk(core):
