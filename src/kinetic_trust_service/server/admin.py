@@ -8,6 +8,7 @@ import asyncio
 import getpass
 import json
 import sys
+import time
 from datetime import timedelta
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from .common.certificates import (
     Revocations,
     component_id,
     create_request,
+    describe_authority,
     read_authority,
 )
 from .common.declaration import (
@@ -29,10 +31,11 @@ from .common.declaration import (
     read_operator_key,
     sign_declaration,
 )
-from .common.documents import read_object
+from .common.documents import moment, read_object
 from .common.files import FileRefused, read_private, read_public, write_public
 from .common.keys import PURPOSES, REASONS
 from .common.sealed import SealRefused, create_secret, load_secret
+from .common.store import Store, StoreRefused
 
 __all__ = ["main"]
 
@@ -75,6 +78,11 @@ def _zone_renew(options):
     print("Restart every program, so that it reads the new certificate.")
 
 
+def _authority(options):
+    """Return the zone and the digest that a declaration names."""
+    return describe_authority(read_authority(options.directory / "authority.pem"))
+
+
 def _current(directory):
     """Return the declaration that counts now, or None."""
     path = directory / "declaration.json"
@@ -84,7 +92,7 @@ def _current(directory):
 
 
 def _declaration_draft(options):
-    zone, authority = read_authority(options.directory / "authority.pem")
+    zone, authority = _authority(options)
     current = _current(options.directory)
     if current is not None:
         body = {**current.body, "version": current.version + 1}
@@ -115,7 +123,7 @@ def _declaration_sign(options):
         raise _Mistake(f"{options.body}: {error}") from None
     key = open_operator_key(options.directory, _passphrase(options, "Zone passphrase"))
     raw = sign_declaration(body, key)
-    zone, authority = read_authority(options.directory / "authority.pem")
+    zone, authority = _authority(options)
     if body["zone"] != zone:
         raise _Mistake(f"zone: this directory belongs to {zone}")
     if body["authority"] != authority:
@@ -169,6 +177,13 @@ def _certificate_revoke(options):
     print("Revoked. Programs that read this zone's list refuse it from now on.")
 
 
+def _clock_reset(options):
+    """Without this, a program would wait until its wrong time comes."""
+    now = int(time.time())
+    before = Store.lower_floor(options.program / "state.db", "clock", now)
+    print(f"The latest time was {moment(before)}. It is now {moment(now)}.")
+
+
 def _ask(options, method, path, body=None):
     """Ask a program that runs, with the operator's own certificate."""
     # Only these commands need the server's extra packages.
@@ -185,7 +200,7 @@ def _ask(options, method, path, body=None):
         secret=load_secret(
             directory / "secret", lambda: _passphrase(options, "Your passphrase")
         ),
-        authority=options.directory / "authority.pem",
+        authority=read_authority(options.directory / "authority.pem"),
         revoked=options.directory / "revoked.pem",
     )
     address = declaration.program(options.program)
@@ -309,6 +324,16 @@ def _parser():
     found.add_argument("directory", type=Path, help="the zone's directory")
     found.add_argument("certificate", type=Path)
 
+    clock = subject("clock", "The latest time that a program has seen")
+    found = command(
+        clock,
+        "reset",
+        _clock_reset,
+        "Set it back to the present time of this computer. Do this only after the "
+        "clock was wrong, and while the program is stopped",
+    )
+    found.add_argument("program", type=Path, help="the program's directory")
+
     key = subject("key", "The keys with which a running program signs")
 
     def key_command(name, run, text):
@@ -342,6 +367,7 @@ def main(arguments=None):
         DeclarationRefused,
         FileRefused,
         SealRefused,
+        StoreRefused,
         _Mistake,
     ) as error:
         print(f"ktp-admin: {error}", file=sys.stderr)

@@ -8,6 +8,7 @@ files from the operator's directory: ``authority.pem``, ``revoked.pem``,
 
 import asyncio
 import time
+from contextlib import closing, suppress
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
@@ -15,9 +16,11 @@ from .certificates import (
     SERVERS,
     Identity,
     Revocations,
+    RevocationsUnavailable,
     check_component,
     component_id,
     create_request,
+    describe_authority,
     read_authority,
 )
 from .client import Client
@@ -33,6 +36,7 @@ from .web import Limits, Refusal, Route, Server, json_response
 __all__ = ["Program", "ProgramRefused", "create_program"]
 
 _LOOK_EVERY = 5
+_NO_STANDING = "this program's certificate is revoked or has ended"
 
 try:
     _VERSION = version("kinetic-trust-service")
@@ -51,7 +55,7 @@ def create_program(directory, zone_directory, *, kind, name, upgrades, passphras
     over by exchanging the operator's files.
     """
     check_component(kind, name, kinds=SERVERS)
-    zone, _ = read_authority(zone_directory / "authority.pem")
+    zone, _ = describe_authority(read_authority(zone_directory / "authority.pem"))
     _, operator = read_operator_key(zone_directory)
     directory = Path(directory)
     try:
@@ -64,8 +68,8 @@ def create_program(directory, zone_directory, *, kind, name, upgrades, passphras
     owner = component_id(kind, zone, name)
     Store.create(directory / "state.db", owner=owner, upgrades=upgrades)
     store = Store(directory / "state.db", owner=owner, upgrades=upgrades)
-    store.raise_floor("operator", 1, operator)
-    store.close()
+    with closing(store):
+        store.raise_floor("operator", 1, operator)
 
 
 class Program:
@@ -83,26 +87,32 @@ class Program:
         self.declaration = load_declaration(raw, key)
         self._address = self.declaration.program(kind)
         body = self.declaration.body
-        found = read_authority(zone_directory / "authority.pem")
-        if found != (body["zone"], body["authority"]):
+        authority = read_authority(zone_directory / "authority.pem")
+        if describe_authority(authority) != (body["zone"], body["authority"]):
             raise ProgramRefused("the declaration names another certificate authority")
         self.identity = Identity(
             zone=body["zone"],
             certificate=directory / "tls.pem",
             key=directory / "tls.key",
             secret=load_secret(directory / "secret", ask),
-            authority=zone_directory / "authority.pem",
+            authority=authority,
             revoked=zone_directory / "revoked.pem",
         )
         # This also shows that the key and the certificate belong together.
         self.identity.context(server=True)
-        self.ktp_id = self.identity.caller().ktp_id
+        self._certificate = self.identity.caller()
+        self.ktp_id = self._certificate.ktp_id
         declared = component_id(kind, body["zone"], self._address["name"])
         if self.ktp_id != declared:
             raise ProgramRefused(f"this is {self.ktp_id}, but declared is {declared}")
         self.store = Store(directory / "state.db", owner=self.ktp_id, upgrades=upgrades)
         try:
-            if self.store.floor("operator") != (1, operator):
+            known = self.store.floor("operator")
+            if known == (0, ""):
+                raise ProgramRefused(
+                    f"{directory} is not complete: delete it, and make it again"
+                )
+            if known != (1, operator):
                 raise ProgramRefused("the zone has another operator than before")
             self.declaration.check_floor(self.store.floor("declaration"))
             self.store.raise_floor(
@@ -111,13 +121,16 @@ class Program:
             self.revocations = Revocations(
                 self.identity.revoked,
                 self.identity.authority,
-                floor=self.store.floor("revocations")[0],
+                floor=self.store.floor("revocations"),
             )
             self.clock = TrustedClock(
                 body["time_servers"],
                 floor=self.store.floor("clock")[0],
                 ask=ask_time_server,
             )
+            with suppress(RevocationsUnavailable):
+                if not self._has_standing():
+                    raise ProgramRefused(_NO_STANDING)
             self.keys = None
             if purposes:
                 self.keys = Keys(
@@ -132,7 +145,8 @@ class Program:
             self.close()
             raise
         self.checks = [
-            lambda: None if self.clock.read().healthy else "the clock is not trusted"
+            lambda: None if self.clock.read().healthy else "the clock is not trusted",
+            self._check_standing,
         ]
         if self.keys is not None:
             self.checks.append(self.keys.problem)
@@ -145,10 +159,21 @@ class Program:
         """Say what keeps this program from doing its work."""
         return [problem for check in self.checks if (problem := check()) is not None]
 
+    def _has_standing(self):
+        now = self._latest_time()
+        revoked = self.revocations.contains(self._certificate.serial, now)
+        return not revoked and now < self._certificate.expires_at
+
+    def _check_standing(self):
+        try:
+            return None if self._has_standing() else _NO_STANDING
+        except RevocationsUnavailable as error:
+            return str(error)
+
     async def run(self, routes, stop):
         """Serve until ``stop`` is set, or until the program cannot go on."""
         headers = {"X-KTP-Declaration": self.declaration.tag}
-        if self.identity.caller().kind == "oracle":
+        if self._certificate.kind == "oracle":
             headers["X-KTP-Oracle-ID"] = self.ktp_id
         server = Server(
             [
@@ -226,14 +251,14 @@ class Program:
 
     def _remember(self):
         self.store.raise_floor("clock", self.clock.latest)
-        self.store.raise_floor("revocations", self.revocations.number)
+        self.store.raise_floor("revocations", *self.revocations.floor)
 
     def close(self):
         self.store.close()
 
     def _names(self):
         names = {"component_id": self.ktp_id, "zone_id": self.declaration.zone}
-        if self.identity.caller().kind == "oracle":
+        if self._certificate.kind == "oracle":
             names["oracle_id"] = self.ktp_id
         return names
 
@@ -262,7 +287,7 @@ class Program:
                     "declared": len(self.declaration.body["time_servers"]),
                     "checked": self.clock.checked,
                 },
-                "revoked_certificates_list": self.revocations.number,
+                "revoked_certificates_list": self.revocations.floor[0],
                 "problems": self.problems(),
                 "warnings": self.keys.warnings() if self.keys is not None else [],
                 **self._key_info(),

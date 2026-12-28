@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import timedelta
@@ -15,7 +16,11 @@ from unittest.mock import patch
 from cryptography import x509
 
 from kinetic_trust_service.server.admin import main
-from kinetic_trust_service.server.common.certificates import Identity, Revocations
+from kinetic_trust_service.server.common.certificates import (
+    Identity,
+    Revocations,
+    read_authority,
+)
 from kinetic_trust_service.server.common.declaration import (
     load_declaration,
     read_operator_key,
@@ -23,7 +28,7 @@ from kinetic_trust_service.server.common.declaration import (
 from kinetic_trust_service.server.common.files import write_private
 from kinetic_trust_service.server.common.sealed import seal
 
-from .test_program import SigningCase
+from .test_program import ProgramCase, SigningCase
 from .zone import AGENT, PASSPHRASE, SECRET, ZONE
 
 
@@ -84,7 +89,7 @@ class Admin(Commands, unittest.TestCase):
             certificate=home / "tls.pem",
             key=home / "tls.key",
             secret=(home / "secret").read_bytes(),
-            authority=self.zone / "authority.pem",
+            authority=read_authority(self.zone / "authority.pem"),
             revoked=self.zone / "revoked.pem",
         )
 
@@ -105,7 +110,7 @@ class Admin(Commands, unittest.TestCase):
             certificate.not_valid_after_utc - certificate.not_valid_before_utc,
             timedelta(days=5),
         )
-        revoked = Revocations(self.zone / "revoked.pem", self.zone / "authority.pem")
+        revoked = Revocations(agent.revoked, agent.authority)
         now = int(certificate.not_valid_before_utc.timestamp())
         self.assertFalse(revoked.contains(agent.caller().serial, now))
         self.do("certificate", "revoke", self.zone, agent.certificate)
@@ -243,6 +248,35 @@ class Admin(Commands, unittest.TestCase):
         for word in ("zone", "certificate", "secret"):
             self.assertIn(word, done.stdout)
         self.assertEqual(self.run_command()[0], 2)
+
+
+class ResettingTheClock(Commands, ProgramCase):
+    def test_a_wrong_time_is_forgotten(self):
+        """Otherwise one hour with a wrong clock would end the program for good."""
+        program = self.open()
+        program.store.raise_floor("clock", int(time.time()) + 10**8)
+        self.refused("runs already", "clock", "reset", self.home)
+        program.close()
+        program = self.open()
+        self.assertFalse(program.clock.read().healthy)
+        program.close()
+        printed = self.do("clock", "reset", self.home)
+        self.assertRegex(printed, r"was \d{4}-\d\d-\d\dT.* is now \d{4}-")
+        program = self.open()
+        self.assertTrue(program.clock.read().healthy)
+        self.assertLess(abs(program.store.floor("clock")[0] - time.time()), 5)
+
+    def test_a_right_time_is_kept(self):
+        program = self.open()
+        now = int(time.time())
+        program.store.raise_floor("clock", now - 5)
+        program.close()
+        self.refused("not ahead", "clock", "reset", self.home)
+        self.assertEqual(self.open().store.floor("clock")[0], now - 5)
+
+    def test_only_a_programs_directory_is_changed(self):
+        self.refused("state.db", "clock", "reset", self.zone.directory)
+        self.assertFalse((self.zone.directory / "state.db.lock").exists())
 
 
 class ChangingKeys(Commands, SigningCase):

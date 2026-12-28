@@ -9,6 +9,7 @@ from kinetic_trust_service.server.common.certificates import (
     Authority,
     Identity,
     create_request,
+    describe_authority,
     read_authority,
 )
 from kinetic_trust_service.server.common.declaration import (
@@ -68,7 +69,7 @@ class Zone:
             certificate=home / "tls.pem",
             key=home / "tls.key",
             secret=SECRET,
-            authority=self.directory / "authority.pem",
+            authority=read_authority(self.directory / "authority.pem"),
             revoked=self.directory / "revoked.pem",
         )
 
@@ -82,7 +83,7 @@ class Zone:
         body = {
             "zone": self.zone,
             "version": version,
-            "authority": read_authority(self.directory / "authority.pem")[1],
+            "authority": describe_authority(self.authority.certificate)[1],
             "programs": {
                 kind: {
                     "name": f"{kind}-1",

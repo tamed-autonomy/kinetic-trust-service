@@ -126,8 +126,9 @@ def _name(purpose, jwk):
 
 
 def _sign(private, message):
-    r, s = decode_dss_signature(private.sign(message, ec.ECDSA(SHA256())))
-    # KTP accepts only the lower of the two equivalent values of s.
+    # KTP-CRYPTO forbids a random number here, and the higher of the two values of s.
+    method = ec.ECDSA(SHA256(), deterministic_signing=True)
+    r, s = decode_dss_signature(private.sign(message, method))
     return r.to_bytes(32, "big") + min(s, _ORDER - s).to_bytes(32, "big")
 
 

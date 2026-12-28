@@ -131,8 +131,8 @@ class Client:
         now = self._now()
         try:
             revoked = self._revocations.contains(server.serial, now)
-        except RevocationsUnavailable:
-            raise CallFailed("nobody can tell which certificates are revoked") from None
+        except RevocationsUnavailable as error:
+            raise CallFailed(str(error)) from None
         if revoked or now >= server.expires_at:
             raise CallFailed(f"{self._server}: its certificate is not valid any more")
 

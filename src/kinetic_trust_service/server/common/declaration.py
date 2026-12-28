@@ -69,7 +69,8 @@ def _check_program(program, where):
     _text(program["host"], HOST, f"{where}.host")
     _number(program["port"], 65_535, f"{where}.port")
     try:
-        ipaddress.ip_address(program["listen"])
+        # Without str(), it would take a number as well.
+        ipaddress.ip_address(str(program["listen"]))
     except ValueError:
         raise DeclarationRefused(f"{where}.listen: needs an IP address") from None
 

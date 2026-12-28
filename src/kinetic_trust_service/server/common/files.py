@@ -1,5 +1,6 @@
 """Read and write the files that a server program depends on."""
 
+import fcntl
 import os
 import stat
 import tempfile
@@ -24,20 +25,24 @@ class FileRefused(Exception):
     """The file is missing, unsafe or too large. The text names no content."""
 
 
-def _check_directory(path):
-    """Whoever can write the directory can exchange the file."""
+def _check_directory(path, *, sticky=True):
+    """Whoever can write the directory can exchange the file.
+
+    In a ``sticky`` one, such as /tmp, only the owner of a file can. But anyone can
+    make a file there that does not exist yet.
+    """
     try:
         mode = path.parent.stat().st_mode
     except OSError as error:
         raise FileRefused(f"{path}: {error.strerror}") from None
-    if mode & _OTHERS_WRITE and not mode & stat.S_ISVTX:
+    if mode & _OTHERS_WRITE and not (sticky and mode & stat.S_ISVTX):
         raise FileRefused(f"{path.parent}: other users can write this directory")
 
 
 @contextmanager
 def _opened(path, forbidden, *, own):
     path = Path(path)
-    _check_directory(path)
+    _check_directory(path, sticky=own)
     try:
         # Without O_NONBLOCK, opening a pipe would wait for a writer.
         handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -77,8 +82,19 @@ def read_private(path, *, limit=_LIMIT):
 
 
 def read_public(path, *, limit=_LIMIT):
-    """Return the content of a file that no other user can change."""
+    """Return the content of a file that only its owner can change.
+
+    The owner is another user as a rule: programs read what the operator wrote.
+    """
     return _read(path, limit, _OTHERS_WRITE, own=False)
+
+
+def _sync(handle):
+    """Wait until the disk has it. On macOS, fsync alone does not do that."""
+    if hasattr(fcntl, "F_FULLFSYNC"):
+        fcntl.fcntl(handle, fcntl.F_FULLFSYNC)
+    else:
+        os.fsync(handle)
 
 
 def _write(path, content, mode, replace):
@@ -90,7 +106,7 @@ def _write(path, content, mode, replace):
             os.fchmod(handle, mode)
             stream.write(content)
             stream.flush()
-            os.fsync(handle)
+            _sync(handle)
         if replace:
             os.replace(name, path)
         else:
@@ -104,7 +120,7 @@ def _write(path, content, mode, replace):
         raise
     directory = os.open(path.parent, os.O_RDONLY)
     try:
-        os.fsync(directory)
+        _sync(directory)
     finally:
         os.close(directory)
 

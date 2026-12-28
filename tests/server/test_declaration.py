@@ -62,6 +62,8 @@ class Content(unittest.TestCase):
         check_declaration(BODY)
         check_declaration(changed("time_servers", []))
         check_declaration(changed("programs.pep.listen", "::1"))
+        for host in ("127.0.0.1", "x" * 63 + ".a-b.example", ".".join(["ab"] * 84)):
+            check_declaration(changed("programs.pep.host", host))
 
     def test_every_member_is_checked(self):
         for path, value in (
@@ -79,6 +81,11 @@ class Content(unittest.TestCase):
             ("programs.other", {}),
             ("programs.pep.name", "Pep 1"),
             ("programs.pep.listen", "localhost"),
+            ("programs.pep.listen", 2130706433),
+            ("programs.pep.host", "pep..example"),
+            ("programs.pep.host", "pep.-example"),
+            ("programs.pep.host", "a" * 64 + ".example"),
+            ("programs.pep.host", ".".join(["a" * 63] * 4)),
             ("programs.pep.host", "Local_host"),
             ("programs.pep.host", ""),
             ("programs.pep.port", 0),

@@ -1,13 +1,18 @@
 """Private files: who can read them, and what is inside them."""
 
+import fcntl
 import json
 import os
+import stat
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from kinetic_trust_service.server.common.files import (
     FileRefused,
+    _sync,
     read_private,
     read_public,
     write_private,
@@ -21,6 +26,7 @@ from kinetic_trust_service.server.common.sealed import (
     unseal,
 )
 
+MODULE = "kinetic_trust_service.server.common.files"
 SECRET = bytes(range(32))
 PHRASE = "correct horse battery"
 
@@ -66,6 +72,48 @@ class Files(unittest.TestCase):
                     write_private(self.home / "new", b"key")
         self.home.chmod(0o700)
         self.assertFalse((self.home / "new").exists())
+
+    def test_a_private_file_of_another_user_is_refused(self):
+        write_private(self.path, b"key")
+        with patch(f"{MODULE}.os.geteuid", lambda: os.getuid() + 1):
+            with self.assertRaisesRegex(FileRefused, "another user"):
+                read_private(self.path)
+        self.assertEqual(read_private(self.path), b"key")
+
+    def test_nothing_public_is_read_from_a_directory_for_everyone(self):
+        """There, somebody else could have made the file first, as in /tmp."""
+        write_public(self.path, b"list")
+        self.home.chmod(0o1777)
+        with self.assertRaisesRegex(FileRefused, "directory"):
+            read_public(self.path)
+        write_private(self.home / "key", b"key")
+        self.assertEqual(read_private(self.home / "key"), b"key")
+
+    def test_a_file_is_on_the_disk_before_it_has_its_name(self):
+        for replace in (False, True):
+            synced = []
+
+            def sync(handle, synced=synced):
+                directory = stat.S_ISDIR(os.fstat(handle).st_mode)
+                synced.append((directory, self.path.exists()))
+
+            with patch(f"{MODULE}._sync", sync):
+                write_private(self.path, b"key", replace=replace)
+            with self.subTest(replace=replace):
+                self.assertEqual(synced, [(False, replace), (True, True)])
+
+    def test_macos_needs_more_than_an_ordinary_sync(self):
+        """There, fsync leaves the data in the memory of the disk."""
+        handle = 5  # Nothing is done with it.
+        with (
+            patch(f"{MODULE}.os.fsync") as ordinary,
+            patch(f"{MODULE}.fcntl.fcntl") as full,
+        ):
+            _sync(handle)
+        if sys.platform == "darwin":
+            full.assert_called_once_with(handle, fcntl.F_FULLFSYNC)
+        else:
+            ordinary.assert_called_once_with(handle)
 
     def test_only_a_plain_file_is_read(self):
         write_private(self.path, b"key")

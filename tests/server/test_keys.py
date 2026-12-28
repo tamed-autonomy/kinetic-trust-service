@@ -184,6 +184,14 @@ class Signing(KeysCase):
                 with self.assertRaises(KeyRefused):
                     signer.sign(b"text", algorithm=algorithm, kid=name)
 
+    def test_the_same_content_gets_the_same_signature(self):
+        """KTP-CRYPTO requires it: a repeated random number would show the key."""
+        keys = self.open()
+        kid = keys.current("trust-proof").kid
+        sign = keys.signer("trust-proof").sign
+        signatures = {sign(b"text", algorithm="ES256", kid=kid) for _ in range(5)}
+        self.assertEqual(len(signatures), 1)
+
     def test_signing_ends_with_the_year(self):
         self.later(365)
         self.clock.time -= 1
