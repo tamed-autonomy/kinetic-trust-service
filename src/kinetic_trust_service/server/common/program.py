@@ -151,7 +151,7 @@ class Program:
             lambda: None if self.clock.read().healthy else "the clock is not trusted",
             self._check_standing,
         ]
-        self.jobs = [self._remember]
+        self.jobs = [self._remember, self.store.tidy]
         if self.keys is not None:
             self.checks.append(self.keys.problem)
             self.jobs.insert(0, self.keys.make_missing)

@@ -123,6 +123,72 @@ class Hostile(FrameCase):
         self.assertEqual(found.max_concurrent_streams, 7)
         self.assertEqual(found.max_header_list_size, 2**14)
 
+    async def test_a_caller_cannot_enlarge_the_table_of_the_answers(self):
+        """The server searches that table for each answer to anyone."""
+        server = await self.serve(limits=Limits())
+        frames = await self.frames()
+        (connection,) = server._connections.values()
+        for number, wanted, used in ((1, 2**24, 4096), (3, 100, 100), (5, 2**20, 4096)):
+            frames.h2.update_settings({SettingCodes.HEADER_TABLE_SIZE: wanted})
+            await frames.receive(0.1)
+            await frames.ask(number, "GET", "/who")
+            await frames.receive(0.1)
+            with self.subTest(wanted=wanted):
+                self.assertEqual(connection._h2.encoder.header_table_size, used)
+                self.assertEqual(frames.status(number), "200")
+
+    async def test_headers_count_by_what_they_unfold_to(self):
+        """One byte on the wire can stand for a whole header."""
+        await self.serve(limits=Limits())
+        for more, flooded in ((30, False), (1600, True)):
+            frames = await self.frames()
+            for number in range(1, 60, 2):
+                headers = frames.headers("GET", "/who", *[("accept", "")] * more)
+                frames.h2.send_headers(number, headers, end_stream=True)
+            self.assertLess(len(frames.h2._data_to_send), 30 * (more + 200))
+            with self.subTest(more=more), self.assertLogs(LOG, "DEBUG") as logs:
+                logging.getLogger(LOG).debug("start")
+                self.assertEqual(await frames.until_closed(0.5) < 0.5, flooded)
+                self.assertEqual("too many frames" in "".join(logs.output), flooded)
+                self.assertEqual(frames.status(59) is None, flooded)
+
+    async def test_whoever_may_ask_more_may_also_send_more_frames(self):
+        for requests in (100, 5000):
+            server = await self.serve(limits=Limits(requests=requests))
+            frames = server._use(self.agent.caller()).frames
+            with self.subTest(requests=requests):
+                self.assertTrue(frames.take(20 * requests))
+                self.assertFalse(frames.take(requests))
+
+    async def test_a_caller_that_hangs_up_leaves_no_noise(self):
+        """asyncio warns about each write to a connection that has ended."""
+        server = await self.serve(limits=Limits())
+        with self.assertNoLogs("asyncio", "WARNING"):
+            for _ in range(20):
+                frames = await self.frames()
+                for number in range(1, 64, 2):
+                    frames.h2.send_headers(
+                        number, frames.headers("GET", "/none"), end_stream=True
+                    )
+                await frames.flush()
+                frames.drop()
+            await self.assertRoom(server)
+
+    async def test_unfinished_bodies_count_as_they_arrive(self):
+        server = await self.serve(limits=Limits(data=100_000, body=60_000))
+        frames = await self.frames()
+        for number in (1, 3):
+            await frames.ask(number, "PUT", "/files/a", JSON, end=False)
+            for _ in range(6):
+                frames.h2.send_data(number, b"x" * 10_000)
+                await frames.receive(0.01)
+        await frames.receive(0.1)
+        self.assertEqual((frames.status(1), frames.status(3)), (None, "429"))
+        self.assertEqual(frames.reset(3), ErrorCodes.NO_ERROR)
+        (connection,) = server._connections.values()
+        kept = sum(len(upload._kept) for upload in connection._uploads.values())
+        self.assertEqual(kept, 60_000)
+
     async def test_a_caller_that_says_goodbye_is_gone(self):
         server = await self.serve(limits=Limits())
         frames = await self.frames()
@@ -183,7 +249,7 @@ class Hostile(FrameCase):
 
     async def test_a_body_in_crumbs_blocks_nothing(self):
         server = await self.serve(
-            limits=Limits(connections=2, receive_seconds=0.3, frames=10**6)
+            limits=Limits(connections=2, receive_seconds=0.3, frames=10**4)
         )
         for _ in range(2):
             frames = await self.frames()
@@ -199,7 +265,7 @@ class Hostile(FrameCase):
         await self.assertRoom(server)
 
     async def test_too_many_frames_end_the_connection(self):
-        await self.serve(limits=Limits(frames=500))
+        await self.serve(limits=Limits(frames=5))
         for name, frame in (("ping", PING), ("data", EMPTY_DATA)):
             frames = await self.frames()
             await frames.ask(1, "PUT", "/files/a", JSON, end=False)

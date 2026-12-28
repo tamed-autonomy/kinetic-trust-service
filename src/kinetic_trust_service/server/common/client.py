@@ -8,6 +8,7 @@ import asyncio
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import partial
 
 import rfc8785
 
@@ -53,8 +54,9 @@ class _Stream(httpcore.AsyncNetworkStream):
         self._meet = meet
 
     async def start_tls(self, ssl_context, server_hostname=None, timeout=None):
-        stream = await self._stream.start_tls(ssl_context, server_hostname, timeout)
+        stream = self._stream
         try:
+            stream = await stream.start_tls(ssl_context, server_hostname, timeout)
             self._meet(stream.get_extra_info("ssl_object").getpeercert(True))
         except BaseException:
             await stream.aclose()
@@ -74,8 +76,28 @@ class _Network(httpcore.AsyncNetworkBackend):
         return _Stream(await self._network.connect_tcp(*arguments, **more), self._meet)
 
 
+class _Line:
+    """One connection to the server, and how many calls use it now."""
+
+    def __init__(self, tls, meet):
+        self.server = None  # as its certificate names it
+        self.calls = 0
+        self.pool = httpcore.AsyncConnectionPool(
+            tls,
+            max_connections=1,
+            keepalive_expiry=_IDLE_SECONDS,
+            http1=False,
+            http2=True,
+            network_backend=_Network(partial(meet, self)),
+        )
+
+
 class Client:
     """Call the program ``server`` at ``address``, over one connection.
+
+    After an answer that was not read to its end, the next call opens another one.
+    HTTP/2 counts what nobody read against all calls of a connection. The calls that
+    still use the former one can finish there.
 
     ``declaration`` is the zone declaration that this side uses. An answer from a
     program with another one counts as no answer.
@@ -100,23 +122,18 @@ class Client:
         )
         self._zone = identity.zone
         self._server = server
-        self._met = None
+        self._line = None  # for the next call
+        self._lines = set()  # all that are open
+        self._closed = False
         self._revocations = revocations
         self._now = now
         self._declaration = declaration
         self._headers = headers or {}
         self._seconds = seconds
         self._limit = limit
-        self._pool = httpcore.AsyncConnectionPool(
-            identity.context(server=False),
-            max_connections=1,
-            keepalive_expiry=_IDLE_SECONDS,
-            http1=False,
-            http2=True,
-            network_backend=_Network(self._meet),
-        )
+        self._tls = identity.context(server=False)
 
-    def _meet(self, certificate):
+    def _meet(self, line, certificate):
         """Refuse a server that is not the expected one."""
         try:
             found = read_caller(certificate, self._zone)
@@ -125,7 +142,7 @@ class Client:
         if found.ktp_id != self._server:
             raise CallFailed(f"{self._server}: another program answers, {found.ktp_id}")
         self._check(found)
-        self._met = found
+        line.server = found
 
     def _check(self, server):
         now = self._now()
@@ -154,27 +171,6 @@ class Client:
             raise CallFailed(f"{self._server}: no answer in time") from None
 
     async def _ask(self, method, path, value, headers, again):
-        known = self._met
-        if known is not None:
-            try:
-                self._check(known)
-            except CallFailed:
-                # The server may have a new certificate by now.
-                await self._pool.aclose()
-        try:
-            return await self._send(method, path, value, headers)
-        except (
-            OSError,
-            httpcore.ConnectionNotAvailable,
-            httpcore.NetworkError,
-            httpcore.ProtocolError,
-            httpcore.TimeoutException,
-        ) as error:
-            if known is None or not again:
-                raise CallFailed(f"{self._server}: {type(error).__name__}") from None
-        return await self._ask(method, path, value, headers, False)
-
-    async def _send(self, method, path, value, headers):
         given = {"Accept": "application/json", **self._headers, **headers}
         if self._declaration is not None:
             given["X-KTP-Declaration"] = self._declaration
@@ -182,21 +178,73 @@ class Client:
         if value is not None:
             content = rfc8785.dumps(value)
             given["Content-Type"] = "application/json"
-        async with self._pool.stream(
-            method, self._url + path, headers=given, content=content
-        ) as answer:
-            found = {
-                name.decode("latin-1").lower(): text.decode("latin-1")
-                for name, text in answer.headers
-            }
-            if self._declaration not in (None, found.get("x-ktp-declaration")):
-                raise CallFailed(f"{self._server}: it uses another declaration")
-            body = bytearray()
-            async for chunk in answer.aiter_stream():
-                body += chunk
-                if len(body) > self._limit:
-                    raise CallFailed(f"{self._server}: the answer is too large")
+        while True:
+            line = self._choose()
+            known = line.server is not None
+            try:
+                return await self._send(line, method, path, given, content)
+            except CallFailed:
+                raise
+            except Exception as error:
+                # Several packages take part here, and each has errors of its own.
+                if not (known and again):
+                    name = type(error).__name__
+                    raise CallFailed(f"{self._server}: {name}") from None
+                again = False
+
+    def _choose(self):
+        """Return the connection for the next call."""
+        if self._closed:
+            raise CallFailed(f"{self._server}: this client is closed")
+        if self._line is not None and self._line.server is not None:
+            try:
+                self._check(self._line.server)
+            except CallFailed:
+                # The server may have a new certificate by now.
+                self._line = None
+        if self._line is None:
+            self._line = _Line(self._tls, self._meet)
+            self._lines.add(self._line)
+        return self._line
+
+    async def _send(self, line, method, path, headers, content):
+        line.calls += 1
+        try:
+            async with line.pool.stream(
+                method, self._url + path, headers=headers, content=content
+            ) as answer:
+                return await self._read(answer)
+        except BaseException:
+            if self._line is line:
+                self._line = None
+            raise
+        finally:
+            line.calls -= 1
+            await self._close_unused()
+
+    async def _read(self, answer):
+        found = {
+            name.decode("latin-1").lower(): text.decode("latin-1")
+            for name, text in answer.headers
+        }
+        if self._declaration not in (None, found.get("x-ktp-declaration")):
+            raise CallFailed(f"{self._server}: it uses another declaration")
+        body = bytearray()
+        async for chunk in answer.aiter_stream():
+            body += chunk
+            if len(body) > self._limit:
+                raise CallFailed(f"{self._server}: the answer is too large")
         return Reply(answer.status, found, bytes(body))
 
+    async def _close_unused(self):
+        for line in list(self._lines):
+            if line is not self._line and not line.calls:
+                self._lines.discard(line)
+                await line.pool.aclose()
+
     async def close(self):
-        await self._pool.aclose()
+        """End every connection. Calls that still run fail."""
+        self._closed = True
+        self._line = None
+        while self._lines:
+            await self._lines.pop().pool.aclose()
