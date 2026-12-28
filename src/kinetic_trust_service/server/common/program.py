@@ -165,11 +165,11 @@ class Program:
             lambda: None if self.clock.read().healthy else "the clock is not trusted",
             self._check_standing,
         ]
-        self.jobs = [self._remember]
+        self.jobs = [self._remember, self.store.tidy]
         self.tasks = [self._look]
         if self.keys is not None:
             self.checks += [self.keys.problem, self.outbox.problem]
-            self.jobs += [self._announce, self.keys.make_missing, self.outbox.tidy]
+            self.jobs += [self._announce, self.keys.make_missing]
             self.tasks.append(self.outbox.deliver)
         self._purposes = purposes
         self.port = None

@@ -114,8 +114,12 @@ class Recorder:
             self._announced = True
 
     def _check(self):
-        """Store nothing, and show nothing, while something is wrong."""
-        if self.program.problems():
+        """Store nothing, and show nothing, while something is wrong.
+
+        The recorder's own start comes first. So the chain shows which records belong
+        to which start.
+        """
+        if self.program.problems() or not self._announced:
             raise Refusal(503, "UNAVAILABLE", "The Flight Recorder cannot work now")
 
     @staticmethod

@@ -203,6 +203,7 @@ class Keys:
             # A revoked key must not go on signing from memory.
             self._state = _State({purpose: {} for purpose in self._purposes}, {})
             raise
+        # The change counts, even if the disk refuses this now.
         try:
             self._store.shred()
         except sqlite3.Error as error:
@@ -255,8 +256,13 @@ class Keys:
         missing = [p for p in self._purposes if p not in self._state.signing]
         if missing and reading.healthy:
             with self._changing() as db:
+                # Another thread may have made it just now.
+                rows = db.execute(
+                    "SELECT purpose FROM signing_keys WHERE sealed IS NOT NULL"
+                ).fetchall()
                 for purpose in missing:
-                    self._create(db, purpose, reading.time, self._owner)
+                    if (purpose,) not in rows:
+                        self._create(db, purpose, reading.time, self._owner)
 
     def rotate(self, purpose, *, by):
         """Replace the key of this purpose as planned. Return the new one."""
@@ -309,12 +315,18 @@ class Keys:
 
     def listed(self, purpose):
         """Return every key by its name that a reader of signatures needs now."""
-        now = self._clock.read().time
+        now = self._latest()
         return {
             kid: key
             for kid, key in self._state.keys[purpose].items()
-            if key.forgotten_at is None or now < key.forgotten_at
+            if key.revoked
+            or key.not_before <= now
+            and (key.forgotten_at is None or now < key.forgotten_at)
         }
+
+    def _latest(self):
+        """A clock that was set back must not bring a former key back."""
+        return max(self._clock.read().time, self._clock.latest)
 
     def signer(self, purpose):
         return _Signer(self, purpose)
@@ -330,18 +342,22 @@ class Keys:
 
     def problem(self):
         """Say what keeps this program from signing, or return None."""
-        now = self._clock.read().time
+        now = self._latest()
         for purpose in self._purposes:
             key = self.current(purpose)
             if key is None:
                 return f"there is no key for {purpose} yet"
+            if now < key.not_before:
+                # The clock was ahead when this key was made.
+                start = moment(key.not_before)
+                return f"the key for {purpose} is not valid before {start}: replace it"
             if now >= key.not_after:
                 return f"the key for {purpose} ended on {moment(key.not_after)}"
         return None
 
     def warnings(self):
         """Name each key that ends soon and has no successor."""
-        now = self._clock.read().time
+        now = self._latest()
         return [
             f"the key for {purpose} ends on {moment(key.not_after)}: replace it"
             for purpose, (key, _) in self._state.signing.items()
@@ -350,7 +366,7 @@ class Keys:
 
     def public_list(self):
         """Return the keys in the form of KTP-TRANSPORT, without the revoked ones."""
-        now = self._clock.read().time
+        now = self._latest()
         return {
             "zone_id": self._zone,
             "keys": [

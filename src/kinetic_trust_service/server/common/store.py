@@ -1,6 +1,7 @@
 """The database of one program: one SQLite file that nobody else opens."""
 
 import fcntl
+import logging
 import os
 import sqlite3
 from contextlib import closing, contextmanager
@@ -10,6 +11,10 @@ from threading import Lock
 from .files import check_private, write_private
 
 __all__ = ["Store", "StoreRefused"]
+
+_LOG = logging.getLogger("kinetic_trust_service.server")
+# How long to wait for a reader. Meanwhile nobody can write.
+_SHRED_MILLISECONDS = 100
 
 _BASE = (
     "CREATE TABLE owner (ktp_id TEXT NOT NULL)",
@@ -85,6 +90,8 @@ class Store:
         check_private(self._path)
         self._held = _hold(self._path)
         self._db = None
+        # The last program may have ended before it could overwrite everything.
+        self.untidy = True
         try:
             self._db = _connect(self._path, "rw")
             self._check(owner, len(upgrades))
@@ -185,9 +192,30 @@ class Store:
             )
 
     def shred(self):
-        """Overwrite deleted content in the log beside the file as well."""
+        """Overwrite deleted content in the log beside the file as well.
+
+        That fails while somebody reads what was there before. ``tidy`` tries again.
+        """
+        self.untidy = True
+        self.tidy()
+        if self.untidy:
+            _LOG.warning("%s: deleted content is not overwritten yet", self._path)
+
+    def tidy(self):
+        """Do what ``shred`` does, but only if ``untidy`` says that it is needed.
+
+        Set ``untidy`` after deleting something that may stay a few seconds longer.
+        """
         with self._lock:
-            self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            if not self.untidy:
+                return
+            before = self._value("PRAGMA busy_timeout")
+            self._db.execute(f"PRAGMA busy_timeout = {_SHRED_MILLISECONDS}")
+            try:
+                busy = self._value("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                self._db.execute(f"PRAGMA busy_timeout = {before}")
+            self.untidy = bool(busy)
 
     def close(self):
         """Write no more, and let another program open the file."""

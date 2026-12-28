@@ -58,7 +58,6 @@ class Outbox:
         self._started = False
         self._failure = None
         self._final = None
-        self._untidy = False
 
     def put(self, db, record):
         """Add a record in the transaction ``db``, or raise ValueError."""
@@ -89,12 +88,6 @@ class Outbox:
         if not self._started:
             return "the Flight Recorder has not confirmed the start yet"
         return None
-
-    def tidy(self):
-        """Overwrite what was delivered."""
-        if self._untidy:
-            self._untidy = False
-            self._store.shred()
 
     async def deliver(self):
         """Send each record until it is confirmed, one after the other, for ever."""
@@ -151,7 +144,6 @@ class Outbox:
             return self._failed("its receipt cannot be read")
         await asyncio.to_thread(self._confirm, number, position, record_hash)
         self._failure = self._final = None
-        self._untidy = True
         if record["record_id"] == self._start:
             self._started = True
         return True
@@ -171,3 +163,4 @@ class Outbox:
                    SET position = excluded.position, record_hash = excluded.record_hash""",
                 (self._recorder, position, record_hash),
             )
+        self._store.untidy = True

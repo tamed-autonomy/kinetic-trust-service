@@ -21,6 +21,7 @@ try:
         RequestReceived,
         StreamEnded,
         StreamReset,
+        TrailersReceived,
         WindowUpdated,
     )
     from h2.exceptions import ProtocolError
@@ -30,13 +31,17 @@ except ImportError as error:
         "the server needs more packages: install kinetic-trust-service[server]"
     ) from error
 
-__all__ = ["Answer", "Connection"]
+__all__ = ["Answer", "Body", "Connection"]
 
 _LOG = logging.getLogger("kinetic_trust_service.server")
 # A larger piece could hold so many tiny frames that everyone else would wait.
 _READ = 2**14
 _PREFACE = 24
 _FRAME_HEADER = 9
+# For the headers that we send. RFC 9113 gives every caller this much at first.
+_TABLE = 2**12
+# Unfolding so many bytes of headers costs about as much as another frame.
+_HEADER_UNIT = 2**9
 
 
 @dataclass(frozen=True)
@@ -47,32 +52,50 @@ class Answer:
     last: bool = False  # end the connection after it
 
 
-class _Upload:
-    """The body of one request, while it arrives."""
+@dataclass(frozen=True)
+class Body:
+    """What came of the body of one request."""
 
-    def __init__(self, keep, most):
+    raw: bytes
+    size: int
+    late: bool = False  # it did not end in time
+    refused: bool = False  # the caller has sent too much in this second
+
+
+class _Upload:
+    """The body of one request, while it arrives.
+
+    ``allow`` tells whether the caller may send so many bytes more. Asking it now,
+    and not at the end, also limits what many unfinished bodies take together.
+    """
+
+    def __init__(self, keep, most, allow):
         self._keep = keep
         self._most = most
+        self._allow = allow
         self._kept = bytearray()
+        self._refused = False
         self.size = 0
         self.ended = False
         self.over = asyncio.Event()
 
     def add(self, data):
         self.size += len(data)
-        if self.size <= self._keep:
+        if self.size > self._keep:
+            self._kept.clear()
+        elif self._allow(len(data)):
             self._kept += data
         else:
-            self._kept.clear()
-        if self.size > self._most:
+            self._refused = True
+        if self.size > self._most or self._refused:
             self.over.set()
 
     def end(self):
         self.ended = True
         self.over.set()
 
-    def take(self):
-        body = bytes(self._kept)
+    def take(self, late=False):
+        body = Body(bytes(self._kept), self.size, late, self._refused)
         self._kept.clear()
         return body
 
@@ -102,21 +125,32 @@ class _FrameCounter:
         return found
 
 
+def _unfolded(event):
+    """Return how much work the headers of a frame were, counted in frames.
+
+    HPACK can fold a header into one byte. So the size of a frame says nothing.
+    """
+    if not isinstance(event, RequestReceived | TrailersReceived):
+        return 0
+    return sum(32 + len(n) + len(v) for n, v in event.headers) // _HEADER_UNIT
+
+
 class Connection:
     """Serve one caller over ``reader`` and ``writer``.
 
     ``begin`` gets the headers of each request at once. It returns how much of the
-    body to keep, and a function. That function gets the body and its size when the
-    body is complete, and returns the Answer. The body is None if it did not arrive
-    in time. ``frames`` is the allowance of the caller for all kinds of frames.
+    body to keep, and a function. That function gets the Body when it is over, and
+    returns the Answer. ``frames`` and ``data`` are the allowances of the caller for
+    all kinds of frames, and for the bytes of bodies that are kept.
     """
 
-    def __init__(self, reader, writer, begin: Callable, *, limits, frames):
+    def __init__(self, reader, writer, begin: Callable, *, limits, frames, data):
         self._reader = reader
         self._writer = writer
         self._begin = begin
         self._limits = limits
         self._frames = frames
+        self._data = data
         self._counter = _FrameCounter()
         self._h2 = H2Connection(
             H2Configuration(client_side=False, header_encoding=None)
@@ -132,6 +166,7 @@ class Connection:
         self._tasks = {}
         self._room = asyncio.Event()
         self._idle = None
+        self._flushing = False
         self._finishing = False
         self.flooded = False
 
@@ -147,6 +182,9 @@ class Connection:
                     break
                 for event in self._h2.receive_data(data):
                     if isinstance(event, ConnectionTerminated):
+                        return
+                    if not self._frames.take(_unfolded(event)):
+                        self.flooded = True
                         return
                     self._take(event)
                 await self._flush()
@@ -166,7 +204,7 @@ class Connection:
             self._h2.close_connection(
                 ErrorCodes.ENHANCE_YOUR_CALM if self.flooded else ErrorCodes.NO_ERROR
             )
-            self._writer.write(self._h2.data_to_send())
+            self._write()
             self._writer.close()
 
     def _rest(self):
@@ -193,7 +231,13 @@ class Connection:
                 upload.end()
             case StreamReset() if upload is not None:
                 self._tasks[event.stream_id].cancel()
-            case WindowUpdated() | RemoteSettingsChanged():
+            case WindowUpdated():
+                self._room.set()
+            case RemoteSettingsChanged():
+                # h2 takes any size. We would keep, and search, all that we have sent.
+                # Setting the size again would hide the change from the caller.
+                if self._h2.encoder.header_table_size > _TABLE:
+                    self._h2.encoder.header_table_size = _TABLE
                 self._room.set()
 
     def _start(self, number, headers):
@@ -202,7 +246,9 @@ class Connection:
             return
         self._idle.cancel()
         keep, respond = self._begin(headers)
-        self._uploads[number] = _Upload(keep, keep + self._limits.discard)
+        self._uploads[number] = _Upload(
+            keep, keep + self._limits.discard, self._data.take
+        )
         task = asyncio.create_task(self._exchange(number, respond))
         self._tasks[number] = task
         task.add_done_callback(partial(self._done, number))
@@ -224,8 +270,8 @@ class Connection:
                 await upload.over.wait()
             body = upload.take()
         except TimeoutError:
-            body = None
-        answer = await respond(body, upload.size)
+            body = upload.take(late=True)
+        answer = await respond(body)
         async with asyncio.timeout(self._limits.idle_seconds):
             await self._send(number, answer)
             if not upload.ended:
@@ -259,5 +305,17 @@ class Connection:
         await self._flush()
 
     async def _flush(self):
-        self._writer.write(self._h2.data_to_send())
+        """Send what is ready, together with what other requests have ready now.
+
+        With one write for each request, asyncio would log a warning for each one
+        that comes after the caller has hung up.
+        """
+        if not self._flushing:
+            self._flushing = True
+            asyncio.get_running_loop().call_soon(self._write)
+        await asyncio.sleep(0)
         await self._writer.drain()
+
+    def _write(self):
+        self._flushing = False
+        self._writer.write(self._h2.data_to_send())

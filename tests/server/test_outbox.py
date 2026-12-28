@@ -196,9 +196,10 @@ class Delivering(OutboxCase):
         """The recorder decides how long it is kept, and not its sender."""
         self.put(event(text="something personal"))
         files = [self.path, self.path.with_name("state.db-wal")]
+        self.store.tidy()
         self.assertTrue(any(b"personal" in f.read_bytes() for f in files))
         await self.deliver(1)
-        self.outbox.tidy()
+        self.store.tidy()
         self.assertFalse(any(b"personal" in f.read_bytes() for f in files))
 
     def test_what_the_recorder_would_refuse_is_not_accepted(self):

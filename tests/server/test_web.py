@@ -16,7 +16,7 @@ from kinetic_trust_service.server.common.certificates import (
     CertificateRefused,
     Revocations,
 )
-from kinetic_trust_service.server.common.http2 import _Upload
+from kinetic_trust_service.server.common.http2 import Body, _Upload
 from kinetic_trust_service.server.common.web import (
     Limits,
     Refusal,
@@ -664,14 +664,14 @@ class Limited(WebCase):
         self.assertEqual(calls, [b"{}"])
 
     async def test_a_large_body_is_not_kept(self):
-        upload = _Upload(1000, 60_000)
+        upload = _Upload(1000, 60_000, lambda size: True)
         for _ in range(100):
             upload.add(b"x" * 600)
             self.assertLessEqual(len(upload._kept), 1000)
         self.assertFalse(upload.over.is_set())
         upload.add(b"x")
         self.assertTrue(upload.over.is_set())
-        self.assertEqual((upload.take(), upload.size), (b"", 60_001))
+        self.assertEqual(upload.take(), Body(b"", 60_001))
 
     async def test_the_number_of_parallel_requests_is_limited(self):
         running, most = 0, 0
