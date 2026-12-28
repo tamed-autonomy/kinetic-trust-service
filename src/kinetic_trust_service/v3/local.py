@@ -41,10 +41,13 @@ from kinetic_trust_library.v3.request_binding import digest_complete_proof
 from kinetic_trust_library.v3.soul import SoulGateState
 
 from kinetic_trust_service import Invocation, evaluate_invocation
+from kinetic_trust_service.server.common.sources import (
+    BreachUnknown,
+    ObligationsUnknown,
+)
 
 from .account import Accounts, classified_risk, known
 from .agents import AgentMemory, is_behind
-from .breach import BreachUnknown
 from .clock import Clock, SimulatedClock, SystemClock
 from .decision import VALID, decide, decide_error
 from .flight_recorder import FlightRecorder, IssuanceJournal, ProofIdReused
@@ -52,7 +55,6 @@ from .oracle import LocalOracle
 from .providers import AFFECTED_OUTSIDE, install_sources
 from .readiness import install_readiness
 from .sensors import unobserved_factors
-from .sponsor import ObligationsUnknown
 from .storage import ReplayLedger, ReportTarget, unmet_condition
 from .transport import exercise_authenticated_transport, unsent_fields
 

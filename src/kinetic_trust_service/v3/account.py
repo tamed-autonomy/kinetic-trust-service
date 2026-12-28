@@ -6,12 +6,9 @@ A value that was not established is None. It is never replaced by a guess.
 import json
 from dataclasses import dataclass, field
 
-from kinetic_trust_library.v3.soul import SoulGateState
-from kinetic_trust_library.v3.wire_precision import (
-    project_wire_trust,
-    wire_bound,
-    wire_number,
-)
+from kinetic_trust_library.v3.wire_precision import wire_bound, wire_number
+
+from kinetic_trust_service.server.common.sources import measure
 
 __all__ = ["Account", "Accounts", "classified_risk", "known"]
 
@@ -94,11 +91,7 @@ class Accounts:
 
     def reading(self, core):
         """Return E now, if it is known, and whether every Soul gate is clear."""
-        # Library still computes a bound when a measurement is missing. That bound
-        # can only restrict. It is nobody's score.
-        measured = core.capacity is not None and core.capacity.capacity_known
-        live_e_trust = self._live_e_trust(core) if measured else None
-        return live_e_trust, core.soul.state is SoulGateState.CLEAR
+        return measure(core, self._deployment)
 
     def of(
         self,
@@ -123,15 +116,6 @@ class Accounts:
             review_routes=self._review_routes,
             hand_back=self._hand_back,
         )
-
-    def _live_e_trust(self, core):
-        """Return E as a proof would carry it, so that equal evidence looks equal."""
-        factors = self._deployment["risk_factors"].items()
-        weights = {name: factor["weight"] for name, factor in factors}
-        written = project_wire_trust(
-            core.standing.base_trust, core.risk, weights=weights
-        )
-        return wire_number(written.effective_trust)
 
 
 def classified_risk(core):
