@@ -10,6 +10,7 @@ import asyncio
 import logging
 import time
 from contextlib import closing, suppress
+from functools import partial
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
@@ -29,12 +30,16 @@ from .clock import TrustedClock, ask_time_server
 from .declaration import load_declaration, read_operator_key
 from .documents import moment
 from .files import FileRefused, read_public, write_public
-from .keys import KeyRefused, Keys
+from .keys import KEY_TABLES, KeyRefused, Keys
+from .outbox import OUTBOX_TABLES, Outbox
 from .sealed import create_secret, load_secret
 from .store import Store
 from .web import Limits, Refusal, Route, Server, json_response
 
-__all__ = ["Program", "ProgramRefused", "create_program"]
+__all__ = ["SIGNING_TABLES", "Program", "ProgramRefused", "create_program"]
+
+# What the database of a program with ``purposes`` holds first.
+SIGNING_TABLES = (KEY_TABLES, OUTBOX_TABLES)
 
 _LOG = logging.getLogger("kinetic_trust_service.server")
 _LOOK_EVERY = 5
@@ -80,7 +85,9 @@ class Program:
     Whatever is missing, damaged, older than before or meant for another program
     keeps it from starting. ``checks`` are functions that return a problem or None.
     ``jobs`` are functions that get a turn every few seconds, one after the other.
-    A program that signs names its ``purposes``, the main one first.
+    ``tasks`` are coroutine functions that run as long as the program does.
+    A program that signs names its ``purposes``, the main one first. It also has an
+    ``outbox`` for its records, and can do nothing without the Flight Recorder.
     """
 
     def __init__(self, directory, zone_directory, *, kind, upgrades, ask, purposes=()):
@@ -134,8 +141,14 @@ class Program:
             with suppress(RevocationsUnavailable):
                 if not self._has_standing():
                     raise ProgramRefused(_NO_STANDING)
-            self.keys = None
+            self.keys = self.outbox = None
             if purposes:
+                self.outbox = Outbox(
+                    self.store,
+                    recorder=self._component("recorder"),
+                    connect=partial(self.client, "recorder"),
+                    now=self.clock.milliseconds,
+                )
                 self.keys = Keys(
                     self.store,
                     self.identity.secret,
@@ -143,6 +156,7 @@ class Program:
                     owner=self.ktp_id,
                     purposes=purposes,
                     clock=self.clock,
+                    record=self.outbox.put,
                 )
         except BaseException:
             self.close()
@@ -152,9 +166,11 @@ class Program:
             self._check_standing,
         ]
         self.jobs = [self._remember]
+        self.tasks = [self._look]
         if self.keys is not None:
-            self.checks.append(self.keys.problem)
-            self.jobs.insert(0, self.keys.make_missing)
+            self.checks += [self.keys.problem, self.outbox.problem]
+            self.jobs += [self._announce, self.keys.make_missing, self.outbox.tidy]
+            self.tasks.append(self.outbox.deliver)
         self._purposes = purposes
         self.port = None
         self._limits = Limits(**body["limits"])
@@ -202,19 +218,22 @@ class Program:
         await server.start(self._address["listen"], self._address["port"])
         self.port = server.port
         _LOG.info("%s listens on port %d", self.ktp_id, self.port)
-        looking = asyncio.create_task(self._look())
         stopping = asyncio.create_task(stop.wait())
+        running = [asyncio.create_task(task()) for task in self.tasks]
         try:
-            await asyncio.wait({looking, stopping}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait(
+                {stopping, *running}, return_when=asyncio.FIRST_COMPLETED
+            )
         finally:
             stopping.cancel()
             await server.stop()
             self.port = None
-            if not looking.done():
-                looking.cancel()
-                await asyncio.wait({looking})
-        if not looking.cancelled():
-            looking.result()
+            ended = [task for task in running if task.done()]
+            for task in running:
+                task.cancel()
+            await asyncio.wait(running)
+        for task in ended:
+            task.result()
         self._remember()
 
     def client(self, kind, **more):
@@ -223,12 +242,35 @@ class Program:
         return Client(
             self.identity,
             (address["host"], address["port"]),
-            component_id(kind, self.declaration.zone, address["name"]),
+            self._component(kind),
             revocations=self.revocations,
             now=self._latest_time,
             declaration=self.declaration.tag,
             **more,
         )
+
+    def _component(self, kind):
+        """Return the identifier of the declared program of this kind."""
+        name = self.declaration.program(kind)["name"]
+        return component_id(kind, self.declaration.zone, name)
+
+    def start_event(self):
+        """Return what the Flight Recorder keeps about the start of a program."""
+        return {
+            "event": "program_started",
+            "version": _VERSION,
+            "declaration": self._declared(),
+        }
+
+    def _declared(self):
+        return {
+            "version": self.declaration.version,
+            "digest": self.declaration.digest,
+        }
+
+    def _announce(self):
+        if self.clock.read().healthy:
+            self.outbox.announce(self.start_event())
 
     def _check_declaration(self, caller, headers):
         """Programs that follow different declarations must not work together."""
@@ -284,10 +326,7 @@ class Program:
                 **self._names(),
                 "version": _VERSION,
                 "uptime_seconds": int(time.monotonic() - self._started),
-                "declaration": {
-                    "version": self.declaration.version,
-                    "digest": self.declaration.digest,
-                },
+                "declaration": self._declared(),
                 "time_servers": {
                     "declared": len(self.declaration.body["time_servers"]),
                     "checked": self.clock.checked,

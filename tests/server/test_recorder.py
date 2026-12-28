@@ -29,6 +29,8 @@ class RecorderCase(ProgramCase):
 
     async def begin(self):
         self.recorder = Recorder(self.home, self.zone.directory, ask=self.fail)
+        # test_delivery has this. Here, only the records of the test have numbers.
+        self.recorder.program.jobs.remove(self.recorder._announce)
         self.addCleanup(self.recorder.program.close)
         self.stopping = await self.start(self.recorder.program, self.recorder.routes)
 

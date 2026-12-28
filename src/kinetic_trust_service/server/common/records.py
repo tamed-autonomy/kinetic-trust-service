@@ -10,6 +10,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 __all__ = [
+    "LARGEST_RECORD",
     "RECORD_TYPES",
     "SUPERVISION",
     "check_record",
@@ -27,6 +28,8 @@ RECORD_TYPES = (
     "reconciliation",
     "system_event",
 )
+# As canonical JSON. A signed Decision Geometry alone can have 512 KiB.
+LARGEST_RECORD = 2**20
 SUPERVISION = ("stable", "metacognitive", "assisted", "regulated", "silent_veto")
 
 _TEXTS = ("agent_id", "action", "resource", "reason", "carrier")

@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives.hashes import SHA256
 from kinetic_trust_library.v3._jws_keys import public_key
 
 from .documents import moment
+from .records import new_record
 from .sealed import seal, unseal
 
 __all__ = ["KEY_TABLES", "PURPOSES", "REASONS", "Key", "KeyRefused", "Keys"]
@@ -67,14 +68,6 @@ KEY_TABLES = (
     )""",
     """CREATE UNIQUE INDEX one_key_signs ON signing_keys (purpose)
        WHERE sealed IS NOT NULL""",
-    """CREATE TABLE key_events (
-        number INTEGER PRIMARY KEY AUTOINCREMENT,
-        at INTEGER NOT NULL,
-        event TEXT NOT NULL,
-        kid TEXT NOT NULL REFERENCES signing_keys (kid),
-        reason TEXT,
-        by TEXT NOT NULL
-    )""",
 )
 
 
@@ -151,10 +144,11 @@ class Keys:
 
     A new key signs at once. The former one stays valid for 7 days, but not beyond
     its own year, and is listed for 30 more. A revoked key stops at once and stays
-    listed, so that its signatures fail as revoked.
+    listed, so that its signatures fail as revoked. ``record`` gets the transaction
+    and the Flight Recorder's record of each change.
     """
 
-    def __init__(self, store, secret, *, zone, owner, purposes, clock):
+    def __init__(self, store, secret, *, zone, owner, purposes, clock, record):
         if not purposes or not PURPOSES.issuperset(purposes):
             raise ValueError(f"purposes: use some of {', '.join(sorted(PURPOSES))}")
         self._store = store
@@ -163,6 +157,7 @@ class Keys:
         self._owner = owner
         self._purposes = tuple(purposes)
         self._clock = clock
+        self._record = record
         self._loading = Lock()
         self._load()
 
@@ -235,15 +230,24 @@ class Keys:
                 seal(plain, self._secret, purpose=self._seal_purpose(purpose, kid)),
             ),
         )
-        self._note(db, now, "created", kid, None, by)
-
-    @staticmethod
-    def _note(db, at, event, kid, reason, by):
-        db.execute(
-            "INSERT INTO key_events (at, event, kid, reason, by) VALUES (?, ?, ?, ?, ?)",
-            (at, event, kid, reason, by),
+        self._note(
+            db,
+            now,
+            "key_created",
+            kid,
+            by,
+            purpose=purpose,
+            public_key=jwk,
+            not_before=moment(now),
+            not_after=moment(now + _LIFETIME),
         )
-        _LOG.info("key %s: %s by %s", kid, event, by)
+
+    def _note(self, db, now, event, kid, by, **more):
+        """Record a change of a key. With the public halves, old signatures can be
+        checked long after this program has forgotten the key."""
+        content = {"event": event, "key_id": kid, "by": by, **more}
+        self._record(db, new_record("system_event", at=now * 1000, content=content))
+        _LOG.info("%s: %s by %s", event, kid, by)
 
     def make_missing(self):
         """Give each purpose without a key its first one, once the clock is trusted."""
@@ -274,7 +278,7 @@ class Keys:
                 (overlap_ends + _GRACE, overlap_ends, *former),
             )
             self._create(db, purpose, reading.time, by)
-            self._note(db, reading.time, "retired", *former, None, by)
+            self._note(db, reading.time, "key_retired", *former, by)
         return self.current(purpose)
 
     def revoke(self, kid, reason, *, by):
@@ -296,7 +300,7 @@ class Keys:
                    WHERE kid = ?""",
                 (reading.time, reason, kid),
             )
-            self._note(db, reading.time, "revoked", kid, reason, by)
+            self._note(db, reading.time, "key_revoked", kid, by, reason=reason)
         self.make_missing()
 
     def current(self, purpose):

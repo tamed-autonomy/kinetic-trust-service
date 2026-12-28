@@ -5,7 +5,7 @@ import re
 import sys
 
 from ..common.program import Program
-from ..common.records import RECORD_TYPES, read_time
+from ..common.records import LARGEST_RECORD, RECORD_TYPES, read_time
 from ..common.start import start
 from ..common.web import Refusal, Route, json_response
 from .chain import CHAIN_TABLES, Chain, RecordRefused, Search
@@ -23,8 +23,6 @@ _STATUS = {
     "SENDER_IS_BEHIND": 409,
     "RECORDER_IS_BEHIND": 409,
 }
-# A signed Decision Geometry can have 512 KiB.
-_LARGEST_RECORD = 2**20
 
 
 def _receipt(headers):
@@ -94,7 +92,8 @@ class Recorder:
             self.program.close()
             raise
         self.program.checks.append(self.chain.problem)
-        self.program.jobs.append(self.chain.look)
+        self.program.jobs += [self._announce, self.chain.look]
+        self._announced = False
         readers = frozenset({"auditor", "operator"})
         self.routes = (
             Route(
@@ -102,11 +101,17 @@ class Recorder:
                 "/v1/flight-recorder/records",
                 self._store,
                 callers=frozenset({"oracle", "pep"}),
-                body=_LARGEST_RECORD,
+                body=LARGEST_RECORD,
             ),
             Route("GET", "/v1/flight-recorder/records", self._find, callers=readers),
             Route("POST", "/v1/flight-recorder/verify", self._verify, callers=readers),
         )
+
+    def _announce(self):
+        """Record the start of the recorder itself, once all is well."""
+        if not self._announced and not self.program.problems():
+            self.chain.note(self.program.start_event())
+            self._announced = True
 
     def _check(self):
         """Store nothing, and show nothing, while something is wrong."""
