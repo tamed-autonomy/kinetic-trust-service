@@ -15,7 +15,7 @@ from ..common.records import new_record, write_time
 from ..common.rules import digest
 from .entries import bad, check_moment, checked
 
-__all__ = ["SOUL_TABLES", "Soul"]
+__all__ = ["CONSTRAINTS", "SOUL_TABLES", "Soul"]
 
 SOUL_TABLES = (
     """CREATE TABLE soul_answers (
@@ -33,7 +33,7 @@ SOUL_TABLES = (
 _STATES = ("clear", "veto")
 _LONGEST = 31 * 24 * 60 * 60 * 1000
 # The schema of KTP for a constraint.
-_TYPES = (
+CONSTRAINTS = (
     "tk_label",
     "ocap",
     "care",
@@ -74,7 +74,7 @@ def _read_constraint(state, value):
         check_object(
             value, "constraint", "constraint_type", "authority", optional=_DETAILS
         )
-        _one_of(value["constraint_type"], _TYPES, "constraint.constraint_type")
+        _one_of(value["constraint_type"], CONSTRAINTS, "constraint.constraint_type")
         check_text(value["authority"], _URI, "constraint.authority")
         for name in _DETAILS:
             if name in value:

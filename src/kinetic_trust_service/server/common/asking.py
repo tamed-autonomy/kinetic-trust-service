@@ -1,0 +1,69 @@
+"""How a command asks a program that runs, with the operator's own certificate."""
+
+import asyncio
+
+from .certificates import Identity, Revocations, component_id, read_authority
+from .command import Mistake, ask_passphrase
+from .declaration import load_declaration, read_operator_key
+from .files import read_public
+from .sealed import load_secret
+
+__all__ = ["ask_program", "current_declaration", "day"]
+
+
+def current_declaration(directory):
+    """Return the declaration that counts now in the zone's directory, or None."""
+    path = directory / "declaration.json"
+    if not path.exists():
+        return None
+    return load_declaration(read_public(path), read_operator_key(directory)[0])
+
+
+def day(text, moment="00:00:00.000"):
+    """Take a day as its first moment in UTC, or as another one."""
+    return text if "T" in text else f"{text}T{moment}Z"
+
+
+def ask_program(options, method, path, body=None):
+    """Return the answer of ``options.program``, or None if it has no content."""
+    # Only these commands need the server's extra packages.
+    from .client import CallFailed, Client
+
+    directory = options.identity
+    declaration = current_declaration(options.directory)
+    if declaration is None:
+        raise Mistake("the zone has no declaration yet")
+    identity = Identity(
+        zone=declaration.zone,
+        certificate=directory / "tls.pem",
+        key=directory / "tls.key",
+        secret=load_secret(
+            directory / "secret", lambda: ask_passphrase(options, "Your passphrase")
+        ),
+        authority=read_authority(options.directory / "authority.pem"),
+        revoked=options.directory / "revoked.pem",
+    )
+    address = declaration.program(options.program)
+    server = component_id(options.program, declaration.zone, address["name"])
+
+    async def ask():
+        client = Client(
+            identity,
+            (address["host"], address["port"]),
+            server,
+            revocations=Revocations(identity.revoked, identity.authority),
+        )
+        try:
+            reply = await client.ask(method, path, body)
+            return reply.status, reply.json() if reply.body else None
+        finally:
+            await client.close()
+
+    try:
+        status, answer = asyncio.run(ask())
+    except CallFailed as error:
+        raise Mistake(str(error)) from None
+    if status not in (200, 201, 202, 204):
+        error = answer["error"]
+        raise Mistake(f"{server} refuses: {error['code']}: {error['message']}")
+    return answer

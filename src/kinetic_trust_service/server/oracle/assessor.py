@@ -41,6 +41,8 @@ def sign_order(order, checks, *, key, kid, now):
     ``checks`` holds for each required check the second in which it was done, and the
     digest of what shows that. A test that was not passed is not signed at all.
     """
+    if order.get("attestation_version") != ATTESTATION or "outcome" in order:
+        raise AssessmentRefused("this is no order of a test")
     required, ordered_at = order["required_checks"], order["challenge"]["issued_at"]
     for name in required:
         if name not in checks:

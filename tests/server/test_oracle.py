@@ -226,6 +226,9 @@ class Entering(OracleCase):
         await self.begin()
         missing = f"no answer of example-registry about {REPORT}"
         self.assertIn(missing, (await self.do("GET", "/v1/status"))["warnings"])
+        question = {"framework": "example-registry", "operation": REPORT}
+        found = await self.do("GET", SOUL)
+        self.assertEqual(found, {"answers": [], "missing": [question]})
         body = {
             "framework": "example-registry",
             "operation": REPORT,
@@ -235,7 +238,8 @@ class Entering(OracleCase):
             "constraint": None,
         }
         self.assertEqual(await self.do("POST", SOUL, body, status=201), body)
-        self.assertEqual(await self.do("GET", SOUL), {"answers": [body]})
+        found = await self.do("GET", SOUL)
+        self.assertEqual(found, {"answers": [body], "missing": []})
         self.assertNotIn(missing, (await self.do("GET", "/v1/status"))["warnings"])
 
     async def test_a_breach(self):

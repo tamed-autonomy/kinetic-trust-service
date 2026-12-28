@@ -172,8 +172,18 @@ class Oracle:
         )
 
     async def _list_answers(self, request):
-        found = await asyncio.to_thread(self.knowledge.soul.listed)
-        return json_response({"answers": found})
+        soul = self.knowledge.soul
+        answers = await asyncio.to_thread(soul.listed)
+        missing = await asyncio.to_thread(soul.missing)
+        return json_response(
+            {
+                "answers": answers,
+                "missing": [
+                    {"framework": framework, "operation": operation}
+                    for framework, operation in missing
+                ],
+            }
+        )
 
     async def _take_answer(self, request):
         body = request.json()

@@ -8,7 +8,7 @@ import re
 
 import rfc8785
 from kinetic_trust_library import KTPError
-from kinetic_trust_library.agent_identity import agent_uri_allows
+from kinetic_trust_library.agent_identity import agent_uri_allows, validate_agent_uri
 from kinetic_trust_library.v3.software_por import score_software_resilience
 
 from ..common.documents import read_object
@@ -17,7 +17,7 @@ from ..common.records import new_record, write_time
 from ..common.web import Refusal
 from .entries import bad, checked, unknown_agent
 
-__all__ = ["AGENT_TABLES", "DIGEST", "Agents"]
+__all__ = ["AGENT_TABLES", "Agents", "draft"]
 
 AGENT_TABLES = (
     """CREATE TABLE agents (
@@ -27,8 +27,7 @@ AGENT_TABLES = (
     )""",
 )
 
-DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
-
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _NAME = re.compile(r"[A-Za-z0-9._:-]{1,200}")
 _METADATA = ("name", "purpose", "owner")
 _SOFTWARE = (
@@ -52,7 +51,7 @@ def _check_metadata(value):
 def _check_software(value):
     check_object(value, "software", *_SOFTWARE)
     for name, text in value.items():
-        check_text(text, DIGEST, f"software.{name}")
+        check_text(text, _DIGEST, f"software.{name}")
 
 
 def _check_history(value):
@@ -108,6 +107,25 @@ def _check_registration(body):
     check_text(body["lineage_id"], _NAME, "lineage_id")
     for name, check in _CHANGING.items():
         check(body[name])
+
+
+def draft(agent):
+    """Return what an operator has to say about ``agent``, or raise KTPError.
+
+    The empty places are what nobody else can know.
+    """
+    _, lineage, generation, *_ = validate_agent_uri(agent).split(":")
+    generation = int(generation.removesuffix("gen")) if lineage != "sponsored" else 0
+    return {
+        "agent_id": agent,
+        "lineage": {"type": lineage, "generation": generation},
+        "lineage_id": "",
+        "metadata": dict.fromkeys(_METADATA, ""),
+        "assurance_level": 1,
+        "software": dict.fromkeys(_SOFTWARE, ""),
+        "transaction_count": 0,
+        "resilience_history": [],
+    }
 
 
 class Agents:
