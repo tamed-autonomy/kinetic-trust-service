@@ -527,6 +527,25 @@ class Remembering(ProgramCase):
         self.assertEqual(asked, [{"host": "localhost", "port": 9}])
         self.assertTrue(program.clock.read().healthy)
 
+    async def test_deleted_content_goes_as_soon_as_nobody_reads_it(self):
+        program = self.open()
+        with patch("kinetic_trust_service.server.common.program._LOOK_EVERY", 0.05):
+            await self.start(program)
+            await asyncio.sleep(0.2)
+            with program.store.read() as reader:
+                reader.execute("SELECT * FROM floors").fetchall()
+                program.store.raise_floor("test", 1)
+                program.store.shred()
+            log = self.home / "state.db-wal"
+            self.assertGreater(log.stat().st_size, 0)
+            # The program goes on writing, so this is true only for a moment.
+            for _ in range(300):
+                if log.stat().st_size == 0:
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                self.fail("the log still holds what was deleted")
+
     async def test_a_program_that_cannot_remember_stops(self):
         program = self.open()
         failures = [OSError("disk full"), None, None]
