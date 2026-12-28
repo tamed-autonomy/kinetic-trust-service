@@ -25,6 +25,9 @@ NOW = 1000
 class SourcesCase(LocalCase):
     def setUp(self):
         super().setUp()
+        self.install()
+
+    def install(self):
         # This also completes the profile's own digests.
         install_readiness(self.profile, 1, "sha256", NOW)
         self.policy = providers.modeled_policy(self.profile, "sha256", None)
@@ -92,6 +95,23 @@ class EvidenceTests(SourcesCase):
                 evidence = replace(self.evidence, readings=readings)
                 self.assertIsNone(self.score(evidence))
 
+    def test_an_independent_backup_answers_for_a_silent_feed(self):
+        signal, feeds = "world.security.anomaly_score", {}
+        for vendors, known in ((("one", "two"), True), (("one", "one"), False)):
+            for name, vendor in zip(("feed-01", "feed-05"), vendors):
+                feeds[name] = dict(
+                    populates=[signal],
+                    independence_group=f"vendor-{vendor}",
+                    independence_evidence="https://example.com/evidence/vendors",
+                )
+            self.profile["deployment"]["feeds"].update(feeds)
+            self.install()
+            readings = dict(self.evidence.readings)
+            del readings["feed-01"]
+            with self.subTest(vendors=vendors):
+                evidence = replace(self.evidence, readings=readings)
+                self.assertEqual(self.score(evidence) is not None, known)
+
     def test_no_answer_is_not_the_same_as_nothing(self):
         for member, error in (
             ("breaches", BreachUnknown),
@@ -107,7 +127,7 @@ class EvidenceTests(SourcesCase):
 
     def test_the_sources_answer_for_one_operation_only(self):
         other = {**self.profile["operation"], "request_id": "operation-2"}
-        with self.assertRaises(ValidationError):
+        with self.assertRaisesRegex(ValidationError, "another operation"):
             self.compute(operation=other)
 
     def test_evidence_has_a_json_form(self):

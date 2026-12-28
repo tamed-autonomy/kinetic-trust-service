@@ -93,7 +93,7 @@ def modeled_evidence(inputs, observation, algorithm, now, *, evaluated_at):
     )
 
 
-def install_sources(inputs, algorithm, digest, read, now, zone_mass):
+def install_sources(inputs, algorithm, read, now, zone_mass):
     """Return the evaluator of one action, and the policies that it is held to.
 
     ``read`` returns the current ``Observation``. Each calculation reads it once.
@@ -117,7 +117,5 @@ def install_sources(inputs, algorithm, digest, read, now, zone_mass):
     return (
         Software(),
         Sources(policy, operation, read=None).boundary,
-        *install_breach_checks(
-            inputs["deployment"], operation, algorithm, digest, now, read
-        ),
+        *install_breach_checks(inputs["deployment"], operation, algorithm, now, read),
     )

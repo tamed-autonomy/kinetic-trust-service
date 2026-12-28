@@ -545,7 +545,7 @@ def _issue(
             raise
 
     software, bv, repair, ambient = install_sources(
-        inputs, algorithm, readiness.digest, observe, now, zone_mass
+        inputs, algorithm, observe, now, zone_mass
     )
     computed = None
     try:

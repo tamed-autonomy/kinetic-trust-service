@@ -10,8 +10,8 @@ from dataclasses import dataclass
 import rfc8785
 from kinetic_trust_library.v3.installed_repair import HARD_ENTRIES
 
-from kinetic_trust_service.server.common.sources import Pressure as _Pressure
 from kinetic_trust_service.server.common.sources import (
+    Pressure,
     Scope,
     breach_checks,
     digest_of,
@@ -28,7 +28,7 @@ _NORMALIZER = dict(
     id="urn:ktp:example:breach-pressure",
     version=1,
     unit="normalized-adversarial-pressure",
-    formula=_Pressure.formula,
+    formula=Pressure.formula,
 )
 _REPAIR = dict(
     id="urn:ktp:example:repair",
@@ -145,7 +145,7 @@ def modeled_audit(operation, observation, algorithm, now):
     return _Audit(opened, ledger)
 
 
-def install_breach_checks(deployment, operation, algorithm, digest, now, read):
+def install_breach_checks(deployment, operation, algorithm, now, read):
     """Return the repair and the ambient policy of one operation.
 
     ``read`` returns the current ``Observation``. Its ``open_breach`` tells
