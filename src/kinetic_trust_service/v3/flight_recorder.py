@@ -8,6 +8,10 @@ from pathlib import Path
 
 import rfc8785
 
+# How many seconds to wait for a locked database. A dispatch holds both of its
+# databases while it checks the action again, so others can wait for a while.
+WAIT = 30
+
 REPORT_TABLE = """
     CREATE TABLE IF NOT EXISTS report (
         replay_domain TEXT NOT NULL,
@@ -56,7 +60,7 @@ class FlightRecorder:
             raise ValueError("Flight Recorder needs an anchor outside its target")
         mode = "?mode=rwc" if create else "?mode=rw"
         connection = sqlite3.connect(
-            database.as_uri() + mode, uri=True, factory=_Connection
+            database.as_uri() + mode, uri=True, factory=_Connection, timeout=WAIT
         )
         # Key the anchor by the caller's path. The target's writers control its
         # contents and could replace the file itself with a link.
@@ -86,7 +90,7 @@ class FlightRecorder:
         """)
         connection.execute(_RECORD_TABLE)
 
-    def record(self, connection, result, *, operation, now, outcome):
+    def record(self, connection, result, *, operation, reading, outcome):
         """Append one decision. Call ``recover`` first, in the same transaction."""
         previous = connection.execute(
             "SELECT sequence, record_digest FROM flight_record ORDER BY sequence DESC LIMIT 1"
@@ -102,18 +106,19 @@ class FlightRecorder:
                 "previous_digest": previous_digest,
                 "request_id": operation["request_id"],
                 "replay_domain": operation["replay_domain"],
-                "recorded_at": now,
+                "recorded_at": reading.time,
+                "clock_healthy": reading.healthy,
                 "reason": result.reason,
                 "supervision": result.supervision,
                 "expires_at": result.expires_at,
                 "outcome": outcome,
-                "checks_not_installed": list(result.checks_not_installed),
-                "request_digest": self._digest(association.canonical_request_bytes),
-                "proof_digest": self._digest(
-                    association.compact_proof.encode("ascii")
-                    if association.compact_proof
-                    else None
+                "checks_not_installed": (
+                    None
+                    if result.checks_not_installed is None
+                    else list(result.checks_not_installed)
                 ),
+                "request_digest": self._digest(association.canonical_request_bytes),
+                "proof_digest": self._proof_digest(association.compact_proof),
                 "geometry": self._text(result.canonical_geometry_bytes),
                 "constraints": self._text(result.tightened_constraints_bytes),
                 "carrier": None if carrier is None else carrier.compact_carrier,
@@ -187,6 +192,13 @@ class FlightRecorder:
     @staticmethod
     def _text(raw):
         return None if raw is None else raw.decode("utf-8")
+
+    @classmethod
+    def _proof_digest(cls, proof):
+        """A substitute can hold text that is no compact proof and has no digest."""
+        if type(proof) is not str or not proof or not proof.isascii():
+            return None
+        return cls._digest(proof.encode("ascii"))
 
     @staticmethod
     def _digest(raw):

@@ -22,10 +22,11 @@ class LocalReadiness:
     verifier: InstalledReadinessVerifier
     attestation_bytes: bytes
     digest: Callable
-    decision_for: Callable[[str], bytes]
+    decision_for: Callable[[str, int], bytes]
 
 
-def install_readiness(inputs, level, algorithm):
+def install_readiness(inputs, level, algorithm, now):
+    """Model an assessment that finished shortly before ``now``."""
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
@@ -101,7 +102,7 @@ def install_readiness(inputs, level, algorithm):
     challenge = dict(
         challenge_id="challenge-1",
         nonce=segment(token_bytes(32)),
-        issued_at=900,
+        issued_at=now - 100,
     )
     attestation = dict(
         attestation_version="ktp-readiness-attestation-v1",
@@ -115,16 +116,18 @@ def install_readiness(inputs, level, algorithm):
         challenge=challenge,
         assessment_spec_digest=d("assessment-spec"),
         checks=[
-            dict(check_id="rollback", observed_at=920, evidence_digest=d("rollback")),
+            dict(
+                check_id="rollback", observed_at=now - 80, evidence_digest=d("rollback")
+            ),
             dict(
                 check_id="permissions",
-                observed_at=930,
+                observed_at=now - 70,
                 evidence_digest=d("permissions"),
             ),
         ],
-        assessed_at=940,
-        issued_at=945,
-        expires_at=1220,
+        assessed_at=now - 60,
+        issued_at=now - 55,
+        expires_at=now + 220,
         assessor_id="assessor-1",
         outcome="passed",
     )
@@ -149,8 +152,8 @@ def install_readiness(inputs, level, algorithm):
         .rstrip(b"=")
         .decode(),
         revoked=False,
-        not_before=800,
-        not_after=2000,
+        not_before=now - 200,
+        not_after=now + 1000,
     )
 
     def seal():
@@ -179,14 +182,14 @@ def install_readiness(inputs, level, algorithm):
         readiness_epoch=3,
         active_attestation_digest=digest(attestation),
         challenge=challenge,
-        checked_at=1000,
         status="active",
     )
 
     class Adapter:
-        def resolve(self, **kwargs):
+        def resolve(self, *, evaluated_at, **kwargs):
+            current = {**state, "checked_at": evaluated_at}
             return AuthenticatedReadinessContext(
-                rfc8785.dumps(request), rfc8785.dumps(state), rfc8785.dumps(keys)
+                rfc8785.dumps(request), rfc8785.dumps(current), rfc8785.dumps(keys)
             )
 
     adapter = Adapter()
@@ -208,7 +211,7 @@ def install_readiness(inputs, level, algorithm):
     }
     keys[issuer_key["kid"]] = issuer_key
 
-    def decision_for(ordinary_compact):
+    def decision_for(ordinary_compact, expires_at):
         decision = dict(
             decision_version="ktp-readiness-decision-v1",
             request_digest=digest(request),
@@ -217,8 +220,8 @@ def install_readiness(inputs, level, algorithm):
             readiness_profile_digest=digest(profile),
             deployment_profile_digest=digest(deployment),
             readiness_epoch=3,
-            evaluated_at=1000,
-            expires_at=1008,
+            evaluated_at=now,
+            expires_at=expires_at,
             issuer_id="oracle-1",
         )
 

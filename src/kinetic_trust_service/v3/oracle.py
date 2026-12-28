@@ -14,23 +14,30 @@ from kinetic_trust_library.v3.live_root import (
 )
 from kinetic_trust_library.v3.native_proof_profile import native_schema_bundle
 
+from .clock import ForwardClock, SystemClock
 from .readiness import segment
 
 
 class LocalOracle:
-    """Generate and rotate short-lived local credentials for the simulated clock."""
+    """Generate and rotate short-lived local credentials.
+
+    The Oracle and every receiver of its proofs share ``clock``. It is the
+    operating system's clock unless a test installs another.
+    """
 
     issuer = "https://oracle.example.com"
 
-    def __init__(self, level=2):
+    def __init__(self, level=2, *, clock=None):
         if level not in (2, 3):
             raise ValueError("expected Standard or Full")
         self.level = level
+        self.clock = ForwardClock(clock or SystemClock())
         self._keys = {}
         self._companions = {}
         self.rotate()
 
     def rotate(self):
+        now = self.clock.read().time
         if self._keys:
             self._keys[self._kid]["revoked"] = True
         self._kid = f"local-{len(self._keys) + 1}"
@@ -52,8 +59,8 @@ class LocalOracle:
             alg="EdDSA",
             kty="OKP",
             crv="Ed448" if self.level == 3 else "Ed25519",
-            not_before=800,
-            not_after=2000,
+            not_before=now - 200,
+            not_after=now + 1000,
             revoked=False,
             x=segment(
                 self._private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)

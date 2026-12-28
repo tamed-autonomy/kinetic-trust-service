@@ -5,6 +5,9 @@ import json
 import rfc8785
 from kinetic_trust_library import ValidationError
 
+# A boundary reading must outlast any proof that relies on it.
+_BOUNDARY_SECONDS = 10
+
 
 def install_sources(inputs, algorithm, digest, read):
     deployment = inputs["deployment"]
@@ -20,8 +23,6 @@ def install_sources(inputs, algorithm, digest, read):
         deployment_digest=digest(deployment),
         operation_digest=digest_demand_operation(operation, algorithm=algorithm),
         enclosing_deployment_digest=None,
-        checked_at=1000,
-        expires_at=1008,
         zone_id="zone:alpha",
         enclosure_zone=None,
         topology_epoch=5,
@@ -35,9 +36,14 @@ def install_sources(inputs, algorithm, digest, read):
     )
 
     class BoundarySource:
-        def resolve(self, **kwargs):
+        def resolve(self, *, evaluated_at, **kwargs):
+            current = dict(
+                boundary_state,
+                checked_at=evaluated_at,
+                expires_at=evaluated_at + _BOUNDARY_SECONDS,
+            )
             return AuthenticatedBoundaryContext(
-                rfc8785.dumps(boundary_state), b"modeled-current-boundary"
+                rfc8785.dumps(current), b"modeled-current-boundary"
             )
 
     bv = InstalledBoundaryVerifier(

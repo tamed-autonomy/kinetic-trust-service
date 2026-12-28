@@ -1,7 +1,7 @@
-"""Public offline integration adapters. Local evidence and clocks are synthetic.
+"""Public offline integration adapters. Local evidence is synthetic.
 
-This is a single-zone, fixed-clock deployment. Do not use its generated
-credentials, simulated source authentication or local grants in production.
+This is a single-zone deployment. Do not use its generated credentials,
+simulated source authentication or local grants in production.
 """
 
 import hashlib
@@ -28,16 +28,19 @@ from kinetic_trust_library.v3.readiness_decision import (
 )
 from kinetic_trust_library.v3.request_association import (
     InstalledRequestAssociationVerifier,
+    RequestContextFailure,
 )
 
 from kinetic_trust_service import Invocation, evaluate_invocation
 
+from .clock import Clock, SimulatedClock, SystemClock
 from .flight_recorder import FlightRecorder
 from .oracle import LocalOracle
 from .providers import install_sources
 from .readiness import install_readiness
+from .refusal import VALID, refuse, refuse_error
 from .storage import ReplayLedger, ReportTarget
-from .transport import exercise_authenticated_transport
+from .transport import exercise_authenticated_transport, unsent_fields
 
 __all__ = [
     "LocalOracle",
@@ -48,9 +51,16 @@ __all__ = [
     "UnsupportedDeployment",
     "IssuanceFailure",
     "recover_reports",
+    "SimulatedClock",
+    "SystemClock",
 ]
 
 _LOG = logging.getLogger("kinetic_trust_service.v3")
+
+# Lifetimes from the moment of issuance. The earliest one ends the action.
+_PROOF_SECONDS = 8
+_EVALUATION_SECONDS = 6
+_PARTICIPATION_SECONDS = 5
 
 
 class IssuanceFailure(ValueError):
@@ -96,44 +106,47 @@ class PendingAction:
     """Each dispatch goes through a fresh receiver check and shared reservation."""
 
     invocation: Invocation
+    _operation: bytes
     _ledger: Path
-    _evaluate: Callable
+    _receive: Callable
     _carrier: str | None
+    _clock: Clock
 
-    def dispatch(
-        self,
-        target: Path,
-        *,
-        now: int,
-        clock_healthy: bool = True,
-        transport: bool = False,
-    ) -> Outcome:
-        def receive(received, carrier=None):
-            return self._evaluate(received, carrier, now, clock_healthy)
+    def _check_again(self):
+        """Evaluate now an action whose request is already reserved."""
+        return self._receive(self.invocation, self._carrier, reserved=True)
 
-        if transport or self._carrier is not None:
+    def _send(self):
+        """Evaluate over transport, which has to deliver the action and its reply."""
+        if unsent_fields(self.invocation, cross_zone=self._carrier is not None):
+            # Without these fields the receiver would see the real request and
+            # reserve it. Judge the substitute here instead.
+            return self._check_again()
+        try:
             result = exercise_authenticated_transport(
                 self.invocation,
-                evaluate=receive,
+                evaluate=self._receive,
                 invocation_evidence=self.invocation.invocation_evidence,
                 carrier=self._carrier,
             )
-            if self._carrier is not None:
-                wrong, result = result
-                if wrong.reason != "RB_CARRIER":
-                    raise RuntimeError("Wrong-purpose carrier reached evaluation")
-                if (
-                    result.reason == "NATIVE_PREREQUISITES_VALID"
-                    and result.association.carrier_binding.compact_carrier
-                    != self._carrier
-                ):
-                    raise RuntimeError("Carrier binding lost")
-        else:
-            result = receive(self.invocation)
-        report = ReportTarget(
-            target, self.invocation.request_bytes, FlightRecorder(self._ledger)
+        except Exception as error:
+            return refuse_error(self.invocation, error, "TRANSPORT_ERROR")
+        if self._carrier is None:
+            return result
+        wrong, result = result
+        if result.reason == VALID and wrong.reason != "RB_CARRIER":
+            _LOG.error("carrier verification did not refuse a wrong carrier")
+            result = refuse(result, "RB_CARRIER")
+        return result
+
+    def dispatch(self, target: Path, *, transport: bool = False) -> Outcome:
+        over_transport = transport or self._carrier is not None
+        result = self._send() if over_transport else self._receive(self.invocation)
+        # The invocation may be a substitute. The record names the real operation.
+        report = ReportTarget(target, self._operation, FlightRecorder(self._ledger))
+        written, result = report.dispatch(
+            result, clock=self._clock, check_again=self._check_again
         )
-        written = report.dispatch(result, now=now)
         return Outcome(
             written,
             result.reason,
@@ -143,14 +156,30 @@ class PendingAction:
         )
 
 
-def _install_demo_threshold(tools, invocation, now, level):
-    """Generate ephemeral shares for the already constructed invocation."""
+class _NoReservation:
+    """Judge a request without reserving it.
+
+    A substitute must not use up the real request's identifiers, and a request
+    that this receiver already reserved needs no second reservation.
+    """
+
+    def reserve(self, **scope):
+        return "RB_BOUND"
+
+
+def _install_demo_threshold(tools, invocation, now, level, fault):
+    """Have a local group sign the already constructed invocation.
+
+    Participation covers one second. The fixture tool never exports its shares, so
+    each further second enrols a new group for the same artifacts.
+    """
     from kinetic_trust_library.v3.frost_ed25519 import (
         FrostTranscript,
         frost_participation_message,
         install_frost_ed25519_policy,
     )
     from kinetic_trust_library.v3.threshold_assurance import (
+        InstalledThresholdPolicy,
         Level3ThresholdBinding,
         ThresholdBinding,
     )
@@ -159,50 +188,68 @@ def _install_demo_threshold(tools, invocation, now, level):
     profile_id = f"urn:ktp:example:frost-ed25519-{minimum}of{total}"
     binding_type = Level3ThresholdBinding if level == 3 else ThresholdBinding
     digest = hashlib.sha384 if level == 3 else sha256
-    expires_at = now + 5
     artifacts = (
         invocation.request_bytes,
         invocation.compact_proof.encode("ascii"),
         invocation.attestation_bytes,
         invocation.decision_bytes,
     )
-    binding = binding_type(
+    issued = binding_type(
         profile_id, *(digest(raw).hexdigest() for raw in artifacts), now
     )
-    fixture = json.loads(
-        subprocess.check_output(
-            [tools / "examples/fixture", str(total), str(minimum)],
-            input=frost_participation_message(binding, expires_at),
-            timeout=10,
-        )
-    )
-    members = tuple(
-        (f"oracle-{index}", bytes(identifier))
-        for index, identifier in enumerate(fixture["enrolled"])
-    )
-    shares = tuple(
-        (name, bytes(share)) for (name, _), share in zip(members, fixture["shares"])
-    )
 
-    class TranscriptSource:
+    def enrol(binding):
+        expires_at = binding.evaluated_at + _PARTICIPATION_SECONDS
+        fixture = json.loads(
+            subprocess.check_output(
+                [tools / "examples/fixture", str(total), str(minimum)],
+                input=frost_participation_message(binding, expires_at),
+                timeout=10,
+            )
+        )
+        members = tuple(
+            (f"oracle-{index}", bytes(identifier))
+            for index, identifier in enumerate(fixture["enrolled"])
+        )
+        shares = tuple(
+            (name, bytes(share)) for (name, _), share in zip(members, fixture["shares"])
+        )
+        first, second, *others = shares
+        shares = {
+            None: shares,
+            "missing": shares[:-1],
+            "swapped": ((first[0], second[1]), (second[0], first[1]), *others),
+        }[fault]
         transcript = FrostTranscript(
             bytes(fixture["signing_package"]), shares, expires_at
         )
 
-        def fetch(self, expected):
-            return self.transcript if expected == binding else None
+        class TranscriptSource:
+            def fetch(self, expected):
+                return transcript if expected == binding else None
 
-    source = TranscriptSource()
-    policy = install_frost_ed25519_policy(
-        verifier=tools / "ktp-frost-ed25519-verifier",
-        profile_id=profile_id,
-        public_keys=bytes(fixture["public_keys"]),
-        members=members,
-        minimum_signers=minimum,
-        transcripts=source,
-        level=level,
+        return install_frost_ed25519_policy(
+            verifier=tools / "ktp-frost-ed25519-verifier",
+            profile_id=profile_id,
+            public_keys=bytes(fixture["public_keys"]),
+            members=members,
+            minimum_signers=minimum,
+            transcripts=TranscriptSource(),
+            level=level,
+        )
+
+    group = enrol(issued)
+
+    class Participation:
+        def verify(self, binding):
+            if replace(binding, evaluated_at=now) != issued:
+                return None
+            current = group if binding == issued else enrol(binding)
+            return current.source.verify(binding)
+
+    return InstalledThresholdPolicy(
+        profile_id, group.members, minimum, Participation(), level
     )
-    return policy, source
 
 
 def prepare_action(
@@ -210,6 +257,7 @@ def prepare_action(
     *,
     read: Callable[[], Observation],
     ledger: Path,
+    clock: Clock | None = None,
     oracle: LocalOracle | None = None,
     frost_tools: Path | None = None,
     cross_zone: bool = False,
@@ -224,13 +272,23 @@ def prepare_action(
         )
     if deployment["peer_share"] != 0:
         raise UnsupportedDeployment("This local provider has no peer evidence")
-    oracle = oracle or LocalOracle()
+    if oracle is None:
+        oracle = LocalOracle(clock=clock)
+    elif clock is not None:
+        raise ValueError("the Oracle already has a clock")
+    clock = oracle.clock
+    issued_at = clock.read()
+    if not issued_at.healthy:
+        raise IssuanceFailure("proof issuance requires a healthy clock")
+    now = issued_at.time
+    proof_expires_at = now + _PROOF_SECONDS
+    evaluation_expires_at = now + _EVALUATION_SECONDS
     level = oracle.level
     if level == 3 and (cross_zone or frost_tools is None):
         raise UnsupportedDeployment("Level 3 requires local geometry and 3-of-5 FROST")
     algorithm = "sha384" if level == 3 else "sha256"
     operation = inputs["operation"]
-    readiness = install_readiness(inputs, level, algorithm)
+    readiness = install_readiness(inputs, level, algorithm, now)
     pv, signer, kid = oracle.install(operation, algorithm)
     failures = []
 
@@ -246,7 +304,7 @@ def prepare_action(
     software, bv = install_sources(inputs, algorithm, readiness.digest, observe)
     computed = None
     try:
-        computed = software.compute(rfc8785.dumps(operation), evaluated_at=1000)
+        computed = software.compute(rfc8785.dumps(operation), evaluated_at=now)
     except ValidationError as exc:
         raise IssuanceFailure(str(exc)) from exc
     except Exception:
@@ -264,14 +322,14 @@ def prepare_action(
                 iss=oracle.issuer,
                 aud=operation["audience"],
                 jti=inputs["proof_id"],
-                exp=1008,
+                exp=proof_expires_at,
                 zone="zone:alpha",
                 advancement_floor=0,
             )
         )
         claims = NativeCoreClaimsSource(core, standing, context, metadata)
         issued = InstalledProofIssuer(claims, signer, pv, "EdDSA", kid).issue(
-            now=1000, clock_healthy=True
+            now=now, clock_healthy=True
         )
     except ValidationError as exc:
         raise IssuanceFailure(str(exc)) from exc
@@ -303,21 +361,21 @@ def prepare_action(
     )
     actual_bytes = producer.request_bytes
     actual = json.loads(actual_bytes)
-    geometry = json.loads(producer.produce(evaluated_at=1000))
+    geometry = json.loads(producer.produce(evaluated_at=now))
     association_bytes = rfc8785.dumps(geometry["association"])
     gv = InstalledGeometryVerifier(producer, pv, algorithm)
 
     class InvocationSource:
         def reconstruct(self, evidence, *, evaluated_at):
             if evidence != b"fixture-actual-invocation":
-                raise ValidationError("unrecognized invocation")
+                raise RequestContextFailure("RB_CONTEXT")
             return actual_bytes
 
     invocation = Invocation(
         request_bytes=actual_bytes,
         association_bytes=association_bytes,
         compact_proof=ordinary_compact,
-        decision_bytes=readiness.decision_for(ordinary_compact),
+        decision_bytes=readiness.decision_for(ordinary_compact, proof_expires_at),
         attestation_bytes=readiness.attestation_bytes,
         invocation_evidence=b"fixture-actual-invocation",
         geometry_body_bytes=rfc8785.dumps(geometry),
@@ -325,19 +383,9 @@ def prepare_action(
 
     policy = None
     if frost_tools is not None:
-        policy, source = _install_demo_threshold(
-            frost_tools.resolve(), invocation, 1000, level
+        policy = _install_demo_threshold(
+            frost_tools.resolve(), invocation, now, level, threshold_fault
         )
-        if threshold_fault:
-            shares = source.transcript.shares
-            first, second, *others = shares
-            faults = {
-                "missing": shares[:-1],
-                "swapped": ((first[0], second[1]), (second[0], first[1]), *others),
-            }
-            source.transcript = replace(
-                source.transcript, shares=faults[threshold_fault]
-            )
     elif threshold_fault:
         raise ValueError("threshold failure requires a provider")
     dv = InstalledReadinessDecisionVerifier(readiness.verifier, pv, policy)
@@ -363,8 +411,8 @@ def prepare_action(
             kty="OKP",
             crv="Ed25519",
             revoked=False,
-            not_before=800,
-            not_after=2000,
+            not_before=now - 200,
+            not_after=now + 1000,
             zone_id="zone:alpha",
             kid="geometry-evaluator",
             curve="Ed25519",
@@ -380,11 +428,11 @@ def prepare_action(
                 identity=dict(
                     evaluator=geometry["evaluator"],
                     audience=operation["audience"],
-                    evaluated_at=1000,
+                    evaluated_at=now,
                 ),
                 request=actual,
                 proof=ordinary_compact,
-                profile_expires_at=1006,
+                profile_expires_at=evaluation_expires_at,
             )
         )
         carrier_verifier = InstalledGeometryCarrierVerifier(
@@ -404,15 +452,15 @@ def prepare_action(
             carrier_verifier,
             "EdDSA",
             carrier_key["kid"],
-        ).issue(now=1000, clock_healthy=True)
+        ).issue(now=now, clock_healthy=True)
 
         carrier = issued.compact
         invocation = replace(invocation, geometry_body_bytes=None)
 
-    def receive(received, signed_carrier, now, clock_healthy):
-        if received != invocation:
-            raise ValueError("unexpected invocation")
-        replay = ReplayLedger(ledger)
+    def evaluate(received, signed_carrier, reading, reserved):
+        substituted = received != invocation or signed_carrier != carrier
+        reserve = not substituted and not reserved
+        replay = ReplayLedger(ledger) if reserve else _NoReservation()
         if cross_zone:
             protected = InstalledRequestAssociationVerifier(
                 InvocationSource(),
@@ -430,10 +478,26 @@ def prepare_action(
                 InvocationSource(), pv, replay, algorithm
             )
             native = InstalledNativeEvaluationVerifier(
-                av, dv, gv, 1000, 1006, boundary_verifier=bv, software_source=software
+                av,
+                dv,
+                gv,
+                now,
+                evaluation_expires_at,
+                boundary_verifier=bv,
+                software_source=software,
             )
-        return evaluate_invocation(
-            native, received, now=now, clock_healthy=clock_healthy
+        result = evaluate_invocation(
+            native, received, now=reading.time, clock_healthy=reading.healthy
         )
+        if substituted and result.reason == VALID:
+            # Even another spelling of the same request is not what was issued.
+            return refuse(result, "RB_CONTEXT")
+        return result
 
-    return PendingAction(invocation, ledger, receive, carrier)
+    def receive(received, signed_carrier=None, *, reserved=False):
+        try:
+            return evaluate(received, signed_carrier, clock.read(), reserved)
+        except Exception as error:
+            return refuse_error(received, error, "EVALUATION_ERROR")
+
+    return PendingAction(invocation, actual_bytes, ledger, receive, carrier, clock)

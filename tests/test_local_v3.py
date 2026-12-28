@@ -43,6 +43,7 @@ class LocalCase(TestCase):
         self.target = self.root / "target.sqlite"
         self.profile = json.loads(PROFILE.read_text(encoding="utf-8"))
         self.current = history()
+        self.clock = local.SimulatedClock(1000)
 
     def read(self):
         if self.current is None:
@@ -53,6 +54,8 @@ class LocalCase(TestCase):
         if request_id is not None:
             self.profile["operation"]["request_id"] = request_id
             self.profile["proof_id"] = "proof-" + request_id
+        if "oracle" not in options:
+            options["clock"] = self.clock
         return local.prepare_action(
             self.profile, read=self.read, ledger=self.ledger, **options
         )
@@ -67,24 +70,24 @@ class LocalCase(TestCase):
 
 class LocalEvaluationTests(LocalCase):
     def denied(self, action, reason, **options):
-        outcome = action.dispatch(self.target, now=1000, **options)
+        outcome = action.dispatch(self.target, **options)
         self.assertEqual((outcome.dispatched, outcome.reason), (False, reason))
         self.assertEqual(self.written(), [])
         self.assertEqual(self.recover()[-1]["reason"], reason)
 
     def test_permitted_request_writes_once_across_targets(self):
         action = self.action()
-        first = action.dispatch(self.target, now=1000)
+        first = action.dispatch(self.target)
         self.assertEqual(
             (first.dispatched, first.reason, first.supervision),
             (True, "NATIVE_PREREQUISITES_VALID", "stable"),
         )
         other = self.root / "other.sqlite"
-        self.assertEqual(action.dispatch(other, now=1000).reason, "RB_REPLAY")
+        self.assertEqual(action.dispatch(other).reason, "RB_REPLAY")
         self.assertEqual((self.written(), self.written(other)), (["operation-1"], []))
 
     def test_record_names_the_checks_that_were_not_installed(self):
-        self.action().dispatch(self.target, now=1000)
+        self.action().dispatch(self.target)
         (record,) = self.recover()
         self.assertEqual(
             record["checks_not_installed"],
@@ -101,7 +104,7 @@ class LocalEvaluationTests(LocalCase):
     def test_history_that_needs_rounding_still_gets_a_proof(self):
         self.current = history(400, 1)
         action = self.action()
-        self.assertTrue(action.dispatch(self.target, now=1000).dispatched)
+        self.assertTrue(action.dispatch(self.target).dispatched)
         self.assertEqual(self.recover()[0]["outcome"], "appended")
 
     def test_conditions_after_issuance_are_reported_by_cause(self):
@@ -170,7 +173,7 @@ class LocalEvaluationTests(LocalCase):
             self.action()
 
     def test_signing_failure_is_not_reported_as_a_source_outage(self):
-        oracle = local.LocalOracle()
+        oracle = local.LocalOracle(clock=self.clock)
         install = oracle.install
 
         class Signer:
@@ -202,7 +205,7 @@ class LocalEvaluationTests(LocalCase):
 
     def test_signed_carrier_and_authenticated_transport(self):
         action = self.action(cross_zone=True)
-        self.assertTrue(action.dispatch(self.target, now=1000).dispatched)
+        self.assertTrue(action.dispatch(self.target).dispatched)
         self.assertTrue(self.recover()[0]["carrier"])
 
     def test_anonymous_peer_may_be_refused_with_a_broken_pipe(self):
@@ -217,7 +220,7 @@ class LocalEvaluationTests(LocalCase):
                 super().request(*args, **options)
 
         with patch.object(transport, "HTTPSConnection", Refused):
-            outcome = self.action().dispatch(self.target, now=1000, transport=True)
+            outcome = self.action().dispatch(self.target, transport=True)
         self.assertTrue(outcome.dispatched)
 
     def test_existing_reservation_is_rechecked_under_current_state(self):
@@ -231,8 +234,8 @@ class LocalEvaluationTests(LocalCase):
             return seen[-1][1]
 
         with patch.object(local, "evaluate_invocation", capture):
-            self.assertTrue(self.action().dispatch(self.target, now=1000).dispatched)
-        ((verifier, accepted),) = seen
+            self.assertTrue(self.action().dispatch(self.target).dispatched)
+        verifier, accepted = seen[0]
         request = json.loads(accepted.association.canonical_request_bytes)
         association = json.loads(accepted.association.canonical_association_bytes)
         profile = rfc8785.dumps(

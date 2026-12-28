@@ -14,7 +14,7 @@ certified, maintained, or endorsed by NMCITRA.
 | Module | Use it for |
 |---|---|
 | `kinetic_trust_service` | `Invocation`, `evaluate_invocation` and `revalidate_invocation`: evaluate one v3 request with your installed Library policy. See the [native wiring guide](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/native-v3.md). |
-| `kinetic_trust_service.v3.local` | Offline adapters for integration tests, used by the separate `kinetic-trust-reference` project. Evidence, clock and credentials are simulated. Do not use them in production. |
+| `kinetic_trust_service.v3.local` | Offline adapters for integration tests, used by the separate `kinetic-trust-reference` project. Evidence and credentials are simulated. The clock is real unless a test installs its own. Do not use them in production. |
 | `kinetic_trust_service.evidence`, `kinetic_trust_service.issuance` | The [version 2.1 helpers](#version-21-helpers). |
 
 ## Who does what
@@ -66,7 +66,7 @@ PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -t . -v
 ```
 
 The suite issues, evaluates and records real v3 requests through the installed
-Library. Its evidence sources and clock are fixtures.
+Library. Its evidence sources are fixtures, and most tests move the clock by hand.
 
 Maintainers preparing a package publication must follow the
 [PyPI release procedure](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/releasing.md).
