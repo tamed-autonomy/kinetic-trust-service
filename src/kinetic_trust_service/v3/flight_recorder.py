@@ -97,6 +97,20 @@ def _facts(account, *, denied):
     }
 
 
+class ProofIdReused(ValueError):
+    """The issuer already issued another proof with this ID."""
+
+
+def was_issued(connection, issuer, proof_id):
+    """Tell whether the journal in this database holds the issuance of a proof."""
+    records, _ = _read_chain(connection, "issuance_record")
+    return any(
+        (record["outcome"], record["issuer"], record["proof_id"])
+        == ("issued", issuer, proof_id)
+        for record in records
+    )
+
+
 class IssuanceJournal:
     """Record every proof that was issued or refused, in the replay database.
 
@@ -120,14 +134,20 @@ class IssuanceJournal:
         compact_proof,
         expires_at,
     ):
-        """Commit one record. Release a proof only after this returns."""
+        """Commit one record. Release a proof only after this returns.
+
+        KTP request binding, section 4: one issuer's proof ID names one proof. A
+        second proof with an ID that was issued raises, and is not recorded.
+        """
         with (
             closing(sqlite3.connect(self.database, timeout=WAIT)) as connection,
             connection,
         ):
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(_ISSUANCE_TABLE)
-            _read_chain(connection, "issuance_record")
+            reused = was_issued(connection, issuer, proof_id)
+            if reused and outcome == "issued":
+                raise ProofIdReused("this proof ID already names another proof")
             _append(
                 connection,
                 "issuance_record",

@@ -5,6 +5,7 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from hashlib import sha256
+from itertools import count
 from shutil import copy
 from unittest import main
 from unittest.mock import patch
@@ -20,6 +21,7 @@ from tests.test_local_v3 import LocalCase
 class FlightRecorderTests(LocalCase):
     def setUp(self):
         super().setUp()
+        self.numbers = count()
         self.earlier = self.root / "earlier.sqlite"
         self.action("one").dispatch(self.target)
         copy(self.target, self.earlier)
@@ -40,7 +42,7 @@ class FlightRecorderTests(LocalCase):
             self.recover(target)
         before = self.written(target)
         with self.assertRaisesRegex(RuntimeError, "Flight Recorder"):
-            self.action("next").dispatch(target)
+            self.action(f"next-{next(self.numbers)}").dispatch(target)
         self.assertEqual(self.written(target), before)
 
     def test_intact_history_recovers_and_continues(self):
@@ -197,7 +199,7 @@ class FlightRecorderTests(LocalCase):
                 with self.assertRaisesRegex(RuntimeError, "WAL"):
                     self.recover()
                 with self.assertRaisesRegex(RuntimeError, "WAL"):
-                    self.action("next").dispatch(self.target)
+                    self.action(f"next-{database.stem}").dispatch(self.target)
                 self.edit(("PRAGMA journal_mode=delete",), target=database)
         self.assertEqual(len(self.recover()), 2)
 

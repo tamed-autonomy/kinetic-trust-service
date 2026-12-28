@@ -222,6 +222,20 @@ class IssuanceRecordTests(LocalCase):
         self.clock.healthy = False
         self.refused("CLOCK_UNTRUSTED", clock_healthy=False, e_trust=None)
 
+    def test_proof_id_names_one_issued_proof(self):
+        """KTP request binding, section 4: one ID, one complete proof."""
+        first = self.action("one")
+        self.profile["operation"]["request_id"] = "operation-1"
+        record = self.refused("PROOF_ID_REUSED")
+        self.assertEqual(record["proof_id"], "proof-one")
+        self.assertTrue(first.dispatch(self.target).dispatched)
+
+    def test_proof_id_that_was_refused_can_still_be_used(self):
+        self.current = replace(history(), veto=True)
+        self.refused("TP_VETO")
+        self.current = history()
+        self.assertTrue(self.action().dispatch(self.target).dispatched)
+
     def test_evidence_that_library_refuses(self):
         self.profile["operation"]["resource"] = "urn:ktp:resource:other"
         self.refused("EVIDENCE_INVALID", e_trust=None)

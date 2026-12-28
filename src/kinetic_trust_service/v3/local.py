@@ -37,7 +37,7 @@ from kinetic_trust_service import Invocation, evaluate_invocation
 from .account import Accounts, classified_risk
 from .clock import Clock, SimulatedClock, SystemClock
 from .decision import VALID, decide, decide_error
-from .flight_recorder import FlightRecorder, IssuanceJournal
+from .flight_recorder import FlightRecorder, IssuanceJournal, ProofIdReused
 from .oracle import LocalOracle
 from .providers import AFFECTED_OUTSIDE, install_sources
 from .readiness import install_readiness
@@ -402,7 +402,10 @@ def prepare_action(
             core=core,
             issued=issued,
         )
-    record("issued", issued.verification.reason, core=core, issued=issued)
+    try:
+        record("issued", issued.verification.reason, core=core, issued=issued)
+    except ProofIdReused as exc:
+        raise refused("PROOF_ID_REUSED", str(exc), core=core) from exc
     ordinary_compact = issued.compact
     evaluation = inputs["geometry_profile"]
     evaluation["core_deployment_digest"] = readiness.digest(deployment)
@@ -524,7 +527,9 @@ def prepare_action(
         invocation = replace(invocation, geometry_body_bytes=None)
 
     def evaluate(received, signed_carrier, live, reading, reserve):
-        replay = ReplayLedger(ledger) if reserve else _NoReservation()
+        replay = (
+            ReplayLedger(ledger, holds_issuances=True) if reserve else _NoReservation()
+        )
         if cross_zone:
             protected = InstalledRequestAssociationVerifier(
                 InvocationSource(),

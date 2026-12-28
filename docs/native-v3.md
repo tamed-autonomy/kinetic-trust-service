@@ -49,7 +49,9 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   authority must share that database, because a proof ID may name only one proof
   across all of them. Several requests may use one valid proof. A database from
   an earlier release is upgraded in place on first use. If it already holds two
-  proofs with one ID, every action is refused as `RB_REPLAY_STATE`.
+  proofs with one ID, every action is refused as `RB_REPLAY_STATE`. So is an action
+  whose proof was issued with another replay database: the file was then lost or
+  replaced, and nothing shows which requests were used.
 * Service composes Library standing, classification, boundary, proof issuance,
   geometry, readiness and optional threshold verification. Library creates the
   Trust Proof and signed geometry carrier. Local assessor and decision adapters
@@ -81,7 +83,8 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   null.
 * `recover_issuances(ledger)` returns a record of every proof that was issued or
   refused, including refusals for a veto, an outage or an unhealthy clock. A proof
-  is not released until its record is committed. This history is a digest chain in
+  is not released until its record is committed. A second proof with an ID that was
+  already issued is refused as `PROOF_ID_REUSED`. This history is a digest chain in
   the replay database. Nothing outside that database shows when its newest records
   are missing, so the database itself needs separate custody.
 * Over transport, a refusal has the status, `X-KTP-Veto` header and body that

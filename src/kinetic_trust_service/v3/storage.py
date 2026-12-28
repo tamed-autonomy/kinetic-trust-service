@@ -4,10 +4,11 @@ import json
 import logging
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 from .clock import ClockReading
 from .decision import VALID
-from .flight_recorder import REPORT_TABLE, WAIT
+from .flight_recorder import REPORT_TABLE, WAIT, was_issued
 
 __all__ = ["ReplayLedger", "ReportTarget"]
 
@@ -33,8 +34,8 @@ _CONFLICT = """
 """
 
 
-class _ConflictingProofs(Exception):
-    """The file cannot show which of two proofs with one ID was valid."""
+class _UnusableLedger(Exception):
+    """The file cannot show which requests were used, or which proof was valid."""
 
 
 class ReplayLedger:
@@ -42,10 +43,20 @@ class ReplayLedger:
 
     KTP request binding, sections 4 and 6: several requests may share a valid
     proof. One issuer's proof ID must name the same proof in every replay domain.
+
+    ``holds_issuances`` says that the same file journals each proof before it is
+    released. The file must then exist and hold the journal of the proof that is
+    used. If not, the file was lost or replaced, and its reservations with it.
     """
 
-    def __init__(self, database):
-        self.database = database
+    def __init__(self, database, *, holds_issuances=False):
+        self.database = Path(database).resolve()
+        self.holds_issuances = holds_issuances
+
+    def _connect(self):
+        mode = "rw" if self.holds_issuances else "rwc"
+        uri = f"{self.database.as_uri()}?mode={mode}"
+        return sqlite3.connect(uri, uri=True, timeout=WAIT)
 
     def reserve(
         self,
@@ -58,9 +69,11 @@ class ReplayLedger:
         proof_jti,
     ):
         try:
-            with closing(sqlite3.connect(self.database, timeout=WAIT)) as db, db:
+            with closing(self._connect()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 self._install(db)
+                if self.holds_issuances and not was_issued(db, issuer, proof_jti):
+                    raise _UnusableLedger("the proof was not issued with this file")
                 previous = db.execute(
                     "SELECT request_digest, proof_digest FROM reservations WHERE domain=? AND request_id=?",
                     (replay_domain, request_id),
@@ -88,7 +101,10 @@ class ReplayLedger:
                     ),
                 )
             return "RB_BOUND"
-        except (sqlite3.Error, _ConflictingProofs) as error:
+        except _UnusableLedger as error:
+            _LOG.error("replay ledger is unusable: %s", error)
+            return "RB_REPLAY_STATE"
+        except (sqlite3.Error, RuntimeError, ValueError, KeyError, TypeError) as error:
             _LOG.error("replay ledger is unusable: %s", type(error).__name__)
             return "RB_REPLAY_STATE"
 
@@ -100,7 +116,7 @@ class ReplayLedger:
         earlier = any(origin == "u" for _, _, _, origin, _ in indexes)
         if earlier:
             if db.execute(_CONFLICT).fetchone():
-                raise _ConflictingProofs
+                raise _UnusableLedger("one proof ID names two proofs")
             db.execute("ALTER TABLE reservations RENAME TO earlier_reservations")
         db.execute(_RESERVATIONS)
         if earlier:

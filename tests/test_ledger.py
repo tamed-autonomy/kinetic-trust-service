@@ -47,6 +47,12 @@ class LedgerCase(TestCase):
 
 
 class ReplayTests(LedgerCase):
+    def test_lost_file_is_not_created_again(self):
+        ledger = ReplayLedger(self.path, holds_issuances=True)
+        with self.assertLogs("kinetic_trust_service.v3", "ERROR"):
+            self.assertEqual(ledger.reserve(**self.scope), "RB_REPLAY_STATE")
+        self.assertFalse(self.path.exists())
+
     def test_distinguishes_replay_and_collisions(self):
         self.assertEqual(self.reserve(), "RB_BOUND")
         self.assertEqual(self.reserve(), "RB_REPLAY")
@@ -222,6 +228,41 @@ class SharedProofTests(LocalCase):
             self.assertEqual(list(db.execute("SELECT * FROM flight_head")), anchor)
         self.assertEqual(len(self.recover()), 1)
         self.assertTrue(action.dispatch(self.target).dispatched)
+
+
+class LostLedgerTests(LocalCase):
+    """A ledger that was lost has forgotten which requests were used."""
+
+    def setUp(self):
+        super().setUp()
+        self.used = self.action("used")
+        self.assertTrue(self.used.dispatch(self.target).dispatched)
+        self.ledger.unlink()
+        self.other = self.root / "other.sqlite"
+
+    def refused(self):
+        with self.assertLogs("kinetic_trust_service.v3", "ERROR"):
+            outcome = self.used.dispatch(self.other)
+        self.assertEqual(
+            (outcome.dispatched, outcome.reason), (False, "RB_REPLAY_STATE")
+        )
+        self.assertEqual(self.recover(self.other)[-1]["reason"], "RB_REPLAY_STATE")
+        self.assertEqual(self.written(self.other), [])
+
+    def test_missing_ledger_is_not_replaced_by_an_empty_one(self):
+        self.refused()
+
+    def test_new_ledger_does_not_vouch_for_an_earlier_proof(self):
+        new = self.action("new")
+        self.refused()
+        self.assertTrue(new.dispatch(self.other).dispatched)
+
+    def test_ledger_with_an_altered_journal_reserves_nothing(self):
+        new = self.action("new")
+        with closing(sqlite3.connect(self.ledger)) as db, db:
+            db.execute("UPDATE issuance_record SET record_bytes='{}'")
+        with self.assertLogs("kinetic_trust_service.v3", "ERROR"):
+            self.assertEqual(new.dispatch(self.other).reason, "RB_REPLAY_STATE")
 
 
 if __name__ == "__main__":
