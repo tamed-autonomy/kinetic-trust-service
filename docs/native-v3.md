@@ -63,6 +63,8 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   proofs with one ID, every action is refused as `RB_REPLAY_STATE`. Its
   reservations stay as they were, but the record of the refusal still adds the
   target's newest digest to that database.
+  An upgraded database does not know which agents hibernate. Each one starts awake at
+  its next issuance.
   An action whose proof was issued with another replay database is refused the same
   way: the file was then lost or replaced, and nothing shows which requests were
   used.
@@ -101,16 +103,20 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
 * An agent whose score fell below 22 hibernates. It acts again after its score has
   been 24 or more for 60 seconds without a veto, and until then every other action is
   refused as `SOFTWARE_HIBERNATING`. Each issuance and each evaluation is a reading. A
-  reading speaks for ten seconds, so a longer silence starts the minute again. The
-  agent still receives proofs, because a heartbeat needs one.
-  The replay database holds this state, one for each agent and zone, so that every
-  receiver knows it. An action whose agent has none is refused as
-  `HIBERNATION_UNAVAILABLE`: the file was then lost or replaced. The next issuance
-  starts the agent anew, awake. So whoever can change or replace the replay database
-  can wake an agent. Actions of one agent may overlap, so a reading may be stored up
-  to six seconds after a later one, and the stricter outcome of the two is kept. An
-  issuance with a clock further behind the agent's last reading is refused as
-  `CLOCK_UNTRUSTED`.
+  reading speaks for ten seconds, so a longer silence starts the minute again. Times
+  are whole seconds, so the minute can be short by less than one. The agent still
+  receives proofs, because a heartbeat needs one.
+  The replay database holds the readings of each agent and zone, so that every
+  receiver knows them. Actions of one agent may overlap, so a reading may be stored
+  after a later one. The readings count in the order in which they were made. A low
+  score or a veto counts however late it is stored, and can put an agent back to sleep
+  that a later reading had woken. A good score counts only if it is stored within six
+  seconds of a later one. An issuance whose clock is further behind the agent's last
+  reading is refused as `CLOCK_UNTRUSTED`, and an action as `HIBERNATION_UNAVAILABLE`.
+  An action is refused with that reason too if the database holds no readings of its
+  agent. If the whole file was lost or replaced, the reason is `RB_REPLAY_STATE`. The
+  next issuance then starts the agent anew, awake. So whoever can change or replace
+  the replay database can wake an agent.
 * `software_requesters` in the product profile names each requester that the
   product has authenticated as software. Library treats every other requester as a
   person and refuses the action as `HUMAN_POLICY_REQUIRED`, because this
@@ -168,7 +174,9 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   failure reason, and the frameworks behind a Soul stop. A denial also names the
   review route owed to the parties outside the zone whom it affects. `e_trust` is
   the score in the proof, if the receiver verified who signed it. `live_e_trust`
-  is the score computed from live evidence. `live_reading` holds the risk and
+  is the score computed from live evidence. `hibernating` tells whether the agent
+  hibernates after this reading, so the records show when it entered and left. That
+  includes the records of issuances. `live_reading` holds the risk and
   capacity that Library compared at dispatch. A value that was not established is
   null. That includes a live score for which a measurement was missing.
 * `recover_issuances(ledger)` returns a record of every proof that was issued or
@@ -198,12 +206,14 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   is what the proof says, which is the change since the agent's last proof under the
   same declaration. It is null when no two scores show it. The RFC has no code for
   missing evidence, a request that does not match, closer supervision or an open
-  breach, so those use `POLICY_VIOLATION`. An agent that hibernates gets
-  `TIER_RESTRICTION` and the tier `hibernation`, even while its score is higher. A
-  deployment that declares the hand-back gets no numbers in the reply. It also gets
-  no reference to its hand-back, which this example does not deliver. The internal
-  reason stays in the record. The reply describes the evaluation: the target can
-  still refuse the write afterwards if time runs out or something changes.
+  breach, so those use `POLICY_VIOLATION`. An agent that hibernates gets the tier
+  `hibernation`, even while its score is higher, whatever refused its action. The code is
+  `TIER_RESTRICTION` when Hibernation itself refused it. The tier is null when nobody knows whether
+  the agent hibernates. A deployment that declares the hand-back gets no numbers in the
+  reply. It also gets no reference to its hand-back, which this example does not
+  deliver. The internal reason stays in the record. The reply describes the evaluation:
+  the target can still refuse the write afterwards if time runs out or something
+  changes.
 * The receiver accepts only the exact artifacts that were issued. It refuses and
   records a substitute, over transport as well, without using up the real
   request's reservation. If the evaluation itself fails, the action is refused as
@@ -220,17 +230,19 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   replay database. Then it evaluates the action once more, so a revoked key, a
   veto or a lost source that arrived during the wait still stops the write. Last,
   it reads the clock, so time spent evaluating or waiting counts against the
-  deadline. If a key is revoked during that evaluation, the target evaluates once
-  more. `revoke()` waits only for a write that already passed its last check. It
-  refuses a late write as `NATIVE_EVALUATION_EXPIRED`. It refuses as
-  `CLOCK_UNTRUSTED` if the clock is unhealthy or reads earlier than the newest
-  record made with a healthy clock.
+  deadline. If the action's own key or proof is revoked during that evaluation, the
+  target evaluates once more, so that the record names the reason. `revoke()` waits only
+  for a write that already passed its last check. It refuses a late write as
+  `NATIVE_EVALUATION_EXPIRED`. It refuses as `CLOCK_UNTRUSTED` if the clock is unhealthy
+  or reads earlier than the newest record made with a healthy clock.
 * Both databases stay locked during that last evaluation, so `read` must not use
-  either of them. The agent's state is read and kept through the target's own
+  either of them. The agent's readings are read and kept through the target's own
   connection. `read` also needs a time limit of its own: other actions with the same
   target or replay database wait for it. A dispatch that cannot lock both within 30
   seconds raises `sqlite3.OperationalError`. It has then written nothing and
-  recorded nothing.
+  recorded nothing. It still stores a low score that it had read, if it can lock the
+  replay database within 30 more seconds. If not, only the error remains, so treat
+  the error as a low score.
 * These tools simulate a single-zone product with generated keys, modeled
   credentials, a fixed local report grant and optional loopback mTLS. They are
   for integration testing. Real products supply authenticated sources, policy,

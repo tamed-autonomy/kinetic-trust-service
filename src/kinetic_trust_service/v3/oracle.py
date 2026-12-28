@@ -82,9 +82,6 @@ class LocalOracle:
         self.algorithm = "ES256" if level == 1 else "EdDSA"
         # Whoever holds this sees no key change. Never wait for a database with it.
         self.keys_held = RLock()
-        # How often a key or a proof was revoked. Whoever checked a proof before the
-        # last time has to check it again.
-        self.revocations = 0
         self._revoked_proofs = set()
         self.clock = _KeyDatingClock(clock or SystemClock(), self._date_key)
         self._keys = {}
@@ -132,7 +129,6 @@ class LocalOracle:
             if kid not in self._keys:
                 raise ValueError("this Oracle has no key with that ID")
             self._keys[kid]["revoked"] = True
-            self.revocations += 1
             # A revoked key stays listed, so that its proofs fail as revoked.
             self._forgotten_at.pop(kid, None)
             if kid == self._kid:
@@ -148,7 +144,11 @@ class LocalOracle:
             raise ValueError("a proof is revoked by its ID")
         with self.keys_held:
             self._revoked_proofs.add(proof_id)
-            self.revocations += 1
+
+    def has_revoked(self, *, kid, proof_id):
+        """Tell whether the key or the proof itself was revoked."""
+        with self.keys_held:
+            return self._keys[kid]["revoked"] or proof_id in self._revoked_proofs
 
     def _replace_key(self):
         """Install a new signing key, or change nothing if it cannot be made."""

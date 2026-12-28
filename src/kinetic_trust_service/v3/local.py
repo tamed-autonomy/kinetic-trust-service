@@ -43,7 +43,7 @@ from kinetic_trust_library.v3.soul import SoulGateState
 from kinetic_trust_service import Invocation, evaluate_invocation
 
 from .account import Accounts, classified_risk, known
-from .agents import AgentMemory
+from .agents import AgentMemory, is_behind
 from .breach import BreachUnknown
 from .clock import Clock, SimulatedClock, SystemClock
 from .decision import VALID, decide, decide_error
@@ -172,8 +172,8 @@ class PendingAction:
     _carrier: str | None
     _clock: Clock
     _keys_held: ContextManager
-    _revocations: Callable[[], int]
-    _joining: Callable[[object], ContextManager]
+    _revoked: Callable[[], bool]
+    _memory: AgentMemory
 
     def _check_again(self):
         """Evaluate now an action whose request is already reserved."""
@@ -206,17 +206,22 @@ class PendingAction:
         over_transport = transport or self._carrier is not None
         result = self._send() if over_transport else self._receive(self.invocation)
         # The invocation may be a substitute. The record names the real operation.
-        report = ReportTarget(
-            target,
-            self._operation,
-            FlightRecorder(self._ledger),
-            keys_held=self._keys_held,
-            revocations=self._revocations,
-            joining=self._joining,
-        )
-        written, result = report.dispatch(
-            result, clock=self._clock, check_again=self._check_again
-        )
+        try:
+            report = ReportTarget(
+                target,
+                self._operation,
+                FlightRecorder(self._ledger),
+                keys_held=self._keys_held,
+                revoked=self._revoked,
+                joining=self._memory.within,
+            )
+            written, result = report.dispatch(
+                result, clock=self._clock, check_again=self._check_again
+            )
+        except Exception:
+            # Nothing was recorded, but a low score that was read still counts.
+            self._memory.save()
+            raise
         return Outcome(
             written,
             result.reason,
@@ -390,6 +395,7 @@ def prepare_action(
                 ValidationError: "EVIDENCE_INVALID",
             }.get(type(error), "ISSUANCE_ERROR")
             attempt.record("refused", reason)
+        attempt.memory.save()
         raise
 
 
@@ -411,6 +417,27 @@ class _Attempt:
         self._journal = journal
         self._issuer = oracle.issuer
         self._proof_id = known(inputs.get("proof_id"))
+        self.memory = AgentMemory(
+            journal.database,
+            agent=known(self.operation.get("actor")),
+            zone="zone:alpha",
+        )
+        self._hibernating = None
+
+    def live_reading(self, core):
+        return self._accounts.reading(core)
+
+    def keep_reading(self, core):
+        """Count the reading that this attempt was made with."""
+        effective_trust, soul_clear = self.live_reading(core)
+        now = self.reading.time
+        state = self.memory.keep(
+            effective_trust=effective_trust, soul_clear=soul_clear, now=now, start=True
+        )
+        self._hibernating = state.hibernating
+        if is_behind(now, state):
+            message = "the clock is behind the last reading of this agent"
+            raise self.refused("CLOCK_UNTRUSTED", message, core=core)
 
     def account(self, **known):
         return self._accounts.of(**known)
@@ -419,7 +446,12 @@ class _Attempt:
         payload = None if issued is None else json.loads(issued.payload_bytes)
         claims = None if payload is None else payload["ktp"]
         self._journal.record(
-            self.account(action_risk=classified_risk(core), claims=claims, core=core),
+            self.account(
+                action_risk=classified_risk(core),
+                claims=claims,
+                core=core,
+                hibernating=self._hibernating,
+            ),
             operation=self.operation,
             reading=self.reading,
             outcome=outcome,
@@ -499,7 +531,6 @@ def _issue(
         algorithm,
         {} if zone_mass is None else {"zone_mass": wire_number(zone_mass.ceiling)},
     )
-    memory = AgentMemory(ledger, agent=operation["actor"], zone="zone:alpha")
     failures = []
 
     def observe():
@@ -534,18 +565,9 @@ def _issue(
         _LOG.warning("software source is unavailable: %s", failures[0])
         raise refused("SOFTWARE_SOURCE_UNAVAILABLE", "source unavailable")
     core, context, standing = computed
-    soul_clear = core.soul.state is SoulGateState.CLEAR
-    try:
-        # This is a reading too. One below 22 puts the agent into Hibernation.
-        memory.advance(
-            effective_trust=attempt.account(core=core).live_e_trust,
-            soul_clear=soul_clear,
-            now=now,
-        )
-    except ValidationError as exc:
-        message = "the clock is behind the last reading of this agent"
-        raise refused("CLOCK_UNTRUSTED", message, core=core) from exc
-    if not soul_clear:
+    # This is a reading too. One below 22 puts the agent into Hibernation.
+    attempt.keep_reading(core)
+    if core.soul.state is not SoulGateState.CLEAR:
         # No other evidence was needed, so there is nothing to put in a proof.
         reason = _SOUL_STOPS[core.soul.state]
         raise refused(reason, f"Soul does not clear this action ({reason})", core=core)
@@ -565,7 +587,9 @@ def _issue(
             standing,
             context,
             metadata,
-            previous_measurement=memory.last_score(standing.deployment_digest, now=now),
+            previous_measurement=attempt.memory.last_score(
+                standing.deployment_digest, now=now
+            ),
         )
         issued = InstalledProofIssuer(claims, signer, pv, oracle.algorithm, kid).issue(
             now=now, clock_healthy=True
@@ -587,7 +611,7 @@ def _issue(
     except ProofIdReused as exc:
         raise refused("PROOF_ID_REUSED", str(exc), core=core) from exc
     score = json.loads(issued.payload_bytes)["ktp"]["e_trust"]
-    memory.keep_score(standing.deployment_digest, score, now=now)
+    attempt.memory.keep_score(standing.deployment_digest, score, now=now)
     ordinary_compact = issued.compact
     evaluation = inputs["geometry_profile"]
     evaluation["core_deployment_digest"] = readiness.digest(deployment)
@@ -716,11 +740,12 @@ def _issue(
         repair_verifier=repair,
         ambient_verifier=ambient,
         zone_mass=zone_mass,
+        hibernation_source=attempt.memory.dormancy,
         # Library treats every other requester as a person.
         software_requesters=tuple(inputs.get("software_requesters", ())),
     )
 
-    def evaluate(received, signed_carrier, live, reading, reserve, dormancy):
+    def evaluate(received, signed_carrier, live, reading, reserve):
         replay = (
             ReplayLedger(ledger, holds_issuances=True) if reserve else _NoReservation()
         )
@@ -737,7 +762,6 @@ def _issue(
                 protected,
                 dv,
                 software_source=live,
-                hibernation_source=dormancy,
                 **checks,
             )
         else:
@@ -751,7 +775,6 @@ def _issue(
                 now,
                 evaluation_expires_at,
                 software_source=live,
-                hibernation_source=dormancy,
                 **checks,
             )
         return evaluate_invocation(
@@ -784,21 +807,38 @@ def _issue(
             )
         return verified is not None and verified.stage != _FULLY_VERIFIED
 
+    def hibernates(live, reading, *, accepted):
+        """Count this reading, and tell whether the agent hibernates, if known."""
+        if live.core is None:
+            return None
+        effective_trust, soul_clear = attempt.live_reading(live.core)
+        state = attempt.memory.keep(
+            effective_trust=effective_trust,
+            soul_clear=soul_clear,
+            now=reading.time,
+            accepted=accepted,
+        )
+        return None if state is None else state.hibernating
+
     def receive(received, signed_carrier=None, *, reserved=False):
         substituted = received != invocation or signed_carrier != carrier
         reserve = not substituted and not reserved
         live = _LiveSoftware(software)
         try:
             reading = clock.read()
-            agent = memory.reading()
-            result = evaluate(
-                received, signed_carrier, live, reading, reserve, agent.source
+            try:
+                result = evaluate(received, signed_carrier, live, reading, reserve)
+            except Exception:
+                hibernates(live, reading, accepted=False)
+                raise
+            # Library reports a good score only if nothing stopped the action before.
+            hibernating = hibernates(
+                live, reading, accepted=result.hibernation is not None
             )
-            agent.keep(result.hibernation)
             claims = _verified_claims(result.association, issued)
             decision = decide(
                 result,
-                account(claims=claims, core=live.core),
+                account(claims=claims, core=live.core, hibernating=hibernating),
                 proof_is_invalid=proof_is_invalid(result.association, reading),
             )
         except Exception as error:
@@ -818,6 +858,6 @@ def _issue(
         carrier,
         clock,
         oracle.keys_held,
-        lambda: oracle.revocations,
-        memory.within,
+        partial(oracle.has_revoked, kid=kid, proof_id=inputs["proof_id"]),
+        attempt.memory,
     )

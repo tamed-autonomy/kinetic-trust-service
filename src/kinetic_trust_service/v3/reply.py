@@ -155,10 +155,13 @@ def refusal_reply(decision, request_bytes):
     else:
         kind = _KINDS.get(decision.reason, _POLICY)
     trust = _current_trust(account, kind)
-    tier = None if trust is None else classify_trust_tier(Decimal(str(trust)))
-    if tier is not None and getattr(decision.hibernation, "hibernating", False):
+    if trust is None or account.hibernating is None:
+        tier = None
+    elif account.hibernating:
         # The score can be higher than that while the agent recovers.
         tier = "hibernation"
+    else:
+        tier = classify_trust_tier(Decimal(str(trust)))
     velocity = None if trust is None else decision.trust_velocity
     request_id, action = _asked_for(request_bytes)
     details = {

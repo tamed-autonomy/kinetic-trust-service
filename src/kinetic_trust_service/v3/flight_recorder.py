@@ -112,6 +112,8 @@ def _facts(account, *, denied):
         "action_risk": account.action_risk,
         "e_trust": account.e_trust,
         "live_e_trust": account.live_e_trust,
+        # KTP-ENFORCE, Tier Transitions: entering and leaving it is logged.
+        "hibernating": account.hibernating,
         "soul_constraints": account.soul_constraints,
         # KTP deployment profile, Boundary: a denial records the declared route.
         "review_routes": account.review_routes if denied else [],

@@ -21,7 +21,6 @@ _RESULT = (
     "expires_at",
     "checks_not_installed",
     "settings_missing",
-    "hibernation",
     "trust_velocity",
     "canonical_geometry_bytes",
     "tightened_constraints_bytes",
@@ -56,8 +55,6 @@ class Decision:
     expires_at: int | None = None
     checks_not_installed: tuple[str, ...] | None = None
     settings_missing: tuple[str, ...] | None = None
-    # The agent's state after this reading, if it was read.
-    hibernation: object = None
     # dE/dt in points per second, if two scores show it.
     trust_velocity: Decimal | None = None
     canonical_geometry_bytes: bytes | None = None

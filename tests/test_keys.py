@@ -329,6 +329,58 @@ class KeyTests(LocalCase):
 
         with patch.object(local.PendingAction, "_check_again", revoking):
             self.assertTrue(action.dispatch(self.target).dispatched)
+        self.assertEqual(len(checks), 1)
+
+    def test_revoking_other_proofs_does_not_repeat_the_last_check(self):
+        """Both databases are locked for it, so others wait until it ends."""
+        action = self.issue("first")
+        check, checks = local.PendingAction._check_again, []
+
+        def revoking(action):
+            self.oracle.revoke_proof(f"proof-of-another-{len(checks)}")
+            checks.append(check(action).reason)
+            self.oracle.revoke_proof("proof-of-another")
+            self.assertLess(len(checks), 5)
+            return check(action)
+
+        with patch.object(local.PendingAction, "_check_again", revoking):
+            self.assertTrue(action.dispatch(self.target).dispatched)
+        self.assertEqual(len(checks), 1)
+
+    def test_a_proof_that_is_revoked_is_checked_only_once_more(self):
+        """The second check names the reason. Nothing can make it valid again."""
+        for name, revoke in (
+            ("proof", lambda: self.oracle.revoke_proof("proof-proof")),
+            ("key", self.oracle.revoke),
+        ):
+            with self.subTest(revoked=name):
+                action = self.issue(name)
+                check, checks = local.PendingAction._check_again, []
+
+                def revoking(action):
+                    result = check(action)
+                    checks.append(result.reason)
+                    if len(checks) == 1:
+                        revoke()
+                    return result
+
+                with patch.object(local.PendingAction, "_check_again", revoking):
+                    self.assertFalse(action.dispatch(self.target).dispatched)
+                self.assertEqual(checks, ["NATIVE_PREREQUISITES_VALID", "RB_PROOF"])
+
+    def test_a_check_that_overlooks_a_revocation_does_not_write(self):
+        action = self.issue("first")
+        check, checks = local.PendingAction._check_again, []
+
+        def overlooking(action):
+            checks.append(check(action))
+            self.oracle.revoke_proof("proof-first")
+            return checks[0]
+
+        with patch.object(local.PendingAction, "_check_again", overlooking):
+            outcome = action.dispatch(self.target)
+        self.assertEqual((outcome.dispatched, outcome.reason), (False, "RB_PROOF"))
+        self.assertEqual(self.written(), [])
         self.assertEqual(len(checks), 2)
 
     def test_a_source_may_date_its_evidence_on_another_thread(self):

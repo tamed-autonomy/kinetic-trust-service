@@ -21,8 +21,8 @@ packages**. None of them means the `kinetic-trust-service` package.
 | Reserve each request once, and hold each proof ID to one proof, in durable state shared by every receiver | [evaluation: Flow, step 7][evaluation] | `ReplayLedger`, one SQLite file for every replay domain that one authority covers |
 | Intercept every protected request and refuse it unless a current decision allows it | [usage: Installed graph][usage] | `ReportTarget` checks one kind of write |
 | Commit the effect only while its grant, constraints and deadline still hold | [usage: release checks][usage] | `ReportTarget` locks its database, evaluates the action again, reads the clock, checks supervision, constraints and deadline, and writes in the same SQLite transaction. The grant is a fixture. |
-| Keep each agent's Hibernation state from one reading to the next, in durable state shared by every receiver | [usage: Hibernation][usage] | `AgentMemory`, in the replay database. A lost file wakes the agent. |
-| Keep the score of each agent's last proof | [usage: Trust velocity][usage] | `AgentMemory`, for the next proof |
+| Keep each agent's Hibernation state from one reading to the next, in durable state shared by every receiver, and count a low score however late it is stored | [usage: Hibernation][usage] | `AgentMemory`, in the replay database. A lost file wakes the agent. |
+| Keep the score of each agent's last proof | [usage: Trust velocity][usage] | `AgentMemory`, for the next proof under the same declaration. Here a declaration covers one operation, so proofs for others are not compared. |
 | Configure every sensor feed, and authenticate and date each of its readings | [usage: Sensors][usage] | Modeled feeds that all answer now and report one level of stress |
 | Set the zone's Mass Ceiling | [usage: The zone's Mass Ceiling][usage] | `zone_mass_ceiling` in the profile |
 | Record every decision, including refusals and source outages | [evaluation: Source outages][evaluation] | `FlightRecorder`, for decisions at dispatch. `IssuanceJournal`, for every proof that was issued or refused. |

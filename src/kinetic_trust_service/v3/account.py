@@ -48,6 +48,8 @@ class Account:
     e_trust: int | float | None = None
     # E computed from live evidence for this decision.
     live_e_trust: int | float | None = None
+    # Whether the agent hibernates, by all its readings up to this one.
+    hibernating: bool | None = None
     soul_clear: bool | None = None
     soul_constraints: list[dict] = field(default_factory=list)
     # Owed to the parties outside the zone if the action is denied.
@@ -90,21 +92,33 @@ class Accounts:
             for name in affected_outside
         ]
 
-    def of(self, *, action_risk=None, classified_request=None, claims=None, core=None):
-        """Use only verified proof ``claims`` and this attempt's live ``core``."""
-        capacity = None if core is None else core.capacity
+    def reading(self, core):
+        """Return E now, if it is known, and whether every Soul gate is clear."""
         # Library still computes a bound when a measurement is missing. That bound
         # can only restrict. It is nobody's score.
-        measured = capacity is not None and capacity.capacity_known
+        measured = core.capacity is not None and core.capacity.capacity_known
+        live_e_trust = self._live_e_trust(core) if measured else None
+        return live_e_trust, core.soul.state is SoulGateState.CLEAR
+
+    def of(
+        self,
+        *,
+        action_risk=None,
+        classified_request=None,
+        claims=None,
+        core=None,
+        hibernating=None,
+    ):
+        """Use only verified proof ``claims`` and this attempt's live ``core``."""
+        live_e_trust, soul_clear = (None, None) if core is None else self.reading(core)
         return Account(
             **self._facts,
             action_risk=action_risk,
             classified_request=classified_request,
             e_trust=None if claims is None else claims["e_trust"],
-            live_e_trust=self._live_e_trust(core) if measured else None,
-            soul_clear=(
-                None if core is None else core.soul.state is SoulGateState.CLEAR
-            ),
+            live_e_trust=live_e_trust,
+            hibernating=hibernating,
+            soul_clear=soul_clear,
             soul_constraints=_soul_constraints(core),
             review_routes=self._review_routes,
             hand_back=self._hand_back,

@@ -257,11 +257,27 @@ class ReplyTests(LocalCase):
         self.assertIn("hibernates", body["message"])
         self.assertIn("minute", body["details"]["remediation"])
 
+    def test_an_agent_that_hibernates_never_hears_of_another_tier(self):
+        """Whatever refuses its action first."""
+        action = self.action("fall")
+        self.current = replace(history(), stress=0.5)
+        self.refused(action, 403, "TRUST_INSUFFICIENT", tier="hibernation")
+        self.current = history()
+        late = self.action("late")
+        self.clock.advance(6)
+        details = dict(e_trust=30, tier="hibernation")
+        self.refused(late, 403, "POLICY_VIOLATION", **details)
+        self.profile["software_requesters"] = []
+        person = self.action("person")
+        self.refused(person, 403, "POLICY_VIOLATION", **details)
+
     def test_an_agent_that_nobody_remembers_is_told_of_missing_evidence(self):
         action = self.action()
         with closing(sqlite3.connect(self.ledger)) as db, db:
             db.execute("DELETE FROM agent_dormancy")
-        _, body = self.refused(action, 403, "POLICY_VIOLATION")
+        # Its score is known, but not whether it hibernates.
+        known = dict(e_trust=30, tier=None)
+        _, body = self.refused(action, 403, "POLICY_VIOLATION", **known)
         self.assertIn("unavailable", body["message"])
 
     def test_trust_that_rose_shows_the_score_that_still_bounds_the_action(self):

@@ -36,8 +36,9 @@ integration tests. It is not a product.
 kept in a database that the target's writers do not control. A shortened or
 rebuilt history no longer matches it.
 
-**Agent memory**: What the zone keeps about one agent between two readings: its
-Hibernation state, and the score in its last proof. The local adapters keep it in
-the replay database. An agent that nobody remembers does not act.
+**Agent memory**: What the zone keeps about one agent between two readings: its recent
+readings, from which its Hibernation state follows, and the score in its last proof.
+The local adapters keep it in the replay database. An agent that nobody remembers
+does not act.
 
 If Service convenience conflicts with RFC-faithful Library semantics, Library wins and Service must change.
