@@ -43,7 +43,7 @@ from .oracle import LocalOracle
 from .providers import AFFECTED_OUTSIDE, install_sources
 from .readiness import install_readiness
 from .storage import ReplayLedger, ReportTarget, unmet_condition
-from .transport import exercise_authenticated_transport
+from .transport import exercise_authenticated_transport, unsent_fields
 
 __all__ = [
     "LocalOracle",
@@ -145,12 +145,9 @@ class PendingAction:
 
     def _send(self):
         """Evaluate over transport, which has to deliver the action and its reply."""
-        if (
-            self._carrier is not None
-            and self.invocation.geometry_body_bytes is not None
-        ):
-            # A crossing has no place for this field, so the receiver would see
-            # the real request and reserve it. Judge the substitute here instead.
+        if unsent_fields(self.invocation, cross_zone=self._carrier is not None):
+            # Without these fields the receiver would see the real request and
+            # reserve it. Judge the substitute here instead.
             return self._check_again()
         try:
             result = exercise_authenticated_transport(

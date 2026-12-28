@@ -480,6 +480,18 @@ class IssuanceRecordTests(LocalCase):
                 self.ledger = database
                 self.action()
 
+    def test_a_journal_without_one_of_its_tables_is_not_empty(self):
+        for number, table in enumerate(("issuance_record", "issued_proofs")):
+            self.ledger = self.root / f"replay-{number}.sqlite"
+            self.action(f"one-{number}")
+            with closing(sqlite3.connect(self.ledger)) as db, db:
+                db.execute(f"DROP TABLE {table}")
+            with (
+                self.subTest(missing=table),
+                self.assertRaisesRegex(RuntimeError, "Issuance journal integrity"),
+            ):
+                self.recover_issuances()
+
     def test_no_proof_is_released_without_its_record(self):
         self.ledger.write_bytes(b"not a database" * 100)
         with self.assertRaises(sqlite3.DatabaseError):
