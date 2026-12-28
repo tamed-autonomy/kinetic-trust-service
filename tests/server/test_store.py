@@ -4,6 +4,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import threading
 import unittest
 from contextlib import closing
@@ -248,6 +249,36 @@ class Transactions(StoreCase):
         self.store.shred()
         self.assertEqual(log.stat().st_size, 0)
         self.assertNotIn(secret.encode(), self.path.read_bytes())
+
+    def test_a_reader_delays_that_only_until_it_has_finished(self):
+        secret = "deleted content " * 20
+        with self.store.write() as db:
+            db.execute("INSERT INTO note VALUES (?)", (secret,))
+        files = [self.path, self.path.with_name("state.db-wal")]
+        with self.store.read() as reader:
+            reader.execute("SELECT * FROM note").fetchall()
+            with self.store.write() as db:
+                db.execute("DELETE FROM note")
+            started = time.monotonic()
+            with self.assertLogs("kinetic_trust_service.server", "WARNING"):
+                self.store.shred()
+            # Writing itself may wait longer, and nobody could write in the meantime.
+            with self.store.write() as db:
+                waits = db.execute("PRAGMA busy_timeout").fetchone()
+            self.assertEqual(waits, (5000,))
+            self.assertLess(time.monotonic() - started, 0.5)
+            self.assertTrue(any(secret.encode() in f.read_bytes() for f in files))
+        self.store.tidy()
+        self.assertFalse(any(secret.encode() in f.read_bytes() for f in files))
+
+    def test_there_is_nothing_to_tidy_without_a_deletion(self):
+        log = self.path.with_name("state.db-wal")
+        for left in (False, True):
+            with self.store.write() as db:
+                db.execute("INSERT INTO note VALUES ('one')")
+            self.store.tidy()
+            # Only the first look has a reason: how the last program ended.
+            self.assertEqual(log.stat().st_size > 0, left)
 
     def test_a_closed_store_writes_nothing(self):
         self.store.close()

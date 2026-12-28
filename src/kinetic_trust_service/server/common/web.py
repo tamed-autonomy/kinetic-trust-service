@@ -61,7 +61,7 @@ class Limits:
     running: int = 64  # and in all connections of one caller
     requests: int = 100  # in a second
     data: int = 2**20  # bytes in a second
-    frames: int = 2000  # in a second
+    frames: int = 20  # in a second, for each request that is allowed
     body: int = 2**16  # if the route has no limit of its own
     discard: int = 2**20  # read, only to answer that the body is too large
     header_bytes: int = 2**14
@@ -265,7 +265,7 @@ class _Use:
         self.running = 0
         self.requests = _Allowance(limits.requests)
         self.data = _Allowance(limits.data)
-        self.frames = _Allowance(limits.frames)
+        self.frames = _Allowance(limits.frames * limits.requests)
 
 
 class Server:
@@ -441,6 +441,7 @@ class Server:
             partial(self._begin, caller, use),
             limits=self._limits,
             frames=use.frames,
+            data=use.data,
         )
         use.connections += 1
         try:
@@ -476,7 +477,7 @@ class Server:
             if (b":method", b"HEAD") in pairs:
                 answer = replace(answer, body=b"")
 
-            async def refuse(body, size):
+            async def refuse(body):
                 return answer
 
             return 0, refuse
@@ -570,37 +571,38 @@ class Server:
             received_at=received_at,
         )
 
-    async def _respond(self, route, request, use, body, size):
+    async def _respond(self, route, request, use, body):
         """Answer a request that was admitted, now that its body is over."""
         try:
-            self._check_body(route, request, use, body, size)
+            self._check_body(route, request, use, body)
         except Refusal as refusal:
             return self._refuse(refusal, request.request_id)
         use.running += 1
         handler = asyncio.create_task(
-            self._handle(route, replace(request, body=body), use)
+            self._handle(route, replace(request, body=body.raw), use)
         )
         self._handlers.add(handler)
         handler.add_done_callback(self._handlers.discard)
         # A lost connection cancels this method, but not what the handler does.
         return await asyncio.shield(handler)
 
-    def _check_body(self, route, request, use, body, size):
-        if body is None:
+    def _check_body(self, route, request, use, body):
+        if body.refused or use.running >= self._limits.running:
+            raise _too_much()
+        if body.late:
             raise Refusal(408, "REQUEST_TIMEOUT", "The body did not arrive in time")
-        if len(body) != size:
+        if len(body.raw) != body.size:
             raise Refusal(
                 413,
                 "PAYLOAD_TOO_LARGE",
                 "The body is too large",
                 {"limit": route.body or self._limits.body},
             )
-        if request.headers.get("content-length", str(size)) != str(size):
+        size = str(body.size)
+        if request.headers.get("content-length", size) != size:
             raise Refusal(400, "BAD_REQUEST", "The body has another length")
-        if route.empty and body:
+        if route.empty and body.raw:
             raise Refusal(400, "BAD_REQUEST", "This request takes no body")
-        if use.running >= self._limits.running or not use.data.take(size):
-            raise _too_much()
 
     async def _handle(self, route, request, use):
         """Return the answer of the handler, or a whole answer about its error."""

@@ -1,9 +1,14 @@
 """Calls from one program to another: whom it reaches, and what can go wrong."""
 
 import asyncio
+import gc
 import time
 from datetime import timedelta
 from unittest.mock import patch
+
+from h2.config import H2Configuration
+from h2.connection import H2Connection
+from h2.events import RequestReceived
 
 from kinetic_trust_service.server.common.client import CallFailed, Client
 from kinetic_trust_service.server.common.web import Limits, Refusal, Route
@@ -12,6 +17,8 @@ from .test_program import ProgramCase
 from .test_web import WebCase, json_response, revocations
 
 ORACLE = "oracle:zone:test:oracle-1"
+# The two bytes {} as the whole body of the first request.
+DATA = b"\0\0\x02\0\x01\0\0\0\x01{}"
 
 
 class ClientCase(WebCase):
@@ -34,12 +41,16 @@ class ClientCase(WebCase):
         async def large(request):
             return json_response({"text": "x" * 5000})
 
+        async def huge(request):
+            return json_response({"text": "x" * 3_000_000})
+
         self.routes = [
             Route("GET", "/note", note),
             Route("POST", "/note", note),
             Route("GET", "/refuse", refuse),
             Route("GET", "/slow", slow),
             Route("GET", "/large", large),
+            Route("GET", "/huge", huge),
         ]
         self.pep = self.zone.issue("pep", "pep-1")
 
@@ -144,6 +155,27 @@ class WrongServer(ClientCase):
         await self.assertFails(client.ask("GET", "/note"), "not valid")
         self.assertEqual(len(self.seen), 1)
 
+    async def test_many_calls_after_a_new_certificate_share_one_connection(self):
+        first = await self.serve(self.routes)
+        client = self.client(first)
+        await client.ask("GET", "/note")
+        self.zone.revoke(self.oracle)
+        await first.stop()
+        second = await self.serve(
+            self.routes,
+            identity=self.zone.issue("oracle", "oracle-1"),
+            port=first.port,
+        )
+        for _ in range(3):
+            replies = await asyncio.gather(
+                *(client.ask("GET", "/slow") for _ in range(5))
+            )
+            self.assertEqual({reply.status for reply in replies}, {200})
+            self.assertEqual(len(second._connections), 1)
+        await client.close()
+        await asyncio.sleep(0.1)
+        self.assertEqual(len(second._connections), 0)
+
     async def test_nobody_can_tell_who_is_revoked(self):
         client = self.client(await self.serve(self.routes))
         self.pep.revoked.unlink()
@@ -173,6 +205,34 @@ class NoAnswer(ClientCase):
         server.port = server.sockets[0].getsockname()[1]
         await self.assertFails(self.client(server).ask("GET", "/note"))
 
+    async def test_a_handshake_without_an_answer_leaves_nothing_open(self):
+        ended = asyncio.Event()
+
+        async def listen(reader, writer):
+            await reader.read()
+            writer.close()
+            ended.set()
+
+        server = await asyncio.start_server(listen, "127.0.0.1", 0)
+        self.addCleanup(server.close)
+        server.port = server.sockets[0].getsockname()[1]
+        client = self.client(server, seconds=0.1)
+        gc.disable()  # It would close the connection some time later.
+        self.addCleanup(gc.enable)
+        await self.assertFails(client.ask("GET", "/note"), "in time")
+        await asyncio.wait_for(ended.wait(), 1)
+
+    async def test_a_closed_client_ends_its_calls(self):
+        server = await self.serve(self.routes)
+        client = self.client(server)
+        slow = asyncio.create_task(client.ask("GET", "/slow"))
+        await asyncio.sleep(0.1)
+        await client.close()
+        await self.assertFails(slow)
+        await self.assertFails(client.ask("GET", "/note"), "closed")
+        await asyncio.sleep(0.1)
+        self.assertEqual(len(server._connections), 0)
+
     async def test_an_answer_that_comes_too_late(self):
         client = self.client(await self.serve(self.routes), seconds=0.1)
         started = time.monotonic()
@@ -185,6 +245,94 @@ class NoAnswer(ClientCase):
         client = self.client(await self.serve(self.routes), limit=4000)
         await self.assertFails(client.ask("GET", "/large"), "large")
         self.assertEqual((await client.ask("GET", "/note")).status, 200)
+
+    async def test_abandoned_answers_do_not_block_the_next_ones(self):
+        """HTTP/2 counts what was not read, for all calls of a connection."""
+        server = await self.serve(self.routes)
+        client = self.client(server, limit=1_000_000, seconds=1)
+        slow = asyncio.create_task(client.ask("GET", "/slow", seconds=3))
+        for _ in range(8):
+            await self.assertFails(client.ask("GET", "/huge"), "large")
+            self.assertEqual((await client.ask("GET", "/note")).status, 200)
+        # The others go on where they began, and then the connection ends.
+        self.assertEqual((await slow).status, 200)
+        await asyncio.sleep(0.1)
+        self.assertEqual(len(server._connections), 1)
+        await client.close()
+        await asyncio.sleep(0.1)
+        self.assertEqual(len(server._connections), 0)
+
+    async def test_calls_that_fail_later_leave_the_new_connection_alone(self):
+        server = await self.serve(self.routes)
+        client = self.client(server)
+        await client.ask("GET", "/note")
+        first = asyncio.create_task(client.ask("GET", "/slow", seconds=0.05))
+        second = asyncio.create_task(client.ask("GET", "/slow", seconds=0.15))
+        await self.assertFails(first)
+        await client.ask("GET", "/note")
+        new = client._line
+        await self.assertFails(second)
+        await client.ask("GET", "/note")
+        self.assertIs(client._line, new)
+
+    async def test_nothing_is_sent_more_than_twice(self):
+        client = self.client(await self.serve(self.routes))
+        await client.ask("GET", "/note")
+        sent = []
+
+        async def fail(*arguments):
+            sent.append(arguments)
+            raise CallFailed("too often") if len(sent) > 5 else OSError
+
+        with patch.object(client, "_send", fail):
+            await self.assertFails(client.ask("GET", "/note"), "OSError")
+        self.assertEqual(len(sent), 2)
+
+    async def test_an_answer_that_breaks_the_rules_of_http(self):
+        """Three packages take part in a call, and each has errors of its own."""
+
+        def answer(status, length):
+            async def talk(reader, writer):
+                h2 = H2Connection(
+                    H2Configuration(
+                        client_side=False,
+                        validate_outbound_headers=False,
+                        normalize_outbound_headers=False,
+                    )
+                )
+                h2.initiate_connection()
+                while data := await reader.read(2**16):
+                    for event in h2.receive_data(data):
+                        if isinstance(event, RequestReceived):
+                            headers = [(":status", status), ("content-length", length)]
+                            h2.send_headers(1, headers)
+                            writer.write(h2.data_to_send())
+                            await asyncio.sleep(0.05)
+                            writer.write(DATA)
+                    writer.write(h2.data_to_send())
+                writer.close()
+
+            return talk
+
+        for status, length, works in (
+            ("200", "2", True),
+            ("200", "10", False),
+            ("abc", "2", False),
+        ):
+            server = await asyncio.start_server(
+                answer(status, length),
+                "127.0.0.1",
+                0,
+                ssl=self.oracle.context(server=True),
+            )
+            self.addCleanup(server.close)
+            server.port = server.sockets[0].getsockname()[1]
+            call = self.client(server).ask("GET", "/note")
+            with self.subTest(status=status, length=length):
+                if works:
+                    self.assertEqual((await call).body, b"{}")
+                else:
+                    await self.assertFails(call, "Error")
 
     async def test_an_answer_that_is_no_json_object(self):
         client = self.client(await self.serve(self.routes))
