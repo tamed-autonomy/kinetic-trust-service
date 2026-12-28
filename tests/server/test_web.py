@@ -639,6 +639,14 @@ class Limited(WebCase):
         await frames.receive(0.2)
         self.assertEqual(frames.status(3), "200")
 
+    async def test_small_pieces_are_sent_at_once(self):
+        """Otherwise Linux keeps the second one back until the caller confirms."""
+        server = await self.serve()
+        await self.frames()
+        (connection,) = server._connections.values()
+        found = connection._writer.get_extra_info("socket")
+        self.assertTrue(found.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY))
+
     async def test_half_a_body_never_reaches_a_handler(self):
         calls = []
 
