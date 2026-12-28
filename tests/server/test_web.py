@@ -11,7 +11,10 @@ from unittest.mock import patch
 
 import httpx
 
-from kinetic_trust_service.server.common.certificates import CertificateRefused
+from kinetic_trust_service.server.common.certificates import (
+    CertificateRefused,
+    Revocations,
+)
 from kinetic_trust_service.server.common.web import (
     Limits,
     Refusal,
@@ -35,6 +38,10 @@ def client_for(identity, *, http2=True, timeout=10):
         # Without this, httpx opens one connection for each parallel request.
         limits=httpx.Limits(max_connections=1),
     )
+
+
+def revocations(identity):
+    return Revocations(identity.revoked, identity.authority)
 
 
 async def who(request):
@@ -81,6 +88,7 @@ class WebCase(unittest.IsolatedAsyncioTestCase):
                 *routes,
             ],
             identity=identity or self.oracle,
+            revocations=revocations(identity or self.oracle),
             limits=limits or self.limits,
             **more,
         )
@@ -238,6 +246,15 @@ class Identification(WebCase):
         client = await self.client(brief)
         self.assertEqual((await client.get(self.url + "/who")).status_code, 200)
         await asyncio.sleep(max(0, end - time.time()) + 0.01)
+        self.assertError(await client.get(self.url + "/who"), 401, "AUTH_INVALID")
+
+    async def test_the_server_can_take_its_time_from_elsewhere(self):
+        """A clock that was set back must not revive an old certificate."""
+        now = int(time.time())
+        await self.serve(now=lambda: now)
+        client = await self.client()
+        self.assertEqual((await client.get(self.url + "/who")).status_code, 200)
+        now = self.agent.caller().expires_at
         self.assertError(await client.get(self.url + "/who"), 401, "AUTH_INVALID")
 
     async def test_nobody_gets_in_without_a_list_of_revoked_certificates(self):
@@ -916,7 +933,9 @@ class Stopping(WebCase):
         with socket.socket() as taken:
             taken.bind(("127.0.0.1", 0))
             taken.listen()
-            server = Server([], identity=self.oracle)
+            server = Server(
+                [], identity=self.oracle, revocations=revocations(self.oracle)
+            )
             with self.assertRaises(OSError):
                 await server.start("127.0.0.1", taken.getsockname()[1])
             await server.stop()

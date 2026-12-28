@@ -3,10 +3,12 @@
 import os
 import stat
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 __all__ = [
     "FileRefused",
+    "check_private",
     "read_private",
     "read_public",
     "write_private",
@@ -32,7 +34,8 @@ def _check_directory(path):
         raise FileRefused(f"{path.parent}: other users can write this directory")
 
 
-def _read(path, limit, forbidden, *, own):
+@contextmanager
+def _opened(path, forbidden, *, own):
     path = Path(path)
     _check_directory(path)
     try:
@@ -48,13 +51,24 @@ def _read(path, limit, forbidden, *, own):
             raise FileRefused(f"{path}: other users have access to this file")
         if own and found.st_uid != os.geteuid():
             raise FileRefused(f"{path}: this file belongs to another user")
-        with open(handle, "rb", closefd=False) as stream:
-            raw = stream.read(limit + 1)
+        yield handle
     finally:
         os.close(handle)
+
+
+def _read(path, limit, forbidden, *, own):
+    with _opened(path, forbidden, own=own) as handle:
+        with open(handle, "rb", closefd=False) as stream:
+            raw = stream.read(limit + 1)
     if len(raw) > limit:
         raise FileRefused(f"{path}: too large")
     return raw
+
+
+def check_private(path):
+    """Refuse a file that another user could open, or could have made."""
+    with _opened(path, _OTHERS, own=True):
+        pass
 
 
 def read_private(path, *, limit=_LIMIT):

@@ -1,0 +1,173 @@
+"""The database of one program: one SQLite file that nobody else opens."""
+
+import fcntl
+import os
+import sqlite3
+from contextlib import closing, contextmanager
+from pathlib import Path
+from threading import Lock
+
+from .files import check_private, write_private
+
+__all__ = ["Store", "StoreRefused"]
+
+_BASE = (
+    "CREATE TABLE owner (ktp_id TEXT NOT NULL)",
+    """CREATE TABLE floors (
+        name TEXT PRIMARY KEY,
+        value INTEGER NOT NULL,
+        digest TEXT NOT NULL
+    ) WITHOUT ROWID""",
+)
+_SETTINGS = (
+    "PRAGMA foreign_keys = ON",
+    # What is deleted is also overwritten.
+    "PRAGMA secure_delete = ON",
+    # A commit returns only when the disk has it. macOS needs both settings.
+    "PRAGMA synchronous = FULL",
+    "PRAGMA fullfsync = ON",
+)
+
+
+class StoreRefused(Exception):
+    """The database is damaged, in use, or not the one this program needs."""
+
+
+@contextmanager
+def _transaction(db, begin):
+    db.execute(begin)
+    try:
+        yield db
+        db.execute("COMMIT")
+    except BaseException:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+
+
+def _connect(path, mode):
+    db = sqlite3.connect(
+        f"{path.absolute().as_uri()}?mode={mode}",
+        uri=True,
+        isolation_level=None,
+        check_same_thread=False,
+    )
+    try:
+        for setting in _SETTINGS:
+            db.execute(setting)
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
+class Store:
+    """Open the file of ``owner`` and bring its tables up to date.
+
+    Each upgrade is a tuple of SQL statements. The file remembers how many it has,
+    so an upgrade never changes once a program has used it.
+    """
+
+    def __init__(self, path, *, owner, upgrades):
+        self._path = Path(path)
+        self._lock = Lock()
+        check_private(self._path)
+        self._held = self._hold()
+        self._db = None
+        try:
+            self._db = _connect(self._path, "rw")
+            self._check(owner, len(upgrades))
+            self._upgrade(upgrades)
+            # Readers then never wait for a writer, nor a writer for them.
+            self._db.execute("PRAGMA journal_mode = WAL")
+        except BaseException as error:
+            self.close()
+            if isinstance(error, sqlite3.Error):
+                raise StoreRefused(f"{self._path}: {error}") from None
+            raise
+
+    @classmethod
+    def create(cls, path, *, owner, upgrades):
+        """Make a new file. A program never does this by itself.
+
+        A program that lost its file must not start with an empty one: it would
+        forget every request that was used and every agent that may not act.
+        """
+        path = Path(path)
+        write_private(path, b"")
+        with closing(_connect(path, "rw")) as db, _transaction(db, "BEGIN IMMEDIATE"):
+            for statement in _BASE:
+                db.execute(statement)
+            db.execute("INSERT INTO owner VALUES (?)", (owner,))
+        cls(path, owner=owner, upgrades=upgrades).close()
+
+    def _hold(self):
+        """Keep a second program out for as long as this one lives."""
+        path = self._path.with_name(self._path.name + ".lock")
+        handle = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(handle)
+            raise StoreRefused(f"{self._path}: the program runs already") from None
+        return handle
+
+    def _value(self, query):
+        return self._db.execute(query).fetchone()[0]
+
+    def _check(self, owner, known):
+        if self._value("PRAGMA quick_check") != "ok":
+            raise StoreRefused(f"{self._path}: the database is damaged")
+        found = self._value("SELECT ktp_id FROM owner")
+        if found != owner:
+            raise StoreRefused(f"{self._path}: this belongs to {found}")
+        if self._value("PRAGMA user_version") > known:
+            raise StoreRefused(f"{self._path}: a newer program wrote this")
+
+    def _upgrade(self, upgrades):
+        done = self._value("PRAGMA user_version")
+        for number, statements in enumerate(upgrades[done:], done + 1):
+            with _transaction(self._db, "BEGIN IMMEDIATE"):
+                for statement in statements:
+                    self._db.execute(statement)
+                self._db.execute(f"PRAGMA user_version = {number}")
+
+    @contextmanager
+    def write(self):
+        """Lend the only connection that can write. All of it counts, or nothing."""
+        with self._lock, _transaction(self._db, "BEGIN IMMEDIATE") as db:
+            yield db
+
+    @contextmanager
+    def read(self):
+        """Lend a connection that shows one moment and cannot write."""
+        with closing(_connect(self._path, "ro")) as db, _transaction(db, "BEGIN"):
+            yield db
+
+    def floor(self, name):
+        """Return the highest number that this program has seen, and its digest."""
+        with self.read() as db:
+            found = db.execute(
+                "SELECT value, digest FROM floors WHERE name = ?", (name,)
+            ).fetchone()
+        return found or (0, "")
+
+    def raise_floor(self, name, value, digest=""):
+        """Remember a number, unless a higher one is known."""
+        with self.write() as db:
+            db.execute(
+                """INSERT INTO floors VALUES (?, ?, ?)
+                   ON CONFLICT (name) DO UPDATE
+                   SET value = excluded.value, digest = excluded.digest
+                   WHERE excluded.value > value""",
+                (name, value, digest),
+            )
+
+    def close(self):
+        """Write no more, and let another program open the file."""
+        with self._lock:
+            if self._db is not None:
+                self._db.close()
+            if self._held is not None:
+                os.close(self._held)
+                self._held = None

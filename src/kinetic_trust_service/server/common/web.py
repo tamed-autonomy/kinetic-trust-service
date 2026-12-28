@@ -34,7 +34,6 @@ except ImportError as error:
 from .certificates import (
     Caller,
     CertificateRefused,
-    Revocations,
     RevocationsUnavailable,
     read_caller,
 )
@@ -252,10 +251,19 @@ class Server:
     """Serve ``routes`` to callers with a certificate of the zone.
 
     Every reply has ``headers`` besides its own. A handler always runs to its end,
-    even if the caller hangs up.
+    even if the caller hangs up. ``now`` tells when a certificate has expired.
     """
 
-    def __init__(self, routes, *, identity, limits=Limits(), headers=None):
+    def __init__(
+        self,
+        routes,
+        *,
+        identity,
+        revocations,
+        limits=Limits(),
+        headers=None,
+        now=lambda: int(time.time()),
+    ):
         self._routes = []
         for route in routes:
             if any(_overlap(route, other) for other in self._routes):
@@ -264,7 +272,8 @@ class Server:
         self._limits = limits
         self._zone = identity.zone
         self._context = identity.context(server=True)
-        self._revocations = Revocations(identity.revoked, identity.authority)
+        self._revocations = revocations
+        self._now = now
         self._fixed = {**(headers or {}), "X-KTP-Zone-ID": identity.zone}
         self._open = Counter()
         self._allowances = {}
@@ -481,7 +490,7 @@ class Server:
                 "Too many requests",
                 headers={"Retry-After": "1"},
             )
-        now = int(time.time())
+        now = self._now()
         try:
             revoked = self._revocations.contains(caller.serial, now)
         except RevocationsUnavailable:

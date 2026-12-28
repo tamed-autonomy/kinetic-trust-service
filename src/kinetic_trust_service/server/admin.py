@@ -2,6 +2,7 @@
 
 import argparse
 import getpass
+import json
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -11,7 +12,17 @@ from .common.certificates import (
     Authority,
     CertificateRefused,
     create_request,
+    read_authority,
 )
+from .common.declaration import (
+    DeclarationRefused,
+    create_operator_key,
+    load_declaration,
+    open_operator_key,
+    read_operator_key,
+    sign_declaration,
+)
+from .common.documents import read_object
 from .common.files import FileRefused, read_private, read_public, write_public
 from .common.sealed import SealRefused, create_secret, load_secret
 
@@ -43,6 +54,7 @@ def _ends(certificate):
 def _zone_create(options):
     passphrase = _passphrase(options, "New zone passphrase", twice=True)
     authority = Authority.create(options.directory, options.zone, passphrase)
+    create_operator_key(options.directory, passphrase)
     print(
         f"Created {authority.zone}. Its authority ends {_ends(authority.certificate)}."
     )
@@ -53,6 +65,58 @@ def _zone_renew(options):
     authority.renew()
     print(f"The authority now ends {_ends(authority.certificate)}.")
     print("Restart every program, so that it reads the new certificate.")
+
+
+def _current(directory):
+    """Return the declaration that counts now, or None."""
+    path = directory / "declaration.json"
+    if not path.exists():
+        return None
+    return load_declaration(read_public(path), read_operator_key(directory)[0])
+
+
+def _declaration_draft(options):
+    zone, authority = read_authority(options.directory / "authority.pem")
+    current = _current(options.directory)
+    if current is not None:
+        body = {**current.body, "version": current.version + 1}
+    else:
+        body = {
+            "zone": zone,
+            "version": 1,
+            "authority": authority,
+            "programs": {
+                kind: {
+                    "name": f"{kind}-1",
+                    "listen": "127.0.0.1",
+                    "host": "localhost",
+                    "port": port,
+                }
+                for kind, port in (("oracle", 8443), ("pep", 8445), ("recorder", 8447))
+            },
+            "time_servers": [],
+            "limits": {"connections": 8, "requests": 100},
+        }
+    print(json.dumps(body, indent=2))
+
+
+def _declaration_sign(options):
+    try:
+        body = read_object(read_public(options.body))
+    except ValueError as error:
+        raise _Mistake(f"{options.body}: {error}") from None
+    key = open_operator_key(options.directory, _passphrase(options, "Zone passphrase"))
+    raw = sign_declaration(body, key)
+    zone, authority = read_authority(options.directory / "authority.pem")
+    if body["zone"] != zone:
+        raise _Mistake(f"zone: this directory belongs to {zone}")
+    if body["authority"] != authority:
+        raise _Mistake(f"authority: the zone's own is {authority}")
+    current = _current(options.directory)
+    if current is not None and body["version"] <= current.version:
+        raise _Mistake(f"version: needs to be higher than {current.version}")
+    write_public(options.directory / "declaration.json", raw, replace=True)
+    print(f"Signed version {body['version']}. Restart every program to use it.")
 
 
 def _secret_create(options):
@@ -125,6 +189,18 @@ def _parser():
     found = command(zone, "renew", _zone_renew, "Give the authority another year")
     found.add_argument("directory", type=Path)
 
+    declaration = subject("declaration", "What the operator decides for the zone")
+    found = command(
+        declaration,
+        "draft",
+        _declaration_draft,
+        "Print the next declaration, to be edited and signed",
+    )
+    found.add_argument("directory", type=Path, help="the zone's directory")
+    found = command(declaration, "sign", _declaration_sign, "Sign and publish one")
+    found.add_argument("directory", type=Path, help="the zone's directory")
+    found.add_argument("body", type=Path, help="the edited draft")
+
     secret = subject("secret", "The secret that opens a program's other files")
     found = command(secret, "create", _secret_create, "Make a new random secret")
     found.add_argument("file", type=Path)
@@ -169,7 +245,13 @@ def main(arguments=None):
     options = _parser().parse_args(arguments)
     try:
         options.run(options)
-    except (CertificateRefused, FileRefused, SealRefused, _Mistake) as error:
+    except (
+        CertificateRefused,
+        DeclarationRefused,
+        FileRefused,
+        SealRefused,
+        _Mistake,
+    ) as error:
         print(f"ktp-admin: {error}", file=sys.stderr)
         return 1
     except OSError as error:

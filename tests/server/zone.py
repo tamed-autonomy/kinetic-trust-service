@@ -1,5 +1,6 @@
-"""A zone made fresh for one test: its authority, and its certificates."""
+"""A zone made fresh for one test: its authority, its declaration, its programs."""
 
+import socket
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -8,13 +9,26 @@ from kinetic_trust_service.server.common.certificates import (
     Authority,
     Identity,
     create_request,
+    read_authority,
+)
+from kinetic_trust_service.server.common.declaration import (
+    create_operator_key,
+    open_operator_key,
+    sign_declaration,
 )
 from kinetic_trust_service.server.common.files import write_public
+from kinetic_trust_service.server.common.program import create_program
 
 ZONE = "zone:test"
 AGENT = "agent:guarantor:7gen:optimized:a1b2c3d4"
 PASSPHRASE = "a passphrase for tests"
 SECRET = bytes(range(32))
+
+
+def free_port():
+    with socket.socket() as found:
+        found.bind(("127.0.0.1", 0))
+        return found.getsockname()[1]
 
 
 class Zone:
@@ -60,3 +74,43 @@ class Zone:
 
     def revoke(self, identity):
         self.authority.revoke(identity.certificate.read_bytes(), now=datetime.now(UTC))
+
+    def declare(self, version=1, **changes):
+        """Sign a declaration and put it where every program looks. Return its body."""
+        if not (self.directory / "operator.pem").exists():
+            create_operator_key(self.directory, PASSPHRASE)
+        body = {
+            "zone": self.zone,
+            "version": version,
+            "authority": read_authority(self.directory / "authority.pem")[1],
+            "programs": {
+                kind: {
+                    "name": f"{kind}-1",
+                    "listen": "127.0.0.1",
+                    "host": "localhost",
+                    "port": free_port(),
+                }
+                for kind in ("oracle", "pep", "recorder")
+            },
+            "time_servers": [],
+            "limits": {"connections": 8, "requests": 100},
+            **changes,
+        }
+        write_public(
+            self.directory / "declaration.json",
+            sign_declaration(body, open_operator_key(self.directory, PASSPHRASE)),
+            replace=True,
+        )
+        return body
+
+    def program(self, kind, *, name=None, upgrades=()):
+        """Make the files of a new program, with its certificate. Return where."""
+        self._count += 1
+        home = self.home / f"{kind}-{self._count}"
+        name = name or f"{kind}-1"
+        create_program(home, self.directory, kind=kind, name=name, upgrades=upgrades)
+        raw = self.authority.issue(
+            (home / "tls.csr").read_bytes(), kind=kind, name=name, hosts=("localhost",)
+        )
+        write_public(home / "tls.pem", raw)
+        return home

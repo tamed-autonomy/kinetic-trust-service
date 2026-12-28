@@ -37,7 +37,10 @@ __all__ = [
     "Identity",
     "Revocations",
     "RevocationsUnavailable",
+    "check_component",
+    "component_id",
     "create_request",
+    "read_authority",
     "read_caller",
 ]
 
@@ -46,9 +49,9 @@ KINDS = SERVERS | {"agent", "sensor", "operator", "auditor"}
 # KTP-TRANSPORT: at most one year.
 LONGEST = timedelta(days=365)
 
-_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
-_ZONE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,63}")
-_HOST = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
+NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+ZONE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,63}")
+HOST = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
 _PEM = serialization.Encoding.PEM
 _DER = serialization.Encoding.DER
 _PURPOSE = "zone-authority"
@@ -74,7 +77,7 @@ class Caller:
     expires_at: int
 
 
-def _identifier(kind, zone, name):
+def component_id(kind, zone, name):
     return f"{kind}:{zone}:{name}"
 
 
@@ -100,12 +103,12 @@ def read_caller(raw, zone):
         raise CertificateRefused("the certificate has another form")
     if organization != zone:
         raise CertificateRefused("the certificate belongs to another zone")
-    if kind not in KINDS or not _NAME.fullmatch(name):
+    if kind not in KINDS or not NAME.fullmatch(name):
         raise CertificateRefused("the certificate names an unknown component")
     ktp_id = names[0].removeprefix("ktp:")
     if kind == "agent":
         _check_agent(ktp_id)
-    elif ktp_id != _identifier(kind, zone, name):
+    elif ktp_id != component_id(kind, zone, name):
         raise CertificateRefused("the certificate names two components")
     return Caller(
         kind=kind,
@@ -129,6 +132,19 @@ def _read_authority(path):
         return x509.load_pem_x509_certificate(read_public(path))
     except ValueError:
         raise CertificateRefused(f"{path}: this is not a certificate") from None
+
+
+def read_authority(path):
+    """Return the zone that this authority certifies, and the digest of its key.
+
+    The digest stays the same when the authority is renewed.
+    """
+    certificate = _read_authority(path)
+    (zone,) = certificate.subject.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)
+    public = certificate.public_key().public_bytes(
+        _DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    return zone.value, "sha256:" + hashlib.sha256(public).hexdigest()
 
 
 def _password(secret):
@@ -270,12 +286,16 @@ def _whole_seconds(moment):
     return moment.astimezone(UTC).replace(microsecond=0)
 
 
+def check_component(kind, name, *, kinds=KINDS):
+    if kind not in kinds:
+        raise CertificateRefused(f"kind: use one of {', '.join(sorted(kinds))}")
+    if type(name) is not str or not NAME.fullmatch(name):
+        raise CertificateRefused("name: use up to 63 of a-z, 0-9 and -")
+
+
 def _alternative_names(kind, zone, name, hosts, identifier):
     """Check what the operator wants to certify, and return its names."""
-    if kind not in KINDS:
-        raise CertificateRefused(f"kind: use one of {', '.join(sorted(KINDS))}")
-    if type(name) is not str or not _NAME.fullmatch(name):
-        raise CertificateRefused("name: use up to 63 of a-z, 0-9 and -")
+    check_component(kind, name)
     if (kind == "agent") != (identifier is not None):
         raise CertificateRefused("identifier: an agent needs one, and nobody else")
     if (kind in SERVERS) != bool(hosts):
@@ -284,14 +304,14 @@ def _alternative_names(kind, zone, name, hosts, identifier):
         _check_agent(identifier)
     names = [
         x509.UniformResourceIdentifier(
-            "ktp:" + (identifier or _identifier(kind, zone, name))
+            "ktp:" + (identifier or component_id(kind, zone, name))
         )
     ]
     for host in hosts:
         try:
             names.append(x509.IPAddress(ipaddress.ip_address(host)))
         except ValueError:
-            if not _HOST.fullmatch(host):
+            if not HOST.fullmatch(host):
                 raise CertificateRefused("host: use a plain name or address") from None
             names.append(x509.DNSName(host))
     return names
@@ -313,7 +333,7 @@ class Authority:
     @classmethod
     def create(cls, directory, zone, passphrase, *, now=None):
         """Make the authority of a new zone."""
-        if type(zone) is not str or not _ZONE.fullmatch(zone):
+        if type(zone) is not str or not ZONE.fullmatch(zone):
             raise CertificateRefused("zone: use up to 64 of A-Z, a-z, 0-9 and :._-")
         directory = Path(directory)
         key = ec.generate_private_key(ec.SECP256R1())
