@@ -231,6 +231,17 @@ class Admin(Commands, unittest.TestCase):
         again = json.loads(self.do("declaration", "draft", self.zone, answers=()))
         self.assertEqual(again, {**body, "version": 3})
 
+    def test_a_short_time_for_soul_vetoes_is_pointed_out(self):
+        """KTP-AUDIT asks for seven years, unless the law says something else."""
+        body = self.declared_zone()
+        draft = self.home / "draft.json"
+        words = ("declaration", "sign", self.zone, draft)
+        for version, days, said in ((2, 2556, True), (3, 2557, False)):
+            body["records"]["kept"]["soul_veto"]["days"] = days
+            draft.write_text(json.dumps({**body, "version": version}))
+            printed = self.do(*words, answers=(PASSPHRASE,))
+            self.assertEqual("seven years" in printed, said)
+
     def test_changed_rules_are_signed_only_with_a_new_version(self):
         self.declared_zone()
         draft = self.home / "draft.json"
@@ -449,6 +460,7 @@ class KeepingRecords(Commands, RecorderCase):
         (hold,) = self.recorder.retention.holds()
         self.assertIn(hold["hold_id"], printed)
         self.assertIn("0 records", printed)
+        self.assertRegex(printed, r"record fr-\S+, number \d+")
         self.assertEqual(
             {name: hold[name] for name in ("agent_id", "record_type", "start", "end")},
             {
@@ -461,7 +473,9 @@ class KeepingRecords(Commands, RecorderCase):
         self.assertEqual(hold["by"], "operator:zone:test:robin")
         printed = await self.command(self.do, "hold", "list")
         for text in (
-            hold["hold_id"], "agent:a", "soul_veto", self.day(90), self.day(30),
+            hold["hold_id"], "agent:a", "soul_veto", self.day(30),
+            # The last day is a whole one.
+            f"ends_at: {self.day(90)}T23:59:59.999Z",
             "Court order 12", "A dispute", "The head of audit",
         ):  # fmt: skip
             self.assertIn(text, printed)

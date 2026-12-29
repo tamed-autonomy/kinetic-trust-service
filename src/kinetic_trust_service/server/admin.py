@@ -41,6 +41,8 @@ from .common.versions import SOFTWARE
 
 __all__ = ["main"]
 
+_SEVEN_YEARS = 2557  # days, with two leap days
+
 
 def _open(options):
     return Authority.open(options.directory, ask_passphrase(options, "Zone passphrase"))
@@ -133,6 +135,11 @@ def _declaration_sign(options):
         declared.check_floors(current.editions.get)
     write_public(options.directory / "declaration.json", raw, replace=True)
     print(f"Signed version {body['version']}. Restart every program to use it.")
+    if body["records"]["kept"]["soul_veto"]["days"] < _SEVEN_YEARS:
+        print(
+            "Look at records.kept.soul_veto: KTP-AUDIT wants seven years, unless the "
+            "law says something else."
+        )
 
 
 def _secret_create(options):
@@ -246,9 +253,9 @@ def _key_revoke(options):
     print(f"Revoked {options.key}.")
 
 
-def _time(text):
-    """Take a day as its first moment in UTC."""
-    return text if "T" in text else f"{text}T00:00:00.000Z"
+def _time(text, moment="00:00:00.000"):
+    """Take a day as its first moment in UTC, or as another one."""
+    return text if "T" in text else f"{text}T{moment}Z"
 
 
 def _hold_place(options):
@@ -256,11 +263,15 @@ def _hold_place(options):
         name: getattr(options, name)
         for name in ("agent_id", "record_type", "authority", "reason", "reviewer")
     }
-    for name in ("start", "end", "review_at", "ends_at"):
+    for name in ("start", "end", "review_at"):
         value = getattr(options, name)
         given[name] = None if value is None else _time(value)
+    # The last day is a whole one.
+    given["ends_at"] = _time(options.ends_at, "23:59:59.999")
     hold = _ask(options, "POST", "/v1/flight-recorder/holds", given)
+    receipt = hold["receipt"]
     print(f"{hold['hold_id']} keeps {hold['records']} records, and new ones that fit.")
+    print(f"See record {receipt['record_id']}, number {receipt['chain_position']}.")
 
 
 def _hold_list(options):
@@ -426,7 +437,7 @@ def _parser():
     found.add_argument("--reviewer", required=True, help="who looks at it again")
     found.add_argument("--review", dest="review_at", required=True, help="when")
     found.add_argument(
-        "--until", dest="ends_at", required=True, help="when it ends by itself"
+        "--until", dest="ends_at", required=True, help="the last day of the hold"
     )
     hold_command("list", _hold_list, "Show the holds that count now")
     found = hold_command("end", _hold_end, "End one")

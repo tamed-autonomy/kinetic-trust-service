@@ -9,10 +9,8 @@ import json
 import logging
 import re
 
-import rfc8785
-
 from .client import CallFailed
-from .records import LARGEST_RECORD, check_record, new_record
+from .records import new_record, pack_record
 
 __all__ = ["OUTBOX_TABLES", "Outbox"]
 
@@ -61,10 +59,7 @@ class Outbox:
 
     def put(self, db, record):
         """Add a record in the transaction ``db``, or raise ValueError."""
-        check_record(record)
-        raw = rfc8785.dumps(record)
-        if len(raw) > LARGEST_RECORD:
-            raise ValueError("this record is too large")
+        _, raw = pack_record(record)
         db.execute("INSERT INTO outbox (at, raw) VALUES (?, ?)", (self._now(), raw))
 
     def announce(self, content):
@@ -73,7 +68,8 @@ class Outbox:
             record = new_record("system_event", at=self._now(), content=content)
             with self._store.write() as db:
                 self.put(db, record)
-            self._start = record["record_id"]
+                # The recorder can confirm it as soon as it is stored.
+                self._start = record["record_id"]
 
     def problem(self):
         """Say why nothing more may happen in this program, or return None."""
@@ -125,11 +121,11 @@ class Outbox:
         try:
             # The recorder knows a record that comes twice.
             reply = await client.ask("POST", _PATH, record, headers=headers, again=True)
+            code = None if reply.status == 202 else reply.code()
             answer = reply.json()
         except CallFailed as error:
             return self._failed(str(error))
-        if reply.status != 202:
-            code = reply.code()
+        if code is not None:
             if code in _FINAL:
                 self._final = code
             return self._failed(code)

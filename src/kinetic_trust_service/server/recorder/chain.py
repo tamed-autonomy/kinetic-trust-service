@@ -14,14 +14,19 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import time
 from bisect import bisect_right
 from dataclasses import dataclass
-from threading import Lock
 
 import rfc8785
 
-from ..common.records import check_record, new_record, write_time
+from ..common.records import (
+    check_record,
+    new_record,
+    pack_record,
+    write_time,
+)
 
 __all__ = [
     "CHAIN_TABLES",
@@ -78,11 +83,16 @@ _INDEX = "at, kept_from, agent_id, supervision, reason"
 _CURSOR = re.compile(r"([0-9]{1,15})-([0-9]{1,15})")
 # KTP-AUDIT recommends to check the chain every hour.
 _CHECK_EVERY = 3600
+# How many records are checked at once. That takes a second or two.
+_PART = 100_000
 _LONGEST_PART = 10_000
 _LONGEST_PAGE = 100
 _LARGEST_PAGE = 2**19
-# Nobody can send a record while so many contents are being deleted.
+# One page of the chain without its contents.
+_LONGEST_LIST = 1000
+# Nobody can send a record while so many contents, or so many lines, are deleted.
 _LONGEST_DELETION = 1000
+_LONGEST_CUT = 50_000
 
 
 class RecordRefused(Exception):
@@ -163,9 +173,8 @@ def _record_hash(entry):
     )
 
 
-def _index(record, received_at):
+def _index(record, at, received_at):
     """Return what a search and a deletion look at."""
-    at = check_record(record)
     return (
         at,
         min(at, received_at),
@@ -194,7 +203,8 @@ def _flaw(number, previous, row):
         return f"the content of record {number} was deleted and is still here"
     if _hash(salt + raw) != content_hash:
         return f"the content of record {number} was changed"
-    if _index(json.loads(raw), received_at) != tuple(index):
+    record = json.loads(raw)
+    if _index(record, check_record(record), received_at) != tuple(index):
         return f"the search index of record {number} was changed"
     return None
 
@@ -241,43 +251,73 @@ class Chain:
         self.owner = owner
         self._now = now
         self._steady = steady
-        self._checking = Lock()
         self._broken = None
         self._behind = None
-        self._check()
+        # The last record that this round has checked, or None between two rounds.
+        self._reached = None
+        with store.read() as db:
+            cut, _, _ = self._cut(db)
+            (newest,) = db.execute("SELECT max(position) FROM chain").fetchone()
+        # The newest records first: nobody has checked them since the program ended.
+        # If there are more, a round begins at once, while the program already works.
+        unseen = max(cut, (newest or 0) - _PART)
+        self._check(unseen + 1)
+        self._next_round = steady() + (_CHECK_EVERY if unseen == cut else 0)
 
     def problem(self):
         """Say why these records cannot be relied on, or return None."""
         return self._broken or self._behind
 
     def look(self):
-        """Check the whole chain, if that was an hour ago."""
-        if self._steady() >= self._next_check:
-            self._check()
+        """Check the next part of the chain. A new round begins every hour."""
+        if self._reached is None:
+            if self._steady() < self._next_round:
+                return
+            self._next_round = self._steady() + _CHECK_EVERY
+            self._reached = 0
+        report, last = self._check(self._reached + 1)
+        self._reached = last if report.checked == _PART else None
 
-    def _check(self):
-        with self._checking:
-            self._next_check = self._steady() + _CHECK_EVERY
-            report = self.verify()
-            if report.problem is None:
-                _LOG.info("the chain holds: %d records", report.checked)
-            else:
-                # A broken chain stays broken until somebody has looked at it.
-                self._broken = f"the chain is broken: {report.problem}"
-                _LOG.error("%s", self._broken)
+    def _check(self, first):
+        """Check the records from ``first`` on. Return the report and the last one."""
+        with self._store.read() as db:
+            # The chain can have become shorter since the last part.
+            first = max(first, self._cut(db)[0] + 1)
+            report = self._examine(db, first, first + _PART - 1)
+        if report.problem is not None:
+            # A broken chain stays broken until somebody has looked at it.
+            self._broken = f"the chain is broken: {report.problem}"
+            _LOG.error("%s", self._broken)
+        return report, first + report.checked - 1
 
     def append(self, record, *, sender, after=None):
         """Store a record for good, and return its receipt.
 
         ``after`` is the position and the hash of the sender's newest receipt.
         """
-        with self._store.write() as db:
-            return self._append(db, record, sender, after)
+        try:
+            with self._store.write() as db:
+                return self._append(db, record, sender, after)
+        except RecordRefused as error:
+            if error.code == "RECORDER_IS_BEHIND" and self._behind is None:
+                self._behind = (
+                    f"{sender} has a receipt for record {after[0]}, which is missing"
+                )
+                _LOG.error("%s", self._behind)
+                self.note(
+                    {
+                        "event": "receipt_unknown",
+                        "sender": sender,
+                        "chain_position": after[0],
+                        "record_hash": after[1],
+                    }
+                )
+            raise
 
     def add(self, db, content):
         """Record what the recorder itself does in the transaction ``db``."""
         record = new_record("system_event", at=self._now(), content=content)
-        return self._append(db, record, self.owner, None).position
+        return self._append(db, record, self.owner, None)
 
     def note(self, content):
         with self._store.write() as db:
@@ -286,8 +326,7 @@ class Chain:
     def _append(self, db, record, sender, after):
         received_at = self._now()
         try:
-            index = _index(record, received_at)
-            raw = rfc8785.dumps(record)
+            at, raw = pack_record(record)
         except ValueError as error:
             raise RecordRefused("BAD_REQUEST", str(error)) from None
         name = record["record_id"]
@@ -329,7 +368,7 @@ class Chain:
         db.execute(
             f"""INSERT INTO contents (position, salt, raw, {_INDEX})
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (position, salt, raw, *index),
+            (position, salt, raw, *_index(record, at, received_at)),
         )
         return Receipt(name, position, record_hash)
 
@@ -360,8 +399,6 @@ class Chain:
             raise RecordRefused(
                 "SENDER_IS_BEHIND", "The recorder has newer records of this sender"
             )
-        self._behind = f"{sender} has a receipt for record {after[0]}, which is missing"
-        _LOG.error("%s", self._behind)
         raise RecordRefused(
             "RECORDER_IS_BEHIND",
             "The recorder does not have the record of this receipt",
@@ -414,8 +451,8 @@ class Chain:
             (first, last or 2**62),
         )
         deletions, deleted = {}, 0
-        for number, row in enumerate(rows, first):
-            try:
+        try:
+            for number, row in enumerate(rows, first):
                 flaw = _flaw(number, previous, row)
                 by = row[8]
                 if flaw is None and by is not None:
@@ -423,21 +460,30 @@ class Chain:
                         deletions[by] = self._own(db, by, "contents_deleted")
                     if not _within(number, deletions[by].get("positions", [])):
                         flaw = f"record {by} does not name the deleted record {number}"
-            except (ArithmeticError, LookupError, TypeError, ValueError):
-                flaw = f"record {number} cannot be read"
-            if flaw is not None:
-                return Report(number - first, flaw, deleted)
-            previous = row[7]
-            deleted += by is not None
-        return Report(number - first + 1, None, deleted)
+                if flaw is not None:
+                    return Report(number - first, flaw, deleted)
+                previous = row[7]
+                deleted += by is not None
+        except sqlite3.Error:
+            # The row that comes after the last good one, for example no UTF-8.
+            number += 1
+        except (ArithmeticError, LookupError, TypeError, ValueError):
+            pass
+        else:
+            return Report(number - first + 1, None, deleted)
+        return Report(number - first, f"record {number} cannot be read", deleted)
 
     def _own(self, db, position, event):
         """Return what the recorder's own record says about this event, if it does."""
-        found = db.execute(
-            """SELECT content_hash, salt, raw FROM chain JOIN contents USING (position)
-               WHERE position = ? AND sender = ? AND record_type = 'system_event'""",
-            (position, self.owner),
-        ).fetchone()
+        try:
+            found = db.execute(
+                """SELECT content_hash, salt, raw
+                   FROM chain JOIN contents USING (position)
+                   WHERE position = ? AND sender = ? AND record_type = 'system_event'""",
+                (position, self.owner),
+            ).fetchone()
+        except sqlite3.Error:
+            return {}
         if found is None:
             return {}
         content_hash, salt, raw = found
@@ -472,7 +518,7 @@ class Chain:
                     "count": len(positions),
                     "positions": _ranges(positions),
                 }
-                by = self.add(db, content)
+                by = self.add(db, content).position
                 for position in positions:
                     db.execute("DELETE FROM contents WHERE position = ?", (position,))
                     db.execute(
@@ -483,7 +529,13 @@ class Chain:
 
     def shorten(self, before, **reason):
         """Cut off the oldest records that came ``before`` and have no content left."""
+        while self._shorten(before, reason):
+            pass
+
+    def _shorten(self, before, reason):
+        """Cut off one part. Return whether there was one."""
         with self._store.write() as db:
+            cut, _, _ = self._cut(db)
             (first,) = db.execute(
                 """SELECT min(position) FROM (
                        SELECT min(position) AS position FROM contents
@@ -495,11 +547,11 @@ class Chain:
                 (before,),
             ).fetchone()
             last = db.execute(
-                "SELECT position, record_hash FROM chain WHERE position = ? - 1",
-                (first,),
+                "SELECT position, record_hash FROM chain WHERE position = ?",
+                (min((first or 0) - 1, cut + _LONGEST_CUT),),
             ).fetchone()
             if last is None:
-                return
+                return False
             position, record_hash = last
             content = {
                 "event": "chain_shortened",
@@ -507,10 +559,40 @@ class Chain:
                 "up_to": position,
                 "record_hash": record_hash,
             }
-            by = self.add(db, content)
+            by = self.add(db, content).position
             db.execute("DELETE FROM chain WHERE position <= ?", (position,))
             db.execute("DELETE FROM shortened")
             db.execute("INSERT INTO shortened VALUES (?, ?, ?)", (*last, by))
+        return True
+
+    def lines(self, cursor, *, by):
+        """Return one page of the chain without the contents, and record who read it.
+
+        It begins after the record with the number ``cursor``. Only with these
+        lines can somebody else check a chain in which contents were deleted.
+        """
+        names = [name.strip() for name in _CHAIN.split(",")]
+        with self._store.read() as db:
+            cut, cut_hash, _ = self._cut(db)
+            rows = db.execute(
+                f"""SELECT {_CHAIN}, deleted_by FROM chain WHERE position > ?
+                    ORDER BY position LIMIT ?""",
+                (cursor, _LONGEST_LIST + 1),
+            ).fetchall()
+        lines = []
+        for row in rows[:_LONGEST_LIST]:
+            line = dict(zip((*names, "deleted_by"), row, strict=True))
+            position = line.pop("position")
+            line["received_at"] = write_time(line["received_at"])
+            lines.append({"sequence_number": position, **line})
+        if lines:
+            first, last = (lines[at]["sequence_number"] for at in (0, -1))
+            self.note({"event": "chain_read", "by": by, "first": first, "last": last})
+        return {
+            "begins_after": {"chain_position": cut, "record_hash": cut_hash},
+            "lines": lines,
+            "cursor": str(last) if len(rows) > _LONGEST_LIST else None,
+        }
 
     def search(self, search, *, by):
         """Return one page, the oldest first, and record who has seen it."""

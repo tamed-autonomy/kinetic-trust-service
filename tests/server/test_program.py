@@ -6,6 +6,7 @@ import logging
 import time
 import unittest
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
@@ -321,6 +322,27 @@ class Running(ProgramCase):
                 "warnings": [],
             },
         )
+
+    async def test_a_disk_without_room_shows(self):
+        """Otherwise every request would fail while the program looks healthy."""
+        program = self.open()
+        await self.start(program)
+        for free, status, warnings in (
+            (2**30, 200, 0),
+            (2**30 - 1, 200, 1),
+            (2**26, 200, 1),
+            (2**26 - 1, 503, 1),
+        ):
+            with (
+                self.subTest(free=free),
+                patch(f"{MODULE}.disk_usage", lambda path: SimpleNamespace(free=free)),
+            ):
+                self.assertEqual((await self.get("/v1/health")).status_code, status)
+                found = (await self.get("/v1/status")).json()
+                self.assertEqual(len(found["warnings"]), warnings)
+                self.assertEqual(
+                    any("disk" in p for p in found["problems"]), status == 503
+                )
 
     async def test_every_reply_names_the_declaration(self):
         program = self.open()

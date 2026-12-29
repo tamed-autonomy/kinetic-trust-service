@@ -1,8 +1,12 @@
 """The Flight Recorder as a program: who may store, search and check records."""
 
 import asyncio
+import hashlib
+import threading
 import time
 from unittest.mock import patch
+
+import rfc8785
 
 from kinetic_trust_service.server.common.records import (
     new_record,
@@ -18,6 +22,8 @@ from .test_web import client_for
 RECORDS = "/v1/flight-recorder/records"
 VERIFY = "/v1/flight-recorder/verify"
 HOLDS = "/v1/flight-recorder/holds"
+CHAIN = "/v1/flight-recorder/chain"
+CHAINS = "kinetic_trust_service.server.recorder.chain"
 DATE = "/v1/flight-recorder/date"
 DAY = 24 * 60 * 60 * 1000
 
@@ -138,6 +144,8 @@ class Storing(RecorderCase):
             {},
             decision(content=None),
             decision(content={"large": 2**53}),
+            decision(content={"large": 1e16}),
+            decision(supervision=None),
             {**decision(), "more": 1},
         ):
             with self.subTest(record=record):
@@ -270,6 +278,9 @@ class Reading(RecorderCase):
             {"record_type": "decision"},
             {"cursor": "1"},
             {"agent_id": ""},
+            # Every search is recorded, so it cannot be of any length.
+            {"agent_id": "x" * 1001},
+            {"reason": "x" * 1001},
         ):
             with self.subTest(query=query):
                 self.assertRefused(await self.find(**query), 400, "BAD_REQUEST")
@@ -297,6 +308,107 @@ class Reading(RecorderCase):
                 await self.check(ids[0], ids[1], kind), 403, "CALLER_NOT_PERMITTED"
             )
 
+    async def test_a_reader_gets_one_thing_after_the_other(self):
+        """Nobody keeps the records of the zone waiting with many large checks."""
+        await self.begin()
+        first = (await self.post()).json()["record_id"]
+        begun, go_on = threading.Event(), threading.Event()
+        verify = self.recorder.chain.verify
+
+        def slow(*arguments):
+            begun.set()
+            go_on.wait(10)
+            return verify(*arguments)
+
+        with patch.object(self.recorder.chain, "verify", slow):
+            running = asyncio.create_task(self.check(first, first))
+            await asyncio.to_thread(begun.wait, 10)
+            for asked in (self.check(first, first), self.find()):
+                reply = await asked
+                self.assertRefused(reply, 429, "RATE_LIMITED")
+                self.assertEqual(reply.headers["retry-after"], "1")
+            self.assertEqual((await self.find("operator")).status_code, 200)
+            self.assertEqual((await self.post()).status_code, 202)
+            go_on.set()
+            self.assertEqual((await running).status_code, 200)
+        self.assertEqual((await self.check(first, first)).status_code, 200)
+        self.assertRefused(await self.check(first, "fr-other"), 404, "NOT_FOUND")
+        self.assertEqual((await self.find()).status_code, 200)
+
+    async def lines(self, kind="auditor", **query):
+        return await self.client(kind).get(self.url + CHAIN, params=query)
+
+    async def test_the_chain_can_be_read_without_the_contents(self):
+        """KTP-AUDIT: a verifier has to tell a deleted content from a missing one."""
+        await self.begin()
+        old = write_time(self.at() - 366 * DAY)
+        for more in ({"timestamp": old}, {"timestamp": old}, {}):
+            await self.post(decision(**more))
+        self.recorder.retention._next = 0
+        await asyncio.to_thread(self.recorder._keep)
+        found = (await self.lines()).json()
+        self.assertEqual(
+            found["begins_after"], {"chain_position": 0, "record_hash": None}
+        )
+        self.assertIsNone(found["cursor"])
+        lines = found["lines"]
+        self.assertEqual([line["sequence_number"] for line in lines], [1, 2, 3, 4])
+        self.assertEqual([line["deleted_by"] for line in lines], [4, 4, None, None])
+        previous = None
+        for line in lines:
+            deleted, stated = line.pop("deleted_by"), line.pop("record_hash")
+            line = {"format": "ktp-flight-recorder-chain-v1", **line}
+            self.assertEqual(line["previous_hash"], previous, deleted)
+            previous = "sha256:" + hashlib.sha256(rfc8785.dumps(line)).hexdigest()
+            self.assertEqual(stated, previous)
+        (said,) = (
+            each["record"]["content"]
+            for each in (await self.find(record_type="system_event")).json()["records"]
+            if each["record"]["content"]["event"] == "chain_read"
+        )
+        self.assertEqual(
+            said,
+            {
+                "event": "chain_read",
+                "by": "auditor:zone:test:auditor-1",
+                "first": 1,
+                "last": 4,
+            },
+        )
+
+    async def test_the_lines_come_in_pages(self):
+        await self.begin()
+        for _ in range(5):
+            await self.post()
+        with patch(CHAINS + "._LONGEST_LIST", 2):
+            found, cursor = [], {}
+            for _ in range(4):
+                page = (await self.lines(**cursor)).json()
+                found += [line["sequence_number"] for line in page["lines"]]
+                cursor = {"cursor": page["cursor"]}
+        self.assertEqual(found, [1, 2, 3, 4, 5, 6, 7, 8])
+        for query in (
+            {"cursor": "x"},
+            {"cursor": "-1"},
+            {"cursor": ""},
+            {"limit": "1"},
+        ):
+            with self.subTest(query=query):
+                self.assertRefused(await self.lines(**query), 400, "BAD_REQUEST")
+        self.assertRefused(await self.lines("pep"), 403, "CALLER_NOT_PERMITTED")
+
+    async def test_the_lines_say_where_a_shortened_chain_begins(self):
+        await self.begin()
+        for _ in range(3):
+            await self.post(decision(timestamp=write_time(self.at() - 366 * DAY)))
+        await asyncio.to_thread(self.recorder.retention.look)
+        await asyncio.to_thread(self.recorder.chain.shorten, self.at() + 1)
+        found = (await self.lines()).json()
+        begins, first = found["begins_after"], found["lines"][0]
+        self.assertEqual(begins["chain_position"], 3)
+        self.assertEqual(begins["record_hash"], first["previous_hash"])
+        self.assertEqual(first["sequence_number"], 4)
+
     async def test_a_broken_chain_stops_the_recorder(self):
         """KTP-AUDIT: preserve the evidence, and do not try to fix the chain."""
         await self.begin()
@@ -313,6 +425,7 @@ class Reading(RecorderCase):
         await self.begin()
         self.assertRefused(await self.post(), 503, "UNAVAILABLE")
         self.assertRefused(await self.find(), 503, "UNAVAILABLE")
+        self.assertRefused(await self.lines(), 503, "UNAVAILABLE")
         self.recorder._announced = False
         self.recorder._announce()
         with self.recorder.program.store.read() as db:
@@ -328,7 +441,7 @@ class Reading(RecorderCase):
             with self.recorder.program.store.write() as db:
                 db.execute("UPDATE chain SET sender = 'x'")
             self.assertEqual(self.recorder.program.problems(), [])
-            self.recorder.chain._next_check = 0
+            self.recorder.chain._next_round = 0
             for _ in range(200):
                 if self.recorder.program.problems():
                     break
@@ -431,6 +544,9 @@ class Keeping(RecorderCase):
         self.assertEqual(reply.status_code, 200)
         hold = reply.json()
         self.assertEqual(hold.pop("records"), 1)
+        receipt = hold.pop("receipt")
+        reply = await self.check(receipt["record_id"], receipt["record_id"])
+        self.assertTrue(reply.json()["verified"])
         self.assertEqual(
             hold,
             {

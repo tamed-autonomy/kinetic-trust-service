@@ -9,12 +9,17 @@ import re
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import rfc8785
+
+from .documents import read_object
+
 __all__ = [
     "LARGEST_RECORD",
     "RECORD_TYPES",
     "SUPERVISION",
     "check_record",
     "new_record",
+    "pack_record",
     "read_time",
     "write_time",
 ]
@@ -110,6 +115,11 @@ def check_record(record):
             raise ValueError(f"{name} is a text or null")
     if record["supervision"] not in (None, *SUPERVISION):
         raise ValueError("supervision is no level of KTP")
+    if record["record_type"] == "authorization_decision":
+        # KTP-CONFORMANCE wants to know who asked for what, and what came of it.
+        for name in ("agent_id", "action", "supervision"):
+            if record[name] is None:
+                raise ValueError(f"a decision needs {name}")
     if type(record["content"]) is not dict:
         raise ValueError("content is an object")
     if type(record["timestamp"]) is not str:
@@ -118,3 +128,18 @@ def check_record(record):
     if write_time(at) != record["timestamp"]:
         raise ValueError("timestamp has milliseconds")
     return at
+
+
+def pack_record(record):
+    """Return when it happened, and the record as canonical JSON, or raise ValueError.
+
+    Whoever gets it has to read it and write it again. Not everything that can be
+    written allows that: canonical JSON makes a whole number of 1e16, and that is too
+    large for a reader.
+    """
+    at = check_record(record)
+    raw = rfc8785.dumps(record)
+    if len(raw) > LARGEST_RECORD:
+        raise ValueError("this record is too large")
+    read_object(raw)
+    return at, raw

@@ -8,11 +8,13 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 import rfc8785
 
 from kinetic_trust_service.server.common.records import new_record, write_time
 from kinetic_trust_service.server.common.store import Store
+from kinetic_trust_service.server.recorder import chain as chains
 from kinetic_trust_service.server.recorder.chain import (
     CHAIN_TABLES,
     Chain,
@@ -137,7 +139,7 @@ class Appending(ChainCase):
         self.assertEqual(self.chain.verify().checked, 2)
 
     def test_what_cannot_be_written_as_canonical_json_is_refused(self):
-        for value in (2**53, float("nan"), "\ud800"):
+        for value in (2**53, 1e16, float("nan"), "\ud800"):
             with self.subTest(value=value):
                 self.refused("BAD_REQUEST", event(value=value))
         self.refused("BAD_REQUEST", decision(content=None))
@@ -200,6 +202,31 @@ class Receipts(ChainCase):
     def test_a_receipt_belongs_to_its_sender(self):
         self.send(sender=ORACLE)
         self.refused("RECORDER_IS_BEHIND", after=self.last[ORACLE])
+
+    def test_a_receipt_that_nobody_knows_is_recorded(self):
+        """After a restart, only this shows what happened."""
+        self.send()
+        stranger = "sha256:" + "0" * 64
+        for _ in range(3):
+            self.refused("RECORDER_IS_BEHIND", after=(9, stranger))
+        self.chain = self.open()
+        self.assertIsNone(self.chain.problem())
+        found = self.chain.search(Search(record_type="system_event"), by=AUDITOR)
+        self.assertEqual(
+            [
+                each["record"]["content"]
+                for each in found.records
+                if each["sender"] == OWNER
+            ],
+            [
+                {
+                    "event": "receipt_unknown",
+                    "sender": PEP,
+                    "chain_position": 9,
+                    "record_hash": stranger,
+                }
+            ],
+        )
 
     def test_the_recorders_own_records_need_no_receipt(self):
         for _ in range(2):
@@ -270,6 +297,50 @@ class Checking(ChainCase):
         self.steady += 3600
         self.chain.look()
         self.assertIn("content of record 3", self.chain.problem())
+
+    def test_a_start_checks_the_newest_records_and_the_others_soon_after(self):
+        """Otherwise every restart of a large recorder would stop the zone."""
+        count = self.chain.verify().checked
+        for number in range(1, count + 1):
+            with self.subTest(number=number), patch.object(chains, "_PART", 2):
+                self.change(
+                    "CREATE TABLE copy AS SELECT * FROM contents",
+                    f"UPDATE contents SET raw = x'7b7d' WHERE position = {number}",
+                )
+                late = self.chain.problem() is None
+                self.assertEqual(late, number <= count - 2)
+                for _ in range(count):
+                    self.chain.look()
+                self.assertIn(f"content of record {number} ", self.chain.problem())
+                self.change(
+                    "DELETE FROM contents",
+                    "INSERT INTO contents SELECT * FROM copy",
+                    "DROP TABLE copy",
+                )
+                self.assertIsNone(self.chain.problem())
+
+    def test_the_whole_chain_is_checked_every_hour_in_parts(self):
+        with patch.object(chains, "_PART", 2):
+            self.chain = self.open()
+            for _ in range(9):
+                self.chain.look()
+            db = sqlite3.connect(self.path)
+            with db:
+                db.execute("UPDATE contents SET raw = x'7b7d' WHERE position = 3")
+            db.close()
+            for _ in range(9):
+                self.chain.look()
+            self.assertIsNone(self.chain.problem())
+            self.steady += 3600
+            self.chain.look()
+            self.assertIsNone(self.chain.problem())
+            self.chain.look()
+            self.assertIn("content of record 3", self.chain.problem())
+
+    def test_what_cannot_even_be_read_is_found_too(self):
+        self.change("UPDATE chain SET sender = CAST(x'ff' AS TEXT) WHERE position = 3")
+        self.assertIn("record 3 cannot be read", self.chain.problem())
+        self.assertEqual(self.chain.verify().checked, 2)
 
     def test_a_chain_that_was_broken_stays_so(self):
         """Somebody changed a record and changed it back. Who knows what else."""
