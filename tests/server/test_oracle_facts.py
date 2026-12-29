@@ -221,7 +221,7 @@ class Restricting(FactsCase):
         self.assertIsNone(found["readiness"])
 
     def test_without_a_trusted_clock_there_is_no_decision(self):
-        self.clock.healthy = False
+        self.clock.distrust()
         self.assertIsNone(self.about()["readiness"])
 
     def test_without_a_valid_test_there_is_no_decision(self):
