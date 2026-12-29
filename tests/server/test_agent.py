@@ -613,6 +613,8 @@ class Commanding(AgentCase):
                 *("-m", "kinetic_trust_service.server.agent_command"),
                 *map(str, words),
                 env={**os.environ, "PYTHONPATH": str(SOURCES)},
+                # These tests can run in the background, where a shell ignores it.
+                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
