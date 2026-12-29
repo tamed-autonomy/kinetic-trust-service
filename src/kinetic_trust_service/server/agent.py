@@ -140,7 +140,7 @@ class Agent:
             except Unknown as error:
                 reason, lost = error.reason, True
             except (CallFailed, Refused) as error:
-                # Without a proof that counts, the request keeps its name.
+                # The name is still free, unless the proof ended at the last moment.
                 renew = getattr(error, "status", None) == 401 and not last
                 if not lost and not renew:
                     raise
