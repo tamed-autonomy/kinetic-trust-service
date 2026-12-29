@@ -29,7 +29,7 @@ from .oracle import OTHER
 from .test_admin import Commands
 from .test_enforcement_program import ActingCase
 from .test_oracle_issuing import SOUL
-from .zone import AGENT, REPORT, SECRET, zone_rules
+from .zone import AGENT, REPORT, SECRET, ranged_rules, zone_rules
 
 SOURCES = Path(__file__).resolve().parents[2] / "src"
 REPORTS = "/reports/2026"
@@ -212,6 +212,34 @@ class Acting(AgentCase):
         self.agent = self.join()
         with self.assertRaisesRegex(CallFailed, "another declaration"):
             await self.agent.act(*WRITE)
+
+
+class SendingFreeText(AgentCase):
+    """The rules declare a range, so each report can have its own text."""
+
+    declared = {"rules": ranged_rules()}
+
+    async def test_each_report_has_its_own_text(self):
+        await self.begin()
+        texts = ["The first report.", "Another one é"]
+        for text in texts:
+            await self.agent.act("PUT", REPORTS, {"text": text})
+        with self.enforcer.program.store.read() as db:
+            found = db.execute("SELECT parameters FROM reports ORDER BY number")
+            self.assertEqual([json.loads(raw)["text"] for (raw,) in found], texts)
+        # The range has one test, and one proof was enough.
+        self.assertEqual(self.seen.count("POST /v1/trust-proofs"), 1)
+        records = await self.recorded(2)
+        self.assertEqual(
+            [record["content"]["outcome"] for record in records], ["written"] * 2
+        )
+
+    async def test_a_text_outside_of_the_range_is_not_even_sent(self):
+        await self.begin()
+        for text in ("", "a" * 61, "What?"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "declare"):
+                await self.agent.act("PUT", REPORTS, {"text": text})
+        self.assertEqual(self.seen, [])
 
 
 class Answers(unittest.TestCase):

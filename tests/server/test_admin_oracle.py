@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
@@ -12,7 +13,15 @@ from kinetic_trust_service.server.common.files import write_private
 from .oracle import registration
 from .test_admin import Commands
 from .test_oracle import OracleCase
-from .zone import AGENT, PASSPHRASE, REPORT, SECRET, zone_rules
+from .zone import (
+    AGENT,
+    PASSPHRASE,
+    RANGE,
+    REPORT,
+    SECRET,
+    ranged_rules,
+    zone_rules,
+)
 
 FRAMEWORK = "example-registry"
 
@@ -142,7 +151,9 @@ class TellingWhatOthersSay(AskingTheOracle):
         self.assertRegex(printed, r"anomaly .*monitor .*silent")
 
 
-class TestingAnAgent(AskingTheOracle):
+class WithAnAssessor(AskingTheOracle):
+    rules = staticmethod(zone_rules)
+
     def prepare(self):
         """The assessor makes a key, and the operator adds it to the declaration."""
         self.key = self.desk / "assessor.key"
@@ -150,16 +161,41 @@ class TestingAnAgent(AskingTheOracle):
         self.assertNotIn(PASSPHRASE, printed)
         self.assertEqual(self.key.stat().st_mode & 0o777, 0o600)
         self.added = json.loads(printed[printed.index("{") : printed.rindex("}") + 1])
-        rules = zone_rules()
+        rules = self.rules()
         rules["assessors"] = self.added
         self.body = self.zone.declare(rules=rules)
 
-    async def test_from_the_order_to_the_suspension(self):
+    async def order(self):
         await self.register()
         await self.command(
             self.do, "assessment", "order", AGENT, REPORT,
             "--assessor", "assessor-1", "--out", self.desk / "order.json",
         )  # fmt: skip
+
+
+class TestingARange(WithAnAssessor):
+    rules = staticmethod(ranged_rules)
+
+    async def test_the_assessor_sees_the_whole_range(self):
+        await self.order()
+        await asyncio.sleep(1)
+        evidence = self.write("log.json", {})
+        when = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        printed = await asyncio.to_thread(
+            self.do, "assessment", "sign", self.desk / "order.json",
+            "--key", self.key, "--out", self.desk / "signed.json",
+            "--check", "rollback", when, evidence,
+            "--check", "permissions", when, evidence,
+        )  # fmt: skip
+        (text,) = re.findall(r"any parameters inside of: (.*)", printed)
+        self.assertEqual(json.loads(text), RANGE)
+        self.assertNotIn(" parameters: ", printed)
+        self.assertIn(r'"\u00e9"', text)  # and no letter that only looks like it
+
+
+class TestingAnAgent(WithAnAssessor):
+    async def test_from_the_order_to_the_suspension(self):
+        await self.order()
         evidence = self.desk / "log.txt"
         evidence.write_text("It went well")
         when = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.999Z")
@@ -184,7 +220,13 @@ class TestingAnAgent(AskingTheOracle):
         )  # fmt: skip
         words += ("--check", "permissions", when, evidence, *out)
         printed = await asyncio.to_thread(self.do, *words)
-        for text in (AGENT, REPORT, registration()["software"]["model_digest"]):
+        for text in (
+            AGENT,
+            REPORT,
+            registration()["software"]["model_digest"],
+            "request: PUT /reports/2026",
+            'parameters: {"text": "All programs are running."}',
+        ):
             self.assertIn(text, printed)
         await self.command(self.do, "assessment", "enter", self.desk / "signed.json")
         printed = await self.command(self.do, "assessment", "list")

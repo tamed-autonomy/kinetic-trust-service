@@ -142,28 +142,7 @@ class Permitting(EnforcingCase):
         self.assertEqual(content["proof_digest"], f"sha256:{proof}")
         said = content["readiness"]["decision"]
         self.assertEqual(said["proof_digest"], content["proof_digest"])
-        # The guide says from where each member comes.
-        classifier = hashlib.sha256(self.rules.policy.classifier).hexdigest()
-        asked = rfc8785.dumps(
-            {
-                "version": "request-binding-v1",
-                "actor": AGENT,
-                "subject": AGENT,
-                "operation": REPORT,
-                "resource": "urn:ktp:resource:reports",
-                "demand": {"unit": "urn:ktp:unit:action-risk-points", "value": 20},
-                "parameters": TEXT,
-                "request_id": "request-1",
-                "audience": self.rules.audience,
-                "replay_domain": self.rules.replay_domain,
-                "classification_profile": {
-                    "id": "urn:ktp:profile:zone:test:classifier",
-                    "digest": f"sha256:{classifier}",
-                },
-            }
-        )
-        request = hashlib.sha256(asked).hexdigest()
-        self.assertEqual(content["request_digest"], f"sha256:{request}")
+        self.assertEqual(content["request_digest"], self.digest_of_request())
         self.assertEqual(content["expires_at"], self.proof["expires_at"][:19] + ".000Z")
         reading = content["live_reading"]["capacity"]
         self.assertEqual((reading["A"], reading["E"]), (20, content["live_e_trust"]))
@@ -932,7 +911,13 @@ class Declaring(EnforcingCase):
         self.assertEqual([json.loads(raw)["text"] for (raw,) in reports], texts)
         # Each decision is bound to its own text, and does not repeat it.
         contents = [record["content"] for record in self.decisions()]
-        self.assertEqual(len({content["request_digest"] for content in contents}), 3)
+        self.assertEqual(
+            [content["request_digest"] for content in contents],
+            [
+                self.digest_of_request(f"request-{number}", {"text": text})
+                for number, text in enumerate(texts)
+            ],
+        )
         self.assertNotIn("é" * 60, json.dumps(contents, ensure_ascii=False))
         scopes = {
             c["readiness"]["request"]["scope"]["parameters_digest"] for c in contents

@@ -213,6 +213,14 @@ def _assessment_sign(options):
     print(f"Signed that this passed the test for {signed['operation_id']}:")
     for name, value in signed["subject"].items():
         print(f"  {name}: {value}")
+    tested = order["tested"]
+    print(f"  request: {tested['method']} {tested['path']}")
+    # Characters beyond ASCII are printed as their numbers, because some look alike.
+    if tested["parameter_range"] is None:
+        print(f"  parameters: {json.dumps(tested['parameters'])}")
+    else:
+        inside = json.dumps(tested["parameter_range"])
+        print(f"  any parameters inside of: {inside}")
 
 
 def _assessment_enter(options):

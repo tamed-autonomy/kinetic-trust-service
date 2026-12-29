@@ -506,7 +506,7 @@ def _read_range(value, where):
         return None
     try:
         return InstalledParameterRange(rfc8785.dumps(value))
-    except (KTPError, ValueError) as error:
+    except KTPError as error:
         raise DeclarationRefused(f"{where}: {error}") from None
 
 

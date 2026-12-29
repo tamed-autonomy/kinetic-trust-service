@@ -4,6 +4,7 @@ import copy
 import json
 import re
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 import rfc8785
@@ -422,6 +423,19 @@ class Checked(unittest.TestCase):
                 self.assertIsNone(found.find("PUT", "/reports/2026", wrong))
         self.assertIsNone(found.find("POST", "/reports/2026", {"text": "a"}))
         self.assertIsNone(found.find("PUT", "/reports/2027", {"text": "a"}))
+
+    def test_the_range_in_the_guide(self):
+        guide = Path(__file__).parents[2] / "docs" / "server.md"
+        (text,) = re.findall(
+            r'```json\n("parameters".*?)```', guide.read_text("utf-8"), re.S
+        )
+        rules = zone_rules()
+        rules["actions"][REPORT].update(json.loads(f"{{{text}}}"))
+        found = ZoneRules(body(rules))
+        for text, inside in (("One\nTwo: 3", True), ("What?", False)):
+            with self.subTest(text=text):
+                action = found.find("PUT", "/reports/2026", {"text": text})
+                self.assertIs(action is not None, inside)
 
     def test_the_parameters_are_an_example_of_the_range(self):
         """The Oracle measures with them, before anybody has sent anything."""
