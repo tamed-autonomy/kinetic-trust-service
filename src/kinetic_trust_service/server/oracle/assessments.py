@@ -152,6 +152,7 @@ class Assessments:
                 "readiness_epoch": epoch + 1,
                 "operation_id": operation,
                 "scope": action.scope,
+                "tested": action.tested,
                 "challenge": {
                     "challenge_id": f"challenge-{uuid.uuid4()}",
                     "nonce": nonce.decode("ascii"),

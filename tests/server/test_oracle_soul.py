@@ -7,7 +7,7 @@ from kinetic_trust_service.server.common.records import write_time
 
 from .oracle import AGENT, OPERATOR, KnowledgeCase
 from .test_rules import changed
-from .zone import REPORT, zone_rules
+from .zone import RANGE, REPORT, zone_rules
 
 FRAMEWORK = "example-registry"
 DAY = 86_400_000
@@ -117,6 +117,7 @@ class Answering(KnowledgeCase):
         """Another resource or content is another question."""
         for path, value in (
             (f"actions/{REPORT}/parameters", {"text": "Something else."}),
+            (f"actions/{REPORT}/parameter_range", RANGE),
             (f"actions/{REPORT}/path", "/reports/2027"),
             (f"actions/{REPORT}/method", "POST"),
             (f"actions/{REPORT}/class", "Write (modify)"),

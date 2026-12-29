@@ -10,6 +10,8 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+import rfc8785
+
 from ..common.documents import read_object
 from ..common.rules import DeclaredAction
 from ..common.refusal import Refusal
@@ -40,6 +42,8 @@ class Attempt:
     # The declared operation, or the method and the path.
     name: str
     action: DeclaredAction | None
+    # What was sent, as canonical JSON, if somebody declared the action.
+    parameters: bytes | None
     reason: str | None
     refusal: Refusal | None
     admit: Callable[[], None]
@@ -70,22 +74,30 @@ def _proof_id(proof):
 
 
 def _find(rules, request):
-    """Return the declared action or None, and why the request makes no sense."""
+    """Return the declared action and its parameters, or None twice.
+
+    The third value says why the request makes no sense, or is None.
+    """
     if request.refusal is not None:
-        return None, request.refusal
+        return None, None, request.refusal
     try:
         parameters = request.json() if request.body else None
     except Refusal as refusal:
-        return None, refusal
+        return None, None, refusal
     # No action has a query, and the agent has to know that it does not count.
     declared = not request.query
     action = rules.find(request.method, request.path, parameters) if declared else None
+    sent = None if action is None else rfc8785.dumps(parameters)
     if request.headers.get(_REQUEST_ID) == request.request_id:
-        return action, None
-    return action, Refusal(
-        400,
-        "BAD_REQUEST",
-        "An action needs a new name in the header X-KTP-Request-ID",
+        return action, sent, None
+    return (
+        action,
+        sent,
+        Refusal(
+            400,
+            "BAD_REQUEST",
+            "An action needs a new name in the header X-KTP-Request-ID",
+        ),
     )
 
 
@@ -96,7 +108,7 @@ def read_attempt(rules, request):
     """
     proof = request.headers.get(_PROOF, "")
     proof_id = _proof_id(proof)
-    action, refusal = _find(rules, request)
+    action, parameters, refusal = _find(rules, request)
     reason = None
     if not proof:
         reason = "PROOF_MISSING"
@@ -117,6 +129,7 @@ def read_attempt(rules, request):
             else action.operation
         ),
         action=action,
+        parameters=parameters,
         reason=reason,
         refusal=refusal if reason == "REQUEST_MALFORMED" else None,
         admit=request.admit,

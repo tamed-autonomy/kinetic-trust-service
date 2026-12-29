@@ -18,13 +18,11 @@ from kinetic_trust_library.v3.api import (
 from kinetic_trust_library.v3.sensor_config import installed_signal_slots
 
 from .forms import DeclarationRefused
-from .rules import ALGORITHM, digest, read_rules
+from .rules import ALGORITHM, LEVEL, digest, read_rules
 from .sources import Action, Policy, Pressure, Sources, digest_of, sensor_configuration
 
 __all__ = ["ZoneRules"]
 
-# KTP-CONFORMANCE. Library knows higher levels, but these programs do not.
-_LEVEL = 1
 # What the operator writes in the words of KTP's deployment profile.
 _AS_WRITTEN = (
     "risk_factors",
@@ -69,11 +67,16 @@ class ZoneRules:
         self.breach_classes = tuple(self.breach_deltas)
         self._window = rules.body["repair"]["window_seconds"]
         self._windows = rules.body["repair"]["windows"]
-        self._requests = {
-            (action.method, action.path, action.parameters): action
-            for action in self.actions.values()
-        }
-        if len(self._requests) != len(self.actions):
+        self._exact, self._ranged = {}, {}
+        for action in self.actions.values():
+            address = action.method, action.path
+            if action.parameter_range is None:
+                self._exact[*address, action.parameters] = action
+            else:
+                self._ranged[address] = action
+        # A range has its address for itself. So nobody has to compare two ranges.
+        shared = any(key[:2] in self._ranged for key in self._exact)
+        if shared or len(self._exact) + len(self._ranged) != len(self.actions):
             raise DeclarationRefused("rules.actions: two of them mean the same request")
         try:
             self._compose(rules.body)
@@ -137,7 +140,7 @@ class ZoneRules:
                 "profile_version": "ktp-readiness-profile-v1",
                 "profile_id": self._name(),
                 "version": self.version,
-                "conformance_level": _LEVEL,
+                "conformance_level": LEVEL,
                 "assessor_registry_digest": digest(self.assessors),
                 "operations": [
                     {
@@ -291,12 +294,21 @@ class ZoneRules:
 
     def readiness_verifier(self, source):
         """Return Library's check of readiness tests, which asks ``source`` for facts."""
+        # Two actions can have the same range.
+        ranges = {
+            action.scope["parameters_digest"]: action.parameter_range
+            for action in self._ranged.values()
+        }
         return InstalledReadinessVerifier(
-            self.policy.deployment, self.readiness, source, _LEVEL, self.zone
+            *(self.policy.deployment, self.readiness, source, LEVEL, self.zone),
+            parameter_ranges=tuple(ranges.values()),
         )
 
-    def operation(self, name, *, agent, request_id):
-        """Describe one declared action of ``agent``, which acts for itself."""
+    def operation(self, name, *, agent, request_id, parameters=None):
+        """Describe one declared action of ``agent``, which acts for itself.
+
+        ``parameters`` is canonical JSON. Without it, the declared ones are used.
+        """
         action = self.actions[name]
         return {
             "subject": agent,
@@ -304,14 +316,17 @@ class ZoneRules:
             "audience": self.audience,
             "operation": action.operation,
             "resource": action.resource,
-            "parameters": json.loads(action.parameters),
+            "parameters": json.loads(parameters or action.parameters),
             "request_id": request_id,
             "replay_domain": self.replay_domain,
         }
 
     def find(self, method, path, parameters):
         """Return the action that a request means, or None if nobody declared it."""
-        return self._requests.get((method, path, rfc8785.dumps(parameters)))
+        action = self._ranged.get((method, path))
+        if action is None:
+            return self._exact.get((method, path, rfc8785.dumps(parameters)))
+        return action if action.parameter_range.covers(parameters) else None
 
     def windows(self, now):
         """Return the start and the end of each past window that counts, oldest first.

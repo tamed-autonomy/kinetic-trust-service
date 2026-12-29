@@ -62,6 +62,7 @@ def _question(action):
             "path": action.path,
             "resource": action.resource,
             "parameters": json.loads(action.parameters),
+            "parameter_range": action.tested["parameter_range"],
             "class": action.action_class,
             "demand": action.demand,
             "limits": action.limits,
