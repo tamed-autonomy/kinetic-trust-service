@@ -198,8 +198,6 @@ class Closings:
                VALUES (?, ?, ?, ?)""",
             (name, record, self._repairer(db, breach), _written(facts)),
         )
-        if not signed["route_followed"]:
-            return []
         return self._enter_absences(db, breach, order, silent, by=by)
 
     @staticmethod
@@ -218,7 +216,10 @@ class Closings:
 
     def _enter_absences(self, db, breach, order, silent, *, by):
         """KTP-REPAIR: whoever answers for an agent that was harmed has to take part.
-        If the route was followed and they did not, that is a breach of its lineage."""
+        If the route was followed and they did not, that is a breach of its lineage.
+
+        Library accepts no repair with somebody ``silent`` without the route.
+        """
         now, moment, entered = self._now(), read_time(breach["breached_at"]), {}
         for person in silent:
             if person == order["seeker"]:
@@ -304,7 +305,7 @@ class Closings:
             """UPDATE reconciled SET anchor = ?, anchored_at = max(?, (
                    SELECT entered_at FROM breaches
                    WHERE breaches.breach_id = reconciled.breach_id))
-               WHERE record_id = ? AND anchor IS NULL""",
+               WHERE record_id = ?""",
             (record_hash, self._now(), record_id),
         )
 

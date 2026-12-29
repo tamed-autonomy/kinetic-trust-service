@@ -332,6 +332,10 @@ class RepairingABreach(AskingTheOracle, RepairingCase):
         }  # fmt: skip
         with patch.object(self.oracle.knowledge.repairs, "listed", lambda: [found]):
             printed = await self.listed()
+            found["repair"]["verified"] = True
+            verified = await self.listed()
+        self.assertIn("  verified, and closed when the Flight Recorder has", verified)
+        self.assertNotIn("did not take part", verified)
         self.assertIn("not confirmed it yet", printed)
         self.assertIn(f"{OWNER} did not take part until yesterday", printed)
         self.assertIn(f"{CUSTOMER} does not take part\n", printed)

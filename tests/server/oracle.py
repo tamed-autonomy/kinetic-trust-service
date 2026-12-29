@@ -79,6 +79,7 @@ def registration(**changes):
 class KnowledgeCase(unittest.TestCase):
     UPGRADES = (OUTBOX_TABLES, KNOWLEDGE_TABLES, REPAIR_TABLES, RECONCILING_TABLES)
     people = read_people({})
+    kept_days = 365
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -107,7 +108,7 @@ class KnowledgeCase(unittest.TestCase):
             put=put,
             now=lambda: self.now,
             people=self.people,
-            kept_days=365,
+            kept_days=self.kept_days,
         )
 
     @staticmethod

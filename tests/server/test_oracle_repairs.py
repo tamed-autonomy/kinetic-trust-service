@@ -67,7 +67,7 @@ class RepairCase(BreachCase):
         """Hand in what somebody signs now."""
         at = more.pop("at", self.now // 1000)
         signed = said(order, kind, person, at=at, **more)
-        self.repairs.enter(signed, by=OPERATOR)
+        _, self.dearer = self.repairs.enter(signed, by=OPERATOR)
         return signed
 
     def state(self, breach=None):

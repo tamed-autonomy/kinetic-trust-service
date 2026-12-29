@@ -1,12 +1,15 @@
 """The Oracle as a program: who may tell it what, and who may look."""
 
+import asyncio
 import json
 import time
 import unittest
+from unittest.mock import patch
 
 from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.oracle.app import UPGRADES, Oracle
 from kinetic_trust_service.server.oracle.assessor import sign_order
+from kinetic_trust_service.server.oracle.stops import STOP_HEADER
 from kinetic_trust_service.server.recorder.app import UPGRADES as RECORDER_UPGRADES
 from kinetic_trust_service.server.recorder.app import Recorder
 from kinetic_trust_service.server.repair.review import LARGEST_STATEMENT
@@ -418,6 +421,33 @@ class Repairing(RepairingCase):
         ):
             (anchor,) = (each for each, raw in rows if wanted in raw)
             self.assertEqual(anchor, name)
+        await self.say_more(order)
+        await self.forget()
+
+    async def say_more(self, order):
+        """An affected party comes later, and the enforcement point has to know."""
+        page = f"{BREACHES}/statement"
+        for unrepaired, told in ((False, None), (True, "unconfirmed")):
+            await asyncio.sleep(1)
+            now, more = int(time.time()), {"unrepaired": unrepaired}
+            reply = await self.ask(
+                "POST", page, said(order, "harm", CUSTOMER, at=now, **more)
+            )
+            self.assertEqual(reply.status_code, 201, reply.text)
+            self.assertEqual(reply.headers.get(STOP_HEADER), told)
+
+    async def forget(self):
+        """The declaration says for how long names are kept."""
+        program = self.oracle.program
+        days = program.declaration.body["records"]["kept"]["reconciliation"]["days"]
+        for later, name in ((days - 1, OWNER), (days + 1, None)):
+            now = program.clock.milliseconds() + later * 86_400_000
+            with patch.object(self.oracle.knowledge.closings, "_now", lambda: now):
+                for job in program.jobs:
+                    job()
+            (breach,) = (await self.do("GET", BREACHES))["breaches"]
+            self.assertEqual(breach["terminator"], name)
+            self.assertTrue(breach["closed"])
 
 
 if __name__ == "__main__":

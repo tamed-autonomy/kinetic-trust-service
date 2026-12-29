@@ -3,8 +3,11 @@
 import json
 import unittest
 from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from kinetic_trust_service.server.common.rules import digest
+from kinetic_trust_service.server.oracle import closing
 from kinetic_trust_service.server.oracle.costs import wire_standing
 from kinetic_trust_service.server.repair.review import (
     LARGEST_REVIEW,
@@ -258,6 +261,23 @@ class OnlyTheZone(ClosingCase):
         self.assertTrue(self.repair().reentry_eligible)
 
 
+class Judging(ClosingCase):
+    def test_library_has_the_last_word(self):
+        """It sees the names of everybody, and nothing is stored if it says no."""
+        self.breach = self.enter()
+        self.took_part(("harm", AUTHORITY, {}))
+        before = self.records()
+        refused = SimpleNamespace(record_valid=False, reason="REPAIR_ANYTHING")
+        with patch.object(closing, "project", return_value=refused) as project:
+            self.refused(409, "REPAIR_ANYTHING", self.verify)
+        (facts,) = project.call_args.args
+        self.assertEqual(facts["verifier"], VERIFIER)
+        self.assertEqual(facts["oracle"], self.owner)
+        self.assertEqual(facts["required_parties"], [OWNER, AUTHORITY])
+        self.assertEqual(self.records(), before)
+        self.assertFalse(self.listed()["repair"]["verified"])
+
+
 class TheVerifier(ClosingCase):
     def test_nothing_can_be_verified_before_its_time(self):
         order = self.order()
@@ -313,6 +333,14 @@ class TheVerifier(ClosingCase):
                 self.refused(400, "counts now", self.repairs.enter, signed, by=OPERATOR)
         self.declare()
         self.repairs.enter(signed, by=OPERATOR)
+
+    def test_another_key_of_the_verifier_does_not_count(self):
+        self.add_key()
+        self.took_part(("harm", CUSTOMER, {}), ("harm", AUTHORITY, {}))
+        key, entry = person_key(VERIFIER, 7)
+        self.declare(("key-7", entry))
+        other = {"key": key, "kid": "key-7"}
+        self.refused(400, "a key that counts", self.verify, **other)
 
     def test_a_verifier_who_became_a_party_since_cannot_verify(self):
         self.add_key()
@@ -483,8 +511,8 @@ class AnAgentWasHarmed(ClosingCase):
                 self.now += 1000
                 self.breach = self.enter(affected=[OTHER, AUTHORITY])
                 self.took_part(("harm", AUTHORITY, {}), *answers)
-                self.assertEqual(self.verify(route_followed=True), [])
                 self.assertEqual(self.knowledge.repairs.warnings(), [])
+                self.assertEqual(self.verify(route_followed=True), [])
                 self.confirm()
                 self.assertTrue(self.repair(OTHER).reentry_eligible)
 
@@ -498,10 +526,18 @@ class AnAgentWasHarmed(ClosingCase):
         self.assertEqual(self.listed(name)["terminator"], "team-others")
 
     def test_the_operator_hears_which_breaches_are_new(self):
-        self.took_part(("harm", AUTHORITY, {}))
-        found = self.verify(route_followed=True)
+        declines = ("decline", "team-others", THEIR_KEY)
+        self.took_part(("harm", AUTHORITY, {}), declines)
+        (text,) = self.knowledge.repairs.warnings()
+        self.assertIn("team-others", text)
+        review = self.repairs.review(self.breach)
+        signed = verified(review, at=self.now // 1000, route_followed=True)
+        found, dearer = self.repairs.enter(signed, by=OPERATOR)
         self.assertEqual(len(found), 1)
         self.assertRegex(found[0], r"\Abreach-")
+        self.assertIs(dearer, True)
+        # Nobody has to do anything about it any more.
+        self.assertEqual(self.knowledge.repairs.warnings(), [])
 
     def test_who_takes_part_has_broken_nothing(self):
         said = ("harm", "team-others", THEIR_KEY)
@@ -512,17 +548,16 @@ class AnAgentWasHarmed(ClosingCase):
 
     def test_that_breach_does_not_excuse_who_asked_for_another_repair(self):
         """Each breach of not taking part stands for one missed appointment."""
-        self.took_part(("harm", AUTHORITY, {}))
-        self.verify(route_followed=True)
-        self.confirm()
-        first = self.breach
-        self.breach = self.enter(OTHER)
+        first, self.breach = self.breach, self.enter(OTHER)
         order = self.order()
         until = self.now // 1000 + 1
         self.say(order, "seek", "team-others", attend_until=until, **THEIR_KEY)
         self.now += 5000
+        self.took_part(("harm", AUTHORITY, {}), breach=first)
+        self.assertEqual(len(self.verify(first, route_followed=True)), 1)
         self.refused(409, AWAY, self.order, confirmed=False)
-        self.assertNotEqual(first, self.breach)
+        self.enter(OTHER, entry_class=AWAY)
+        self.order()
 
 
 class Amending(ClosingCase):
@@ -573,6 +608,7 @@ class Amending(ClosingCase):
         closed = self.repair().readiness_after
         self.now += 5000
         self.say(self.placed, "harm", CUSTOMER, unrepaired=True)
+        self.assertIs(self.dearer, True)
         found = self.repair()
         self.assertTrue(found.reentry_eligible)
         self.assertEqual(found.readiness_after, closed)
@@ -583,9 +619,19 @@ class Amending(ClosingCase):
         self.say(self.placed, "harm", CUSTOMER, unrepaired=True)
         self.now += 5000
         self.say(self.placed, "harm", CUSTOMER)
+        self.assertIs(self.dearer, False)
         self.say(self.placed, "harm", AUTHORITY)
         self.assertEqual(self.ceiling(), self.reduced(".4"))
         self.assertEqual(self.records()[-1]["content"]["delta"], 0.4)
+
+    def test_the_same_harm_under_cheaper_rules_costs_as_much_as_before(self):
+        self.confirm()
+        self.say(self.placed, "harm", CUSTOMER, unrepaired=True)
+        self.open(changed(f"repair/classes/{ENTRY}/unrepaired_raise", 0.01))
+        self.now += 5000
+        self.say(self.placed, "harm", CUSTOMER, unrepaired=True)
+        self.assertIs(self.dearer, False)
+        self.assertEqual(self.ceiling(), self.reduced(".4"))
 
     def test_a_record_that_is_not_in_the_chain_cannot_be_amended(self):
         say = self.say
@@ -637,7 +683,10 @@ class Forgetting(ClosingCase):
         self.knowledge.closings.forget()
         self.assertIn(CUSTOMER, self.stored())
         self.now += 1000
+        self.store.untidy = False
         self.knowledge.closings.forget()
+        # So the file gets written anew.
+        self.assertTrue(self.store.untidy)
         for text in (OWNER, CUSTOMER, "One report is lost", CUSTOMER_ENTRY["x"]):
             self.assertNotIn(text, self.stored())
         self.open()
@@ -645,7 +694,10 @@ class Forgetting(ClosingCase):
         self.assertEqual(self.repair().standing_ceiling, before.standing_ceiling)
         self.assertTrue(self.repair().reentry_eligible)
         self.refused(409, "no open order", self.say, placed, "harm", CUSTOMER)
-        self.assertIsNone(self.listed()["repair"])
+        listed = self.listed()
+        self.assertEqual(listed["without_key"], [])
+        for name in ("repair", "reason", "terminator"):
+            self.assertIsNone(listed[name])
         self.knowledge.closings.forget()
         self.assertEqual(self.evidence().breaches, breaches)
 

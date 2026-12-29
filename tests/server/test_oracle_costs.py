@@ -7,7 +7,12 @@ from itertools import pairwise
 
 from kinetic_trust_service.server.common.profiles import ZoneRules
 from kinetic_trust_service.server.common.sources import Evidence, Sources
-from kinetic_trust_service.server.oracle.costs import Breached, costs
+from kinetic_trust_service.server.oracle.costs import (
+    Breached,
+    costs,
+    wire_share,
+    wire_standing,
+)
 
 from .test_rules import body, changed
 from .zone import AGENT, REPORT
@@ -140,6 +145,12 @@ class Costing(unittest.TestCase):
                 for cost, ceiling in zip(found, before, strict=True):
                     self.assertLessEqual(cost.ceiling, ceiling + 1e-9)
                 self.assertIsNotNone(judged(cheap, found).standing_ceiling)
+
+    def test_no_rounding_makes_a_breach_cheaper(self):
+        """A record has fewer digits than a calculation."""
+        third = Fraction(1, 3)
+        self.assertGreater(Fraction(str(wire_share(third))), third)
+        self.assertLess(Fraction(str(wire_standing(100 * third))), 100 * third)
 
     def test_new_breaches_have_the_new_price(self):
         cheap = changed(f"repair/classes/{CLASSES[0]}/delta", 0.1)

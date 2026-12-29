@@ -1,6 +1,7 @@
 """The zone's own account of its breaches and repairs, and what the operator sees."""
 
 import unittest
+from fractions import Fraction
 from unittest.mock import patch
 
 from kinetic_trust_service.server.oracle import account as account_module
@@ -50,9 +51,10 @@ class TheZone(ClosingCase):
         self.now += 9 * DAY
         self.assertTrue(self.ambient(OTHER).consequential_hosting_forbidden)
 
-    def two_lineages(self):
+    def two_lineages(self, rules=None):
         """Let two lineages breach, and repair both."""
         self.declare(("key-5", OTHERS[1]))
+        self.open(rules)
         first, second = self.enter(), self.enter(OTHER)
         self.close(first)
         self.others_repair(second, harmed=AUTHORITY)
@@ -87,6 +89,7 @@ class TheZone(ClosingCase):
                 return db.execute(query).fetchone()[0]
 
         self.assertEqual(kept(), 1)
+        self.now += 5000
         self.open(changed("version", 2))
         self.assertEqual(kept(), 1)
         self.evidence()
@@ -196,6 +199,19 @@ class TheZone(ClosingCase):
             self.enter()
         self.enter(entry_class=AWAY)
         self.assertEqual(self.reproduction(), {"n": "1", "d": "12"})
+        # The operator never sees a number that looks better than it is.
+        shown = Fraction(str(self.knowledge.account()["reproduction"]))
+        self.assertGreater(shown, Fraction(1, 12))
+        self.assertAlmostEqual(float(shown), 1 / 12)
+
+    def test_more_than_all_is_all(self):
+        """Harm can show long after the breaches of a repair."""
+        placed = [self.close(self.enter()) for _ in range(11)]
+        self.now += 9 * DAY
+        for order in placed:
+            self.say(order, "harm", AUTHORITY, **UNREPAIRED)
+        self.assertEqual(self.reproduction(), {"n": "1", "d": "1"})
+        self.assertTrue(self.knowledge.account()["reproduction_too_high"])
 
     def test_who_rests_does_not_show_what_the_zone_can_do(self):
         """KTP-REPAIR: a second record within the interval closes its breach, and does
@@ -211,6 +227,21 @@ class TheZone(ClosingCase):
                 found = self.ambient()
                 self.assertEqual(found.metrics.open_stock, 0)
                 self.assertEqual(found.capacity.effective_capacity, capacity)
+
+    def test_everybody_rests_alone(self):
+        self.two_lineages(changed("repair/rest_seconds", 3600))
+        self.assertEqual(self.ambient().capacity.effective_capacity, 2)
+
+    def test_who_rests_is_not_forgotten(self):
+        self.kept_days = 1
+        rules = changed("repair/rest_seconds", 3 * DAY // 1000)
+        rules["repair"]["window_seconds"] = 100 * DAY // 1000
+        self.open(rules)
+        self.close(self.enter())
+        self.now += 2 * DAY
+        self.knowledge.closings.forget()
+        self.close(self.enter())
+        self.assertEqual(self.ambient().capacity.effective_capacity, 1)
 
 
 class Showing(ClosingCase):
@@ -269,6 +300,11 @@ class Showing(ClosingCase):
         self.enter()
         (found,) = self.knowledge.warnings_of_breaches()
         self.assertEqual(found, "an open breach stops the agents of lineage-1")
+        self.breach = self.repairs.listed()[-1]["breach_id"]
+        self.close(confirmed=False)
+        self.assertEqual(self.knowledge.warnings_of_breaches(), [found])
+        self.confirm()
+        self.assertEqual(self.knowledge.warnings_of_breaches(), [])
 
     def test_more_breaches_than_repairs_are_a_warning_of_their_own(self):
         """KTP-REPAIR: say that they exceed the capacity, and how the stock changes."""
