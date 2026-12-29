@@ -19,9 +19,20 @@ from .statements import (
     parties_of,
 )
 
-__all__ = ["check_review", "make_review", "silent_in", "verification"]
+__all__ = [
+    "LARGEST_REVIEW",
+    "LARGEST_STATEMENT",
+    "check_review",
+    "make_review",
+    "silent_in",
+    "verification",
+]
 
 REVIEW = "ktp-repair-review-v1"
+# In bytes. There can be 100 people, and each can write 1,000 characters.
+LARGEST_REVIEW = 2**22
+# The verifier signs all of the names.
+LARGEST_STATEMENT = 2**18
 
 _ENTRY = ("signed", "key", "entered_for_this_breach")
 _KEY = {"alg": "EdDSA", "crv": "Ed25519", "kty": "OKP"}

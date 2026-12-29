@@ -6,6 +6,10 @@ from decimal import Decimal
 
 from kinetic_trust_service.server.common.rules import digest
 from kinetic_trust_service.server.oracle.costs import wire_standing
+from kinetic_trust_service.server.repair.review import (
+    LARGEST_REVIEW,
+    LARGEST_STATEMENT,
+)
 
 from .oracle import AGENT, OPERATOR, OTHER
 from .repairing import (
@@ -381,6 +385,42 @@ class TheHarm(ClosingCase):
                 self.assertEqual(facts["declined_parties"], ["party-2"])
         # Nobody has to answer for a person who does not come.
         self.assertEqual(len(self.repairs.listed()), 2)
+
+
+class TheLargestRepair(ClosingCase):
+    def test_a_repair_with_many_people_has_room(self):
+        self.repair_with([f"{number:02} {'x' * 200}" for number in range(100)])
+
+    def test_a_repair_with_long_names_has_room(self):
+        long = "\U0001f9ea" * 990
+        self.repair_with([f"{number} {long}" for number in range(8)])
+
+    def repair_with(self, people):
+        """Whatever people write, their words must not stop the repair."""
+        self.knowledge.breaches.withdraw(self.breach, "Another one", by=OPERATOR)
+        self.breach = self.enter(affected=people)
+        order = self.order()
+        self.say(order, "seek", OWNER)
+        self.say(order, "acknowledge", OWNER)
+        for number, person in enumerate(people):
+            key, entry = person_key(person, number + 20)
+            kid = f"key-{number + 20}"
+            self.add_key(entry, kid=kid)
+            # Nothing else that somebody can type takes as much in a file.
+            harm = {"residual_harm": "\U0001f9ea" * 1000, **UNREPAIRED}
+            self.say(order, "harm", person, key=key, kid=kid, **harm)
+        review = self.repairs.review(self.breach)
+        # As the operator gets it, and as the verifier has to read it.
+        self.assertLess(len(json.dumps(review, indent=2)), LARGEST_REVIEW)
+        signed = verified(review, at=self.now // 1000)
+        self.assertLess(len(json.dumps(signed)), LARGEST_STATEMENT)
+        self.repairs.enter(signed, by=OPERATOR)
+        self.confirm()
+        self.assertTrue(self.repair().reentry_eligible)
+
+    def test_a_breach_with_longer_names_is_refused(self):
+        people = [f"{number:02} {'x' * 500}" for number in range(100)]
+        self.refused(400, "names together are too long", self.enter, affected=people)
 
 
 class AnAgentWasHarmed(ClosingCase):

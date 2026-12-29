@@ -1,6 +1,7 @@
 """``ktp-repair verify``: what somebody sees and signs who verifies a repair."""
 
 import time
+from unittest.mock import patch
 
 from kinetic_trust_service.server.common.rules import digest
 from kinetic_trust_service.server.repair.review import make_review
@@ -10,6 +11,8 @@ from .repairing import (
     AUTHORITY,
     CUSTOMER,
     CUSTOMER_ENTRY,
+    KEYS,
+    KIDS,
     OWNER,
     PEOPLE,
     VERIFIER,
@@ -101,6 +104,18 @@ class Verifying(RepairCase):
         printed = self.sign("verify", VERIFIER, FOLLOWED)
         self.assertIn(f"team-others answers for {OTHER}", printed)
         self.assertIn("another breach", printed)
+
+    def test_a_long_review_is_signed_too(self):
+        many = {f"person {number}": [f"person {number}"] for number in range(80)}
+        harm = {"residual_harm": "\U0001f9ea" * 1000}
+        with patch.dict(KEYS, dict.fromkeys(many, KEYS[CUSTOMER])):
+            with patch.dict(KIDS, dict.fromkeys(many, KIDS[CUSTOMER])):
+                self.make_review(
+                    *(("harm", person, harm) for person in many), affected=many
+                )
+        self.assertGreater(self.file.stat().st_size, 2**20)
+        self.sign("verify", VERIFIER)
+        self.assertEqual(self.signed()["review_digest"], digest(self.review))
 
     def test_a_changed_review_is_not_signed(self):
         self.review["statements"][1]["signed"]["signed_at"] += 1

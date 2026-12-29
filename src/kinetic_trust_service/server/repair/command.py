@@ -24,7 +24,7 @@ from ..common.files import check_new, write_public
 from ..common.forms import WORDS, DeclarationRefused, check_text
 from ..common.records import read_time
 from ..common.signing_key import create_signing_key, open_signing_key
-from .review import check_review, silent_in, verification
+from .review import LARGEST_REVIEW, check_review, silent_in, verification
 from .statements import (
     RELATIONS,
     UNREPAIRABLE,
@@ -189,7 +189,7 @@ def _show_review(review):
 def _read_review(options):
     """Return the review, if somebody can verify it as it is."""
     check_new(options.out)
-    review = read_file(options.review)
+    review = read_file(options.review, limit=LARGEST_REVIEW)
     try:
         check_review(review)
     except DeclarationRefused as error:

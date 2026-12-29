@@ -19,6 +19,7 @@ from ..common.proof_check import DECISION, PROOF
 from ..common.start import start
 from ..common.turns import Turns
 from ..common.web import Refusal, Response, Route, json_response
+from ..repair.review import LARGEST_STATEMENT
 from .entries import bad, checked, unknown_agent
 from .evidence import KNOWLEDGE_TABLES, RECONCILING_TABLES, Knowledge
 from .facts import Facts
@@ -160,6 +161,7 @@ class Oracle:
                 f"{breaches}/statement",
                 self._enter_statement,
                 callers=_OPERATOR,
+                body=LARGEST_STATEMENT,
             ),
             Route("GET", tests, self._list_tests, callers=_READERS),
             Route("POST", tests, self._order_test, callers=_OPERATOR),

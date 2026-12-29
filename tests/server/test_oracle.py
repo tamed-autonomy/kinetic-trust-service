@@ -9,6 +9,7 @@ from kinetic_trust_service.server.oracle.app import UPGRADES, Oracle
 from kinetic_trust_service.server.oracle.assessor import sign_order
 from kinetic_trust_service.server.recorder.app import UPGRADES as RECORDER_UPGRADES
 from kinetic_trust_service.server.recorder.app import Recorder
+from kinetic_trust_service.server.repair.review import LARGEST_STATEMENT
 
 from .oracle import crisis, digest, registration
 from .repairing import (
@@ -345,6 +346,16 @@ class RepairingCase(OracleCase):
 
 
 class Repairing(RepairingCase):
+    async def test_what_a_verifier_signs_can_be_long(self):
+        """It has the names of all who took part."""
+        await self.begin()
+        page = f"{BREACHES}/statement"
+        for size, status in ((LARGEST_STATEMENT - 100, 409), (LARGEST_STATEMENT, 413)):
+            with self.subTest(size=size):
+                body = {"order_id": "repair-1", "independent_of": ["x" * size]}
+                reply = await self.ask("POST", page, body)
+                self.assertEqual(reply.status_code, status, reply.text)
+
     async def test_from_the_breach_to_what_everybody_says(self):
         await self.begin()
         await self.do("POST", AGENTS, registration(), status=201)
