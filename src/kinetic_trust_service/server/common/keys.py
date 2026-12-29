@@ -25,7 +25,15 @@ from .documents import moment
 from .records import new_record
 from .sealed import seal, unseal
 
-__all__ = ["KEY_TABLES", "PURPOSES", "REASONS", "Key", "KeyRefused", "Keys"]
+__all__ = [
+    "KEY_TABLES",
+    "PURPOSES",
+    "REASONS",
+    "Key",
+    "KeyRefused",
+    "Keys",
+    "sign_es256",
+]
 
 _LOG = logging.getLogger("kinetic_trust_service.server")
 
@@ -118,7 +126,8 @@ def _name(purpose, jwk):
     return f"{purpose}-{hashlib.sha256(rfc8785.dumps(jwk)).hexdigest()[:16]}"
 
 
-def _sign(private, message):
+def sign_es256(private, message):
+    """Return the signature in the one form that KTP-CRYPTO allows."""
     # KTP-CRYPTO forbids a random number here, and the higher of the two values of s.
     method = ec.ECDSA(SHA256(), deterministic_signing=True)
     r, s = decode_dss_signature(private.sign(message, method))
@@ -136,7 +145,7 @@ class _Signer:
         key, private = self._keys._usable(self._purpose)
         if key.kid != kid or algorithm != _ALGORITHM:
             raise KeyRefused(f"{kid} does not sign {self._purpose} with {algorithm}")
-        return _sign(private, signing_input)
+        return sign_es256(private, signing_input)
 
 
 class Keys:
@@ -420,5 +429,5 @@ class Keys:
         key, private = self._usable(self._purposes[0])
         header = {"alg": _ALGORITHM, "kid": key.kid, "typ": _LIST_TYPE}
         message = ".".join(_segment(rfc8785.dumps(part)) for part in (header, body))
-        signature = _segment(_sign(private, message.encode("ascii")))
+        signature = _segment(sign_es256(private, message.encode("ascii")))
         return {**body, "signature": f"{message}.{signature}"}

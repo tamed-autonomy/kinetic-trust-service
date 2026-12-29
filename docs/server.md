@@ -4,10 +4,9 @@ This is a guide to `kinetic_trust_service.server`. It will become three programs
 on one computer: the Oracle, the enforcement point and the Flight Recorder. Each
 will have its own files and its own system user.
 
-**So far** there is the Flight Recorder, and what all three programs share:
-certificates, the signed zone declaration, the HTTPS server and client, the database
-file, the trusted clock and the signing keys. The Oracle and the enforcement point
-do not exist yet, so nothing here protects anything. Do not use it in production.
+**So far** there are the Flight Recorder, what all three programs share, and an
+Oracle that knows the zone but signs no Trust Proofs yet. The enforcement point does
+not exist yet, so nothing here protects anything. Do not use it in production.
 
 It runs on Linux and macOS. Install it with its extra packages:
 
@@ -205,8 +204,8 @@ restart all of them. Operators, auditors, agents and sensors are not refused.
 
 ## Signing keys
 
-The Oracle will have one key for Trust Proofs and one for readiness decisions, and
-the enforcement point one for its decision records. All of them are P-256 keys and
+The Oracle has one key for Trust Proofs and one for readiness decisions, and the
+enforcement point will have one for its decision records. All of them are P-256 keys and
 sign with ES256, which KTP-CRYPTO requires at Level 1. A program makes its keys
 itself when it first runs with a trusted clock.
 
@@ -436,6 +435,124 @@ deleted here. Nobody can ask yet for the deletion of single records before their
 which KTP-PRIVACY describes for personal data, and its encrypted form for such
 evidence does not exist here either. So keep personal data out of the records:
 identifiers, and nothing else about a person.
+
+## The Oracle
+
+It knows the agents of the zone and what the sensors report, and it will sign Trust
+Proofs. **It does not sign any yet.** Make it as its own system user, get its
+certificate, and run it:
+
+```bash
+ktp-oracle create /srv/ktp/oracle --zone /srv/ktp/zone
+ktp-oracle run /srv/ktp/oracle --zone /srv/ktp/zone
+```
+
+| Page | For | What it does |
+|---|---|---|
+| `GET /v1/agents` | Operators, auditors | Shows all agents |
+| `GET /v1/agents/{agent_id}` | Operators, auditors, the agent itself | Shows one, with its present standing |
+| `POST /v1/agents`, `PATCH` and `DELETE /v1/agents/{agent_id}` | Operators | Registers, changes and removes an agent |
+| `POST /v1/sensors/{sensor_id}/readings` and `…/readings/batch` | The sensor of this feed | Takes one reading, or up to 1,000 |
+| `GET /v1/sensors` | Operators, auditors | Shows who reports each feed, and who is silent |
+| `GET` and `POST /v1/soul` | Operators, `GET` also auditors | Shows and enters the answers of the sovereignty frameworks |
+| `GET` and `POST /v1/breaches`, `POST /v1/breaches/withdraw` | Operators, `GET` also auditors | Shows, enters and withdraws breaches |
+| `GET` and `POST /v1/assessments`, `POST /v1/assessments/enter`, `…/suspend` | Operators, `GET` also auditors | Shows and orders readiness tests, takes signed ones, and stops trusting one |
+
+Whatever the operator enters goes to the Flight Recorder, together with who entered
+it. This also works while the Flight Recorder is away: the record waits. With a clock
+that is not trusted, the Oracle takes nothing.
+
+The commands below need the directory of a certificate of the kind `operator`, as for
+the [signing keys](#signing-keys). `ktp-admin program status /srv/ktp/zone --as
+~/ktp-operator oracle` warns about silent sensors, missing answers and open breaches.
+
+### Agents
+
+```bash
+ktp-admin agent draft agent:guarantor:7gen:optimized:a1b2c3d4 > agent.json
+ktp-admin agent register /srv/ktp/zone --as ~/ktp-operator agent.json
+```
+
+Fill in the empty places of the draft first.
+
+| Member | Content |
+|---|---|
+| `lineage_id` | Your name for the lineage. A breach holds for everything with the same one, so an agent that replaces another keeps it. |
+| `metadata` | The `name`, the `purpose` and the `owner`. The owners are also who can answer for repairs in the zone. |
+| `assurance_level` | 1 to 3, as KTP-IDENTITY defines them |
+| `software` | The SHA-256 digests of the software, the model, the configuration, the tools and the permissions |
+| `transaction_count` | How often the agent has acted |
+| `resilience_history` | How it did under stress. This is what earns it standing. |
+
+**All of this is your word.** The Oracle cannot look into an agent. `agent list`,
+`agent show`, `agent change` and `agent remove` do the rest. `change` takes a file
+with only the members that change.
+
+An agent of the generations 0 to 2 needs the bond of a sponsor. Nothing here keeps
+such bonds yet, so these agents are refused. The answer to a registration also leaves
+out the tier, the bond and the credential that the example of KTP-TRANSPORT shows. A
+tier follows from each measurement, and the credential is the certificate.
+
+### Sensors
+
+A sensor sends `{"timestamp": "2027-01-15T08:00:00Z", "value": 12}` to the feed that
+the rules give it. The time is when it looked. `confidence` can only be 1, because
+KTP does not say what a lower one would change. Only the newest reading of a feed
+counts, and none is stored on the disk. After five reports that did not come, a feed
+is silent. If a signal has no reading at all, nobody gets a Trust Proof.
+
+### Answers of the sovereignty frameworks
+
+Until each framework of the rules has answered about an action, nobody can do it.
+
+```bash
+ktp-admin soul answer /srv/ktp/zone --as ~/ktp-operator \
+  FRAMEWORK OPERATION clear --until 2027-02-01 --reason 'Who answered, and how'
+```
+
+An answer counts for 31 days at most, and only for the action as the rules describe it
+now. `veto` in place of `clear` forbids the action. It also needs `--type` and
+`--authority`.
+
+### Breaches
+
+```bash
+ktp-admin breach enter /srv/ktp/zone --as ~/ktp-operator AGENT_ID misattestation \
+  --at 2027-01-15T08:00:00Z --affected zone:example --reason 'What happened'
+```
+
+**One open breach stops the whole zone, not only this agent.** KTP-REPAIR ends a
+breach with a reconciliation that everyone affected agrees to. Nothing here can do
+that yet. So a breach stays open until you withdraw it with `ktp-admin breach
+withdraw`, which is only for something that never happened. To stop one agent without
+stopping the zone, remove it or suspend its readiness tests.
+
+### Readiness tests
+
+Before an agent may do something, somebody else has to test that it can. That is the
+assessor. The key of the assessor must be on no computer that the operator of the
+Oracle uses, or the test proves nothing.
+
+1. The assessor runs `ktp-admin assessment key assessor.key --assessor assessor-1` and
+   gives the operator what it prints. The operator adds that to `rules.assessors`,
+   signs the declaration again and restarts the programs. A key lasts one year.
+2. The operator orders a test, and gives the file to the assessor:
+   ```bash
+   ktp-admin assessment order /srv/ktp/zone --as ~/ktp-operator \
+     AGENT_ID OPERATION --assessor assessor-1 --out order.json
+   ```
+3. The assessor does the checks that the order names, after the order was made. Then
+   the assessor signs, with a file for each check that shows its result:
+   ```bash
+   ktp-admin assessment sign order.json --key assessor.key --out signed.json \
+     --check rollback 2027-01-15T08:00:00Z rollback.log
+   ```
+   This prints what the signature is about. Compare it with what was tested.
+4. The operator enters it with `ktp-admin assessment enter`.
+
+A test counts once, for exactly this software, this action and these rules. It ends
+with its time, with other software, and with a new version of the rules. `assessment
+suspend` ends it at once. `assessment list` shows what counts.
 
 ## Revoke and renew certificates
 

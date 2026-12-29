@@ -1,0 +1,336 @@
+"""The breaches in the zone, and what they mean for the agents."""
+
+import unittest
+
+from kinetic_trust_library.v3.api import ValidationError
+from kinetic_trust_library.v3.wire_precision import wire_floor
+
+from kinetic_trust_service.server.common.records import write_time
+from kinetic_trust_service.server.common.sources import Sources
+
+from .oracle import AGENT, NOW, OPERATOR, OTHER, KnowledgeCase
+from .zone import REPORT, zone_rules
+
+ENTRY = "act-outside-decision"
+AWAY = "seeking-without-attendance"
+DAY = 86_400_000
+
+
+class BreachCase(KnowledgeCase):
+    def setUp(self):
+        super().setUp()
+        self.register()
+        self.register(
+            agent_id=OTHER,
+            lineage_id="lineage-2",
+            metadata={"name": "x", "purpose": "x", "owner": "team-others"},
+        )
+
+    def enter(self, agent=AGENT, *, late=0, **changes):
+        body = {
+            "agent_id": agent,
+            "entry_class": ENTRY,
+            "breached_at": write_time(self.now - late),
+            "affected": ["zone:test"],
+            "reason": "It wrote another report than it had asked for",
+            **changes,
+        }
+        return self.knowledge.breaches.enter(body, by=OPERATOR)
+
+    def written(self):
+        """Return the standing as a record has it, rounded down."""
+        return float(wire_floor(self.knowledge.standing(AGENT)))
+
+    def evidence(self, agent=AGENT):
+        return self.knowledge.evidence(agent, REPORT)
+
+    def sources(self, agent=AGENT):
+        operation = self.rules.operation(REPORT, agent=agent, request_id="r-1")
+        evidence = self.evidence(agent)
+        return operation, Sources(self.rules.policy, operation, lambda _: evidence)
+
+    def repair(self, agent=AGENT):
+        operation, sources = self.sources(agent)
+        return sources.repair.evaluate(
+            actual_operation=operation,
+            evaluated_at=self.now // 1000,
+            clock_healthy=True,
+        )
+
+    def ambient(self, agent=AGENT):
+        operation, sources = self.sources(agent)
+        return sources.ambient.evaluate(
+            actual_operation=operation,
+            evaluated_at=self.now // 1000,
+            clock_healthy=True,
+        )
+
+
+class Barring(BreachCase):
+    def test_an_open_breach_bars_its_agent(self):
+        self.assertTrue(self.repair().reentry_eligible)
+        name = self.enter()
+        self.assertRegex(name, r"\Abreach-[0-9a-f-]{36}\Z")
+        self.open()
+        found = self.repair()
+        self.assertFalse(found.reentry_eligible)
+        self.assertEqual(found.reason, "REPAIR_UNRECONCILED")
+        self.assertTrue(self.repair(OTHER).reentry_eligible)
+
+    def test_time_does_not_end_a_breach(self):
+        self.enter()
+        self.now += 1000 * DAY
+        self.assertFalse(self.repair().reentry_eligible)
+
+    def test_the_whole_entry_is_what_library_needs(self):
+        standing = self.written()
+        self.enter(late=5000)
+        (entry,) = self.evidence().breaches
+        self.assertRegex(entry.pop("breach_anchor"), r"\Asha256:[0-9a-f]{64}\Z")
+        self.assertEqual(
+            entry,
+            {
+                "entry_class": ENTRY,
+                "standing_at_breach": standing,
+                "previous_delta": 0,
+                "breached_at": NOW - 5,
+                "breaching_terminator": "team-reports",
+                "required_parties": ["team-reports", "zone:test"],
+                "record_facts": None,
+            },
+        )
+
+    def test_a_new_name_does_not_shed_a_breach(self):
+        """KTP-REPAIR: it attaches to the lineage, and to all that come from it."""
+        self.enter()
+        new = "agent:guarantor:7gen:optimized:00000001"
+        self.register(agent_id=new)
+        self.assertFalse(self.repair(new).reentry_eligible)
+
+    def test_a_new_registration_does_not_shed_a_breach(self):
+        self.enter()
+        self.knowledge.agents.remove(AGENT, by=OPERATOR)
+        self.register(lineage_id="lineage-3")
+        self.assertFalse(self.repair().reentry_eligible)
+
+    def test_a_later_breach_costs_at_least_as_much_as_the_one_before(self):
+        rules = zone_rules()
+        rules["repair"]["classes"][ENTRY]["delta"] = 0.5
+        self.open(rules)
+        standing = self.written()
+        self.enter(late=2000)
+        self.enter(entry_class=AWAY)
+        first, second = self.evidence().breaches
+        self.assertEqual(first["previous_delta"], 0)
+        self.assertEqual(second["previous_delta"], 0.5)
+        self.assertEqual(first["standing_at_breach"], standing)
+        self.assertAlmostEqual(second["standing_at_breach"], standing / 2, places=9)
+        self.assertAlmostEqual(
+            float(self.repair().standing_ceiling), standing / 4, places=9
+        )
+
+    def test_a_cheaper_breach_does_not_make_the_next_one_cheaper(self):
+        rules = zone_rules()
+        rules["repair"]["classes"][ENTRY]["delta"] = 0.5
+        self.open(rules)
+        self.enter(late=2000)
+        self.enter(late=1000, entry_class=AWAY)
+        self.enter(entry_class=AWAY)
+        before = [entry["previous_delta"] for entry in self.evidence().breaches]
+        self.assertEqual(before, [0, 0.5, 0.5])
+        self.assertFalse(self.repair().reentry_eligible)
+
+    def test_many_breaches_of_one_agent_can_be_judged(self):
+        """Each one makes the number longer, and Library takes only so many digits."""
+        for late in range(30):
+            self.enter(late=late * 1000)
+        self.assertEqual(self.repair().reason, "REPAIR_UNRECONCILED")
+
+    def test_breaches_can_be_entered_in_any_order(self):
+        """The order of the acts counts, and Library refuses any other."""
+        self.enter()
+        self.enter(late=3000, entry_class=AWAY)
+        self.enter(late=1000)
+        self.enter()
+        times = [entry["breached_at"] for entry in self.evidence().breaches]
+        self.assertEqual(times, [NOW - 3, NOW - 1, NOW, NOW])
+        self.assertFalse(self.repair().reentry_eligible)
+
+    def test_the_agent_has_no_standing_while_a_breach_is_open(self):
+        self.enter()
+        operation, sources = self.sources()
+        with self.assertRaisesRegex(ValidationError, "REPAIR_UNRECONCILED"):
+            sources.standing(evaluated_at=NOW)
+
+
+class Zonewide(BreachCase):
+    def test_a_zone_without_a_breach_has_its_declared_capacity(self):
+        found = self.ambient()
+        self.assertEqual(found.capacity.effective_capacity, 4)
+        self.assertEqual(found.pressure_floor, 0)
+        self.assertTrue(found.criticality_valid)
+        self.assertFalse(found.consequential_hosting_forbidden)
+
+    def test_one_open_breach_stops_the_whole_zone(self):
+        """Nobody can record a reconciliation yet, so the zone has shown no repair."""
+        self.enter(OTHER)
+        for days in (0, 1, 2, 30):
+            with self.subTest(days=days):
+                self.now = NOW * 1000 + days * DAY
+                found = self.ambient(AGENT)
+                self.assertEqual(found.capacity.effective_capacity, 0)
+                self.assertTrue(found.consequential_hosting_forbidden)
+
+    def test_every_breach_is_counted_once_in_its_time(self):
+        start = self.rules.windows(NOW)[-1][0] * 1000
+        self.now = start - 1
+        self.enter()
+        self.now = start
+        self.enter()
+        self.enter(OTHER, entry_class=AWAY)
+        self.now = NOW * 1000
+        self.enter()
+        ledger = self.evidence().ledger
+        none = dict.fromkeys(self.rules.breach_classes, 0)
+        self.assertEqual(
+            ledger["current"],
+            {
+                "prior_stock": 1,
+                "prior_stock_by_class": {**none, ENTRY: 1},
+                "arrivals": [
+                    {"lineage": "lineage-1", "counts": {ENTRY: 2}},
+                    {"lineage": "lineage-2", "counts": {AWAY: 1}},
+                ],
+                "prior_banked_excess": 0,
+                "prior_bank_by_class": none,
+                "retired_excess": 0,
+                "retired_excess_by_class": none,
+            },
+        )
+        flags = [window["backlog_positive"] for window in ledger["capacity_windows"]]
+        self.assertEqual(flags, [False] * 5 + [True] * 2)
+        last = ledger["capacity_windows"][-1]["backlog_by_class"]
+        self.assertEqual({name for name in last if last[name]}, {ENTRY, AWAY})
+        self.assertEqual(ledger["reproduction_at_idle"], {"n": "1", "d": "4"})
+        self.assertEqual(self.ambient().metrics.open_stock, 4)
+
+    def test_the_arrival_counts_and_not_the_act(self):
+        """KTP-REPAIR counts breaches that enter the audit chain in a window."""
+        self.enter(late=300 * DAY)
+        current = self.evidence().ledger["current"]
+        self.assertEqual(current["prior_stock"], 0)
+        self.assertEqual(len(current["arrivals"]), 1)
+
+    def test_the_roots_are_those_who_answer_for_the_agents(self):
+        self.assertEqual(self.evidence().ledger["accountable_roots"], 2)
+        self.knowledge.agents.remove(OTHER, by=OPERATOR)
+        self.assertEqual(self.evidence().ledger["accountable_roots"], 1)
+
+    def test_every_change_changes_the_head(self):
+        heads = [self.evidence().ledger["ledger_head"]]
+        name = self.enter()
+        heads.append(self.evidence().ledger["ledger_head"])
+        self.enter()
+        heads.append(self.evidence().ledger["ledger_head"])
+        self.assertEqual(len(set(heads)), 3)
+        self.assertEqual(self.evidence().ledger["window_ledger_head"], heads[-1])
+        self.knowledge.breaches.withdraw(name, "A mistake", by=OPERATOR)
+        self.assertNotIn(self.evidence().ledger["ledger_head"], heads)
+
+
+class Entering(BreachCase):
+    def test_a_breach_is_recorded(self):
+        name = self.enter()
+        record = self.records()[-1]
+        self.assertEqual(record["agent_id"], AGENT)
+        self.assertEqual(
+            record["reason"], "It wrote another report than it had asked for"
+        )
+        self.assertEqual(
+            record["content"],
+            {
+                "event": "breach_entered",
+                "by": OPERATOR,
+                "breach_id": name,
+                "entry_class": ENTRY,
+                "breached_at": write_time(self.now),
+                "lineage_id": "lineage-1",
+                "standing_at_breach": self.written(),
+                "terminator": "team-reports",
+                "affected": ["zone:test"],
+            },
+        )
+
+    def test_a_breach_that_was_a_mistake_can_be_withdrawn(self):
+        first, second = self.enter(), self.enter()
+        self.knowledge.breaches.withdraw(first, "The log was wrong", by=OPERATOR)
+        self.assertEqual(
+            [entry["breach_id"] for entry in self.knowledge.breaches.listed()],
+            [second],
+        )
+        record = self.records()[-1]
+        self.assertEqual(record["agent_id"], AGENT)
+        self.assertEqual(record["reason"], "The log was wrong")
+        self.assertEqual(
+            record["content"],
+            {"event": "breach_withdrawn", "by": OPERATOR, "breach_id": first},
+        )
+        self.knowledge.breaches.withdraw(second, "The same", by=OPERATOR)
+        self.assertTrue(self.repair().reentry_eligible)
+        self.assertEqual(self.ambient().pressure_floor, 0)
+
+    def test_only_a_known_breach_can_be_withdrawn(self):
+        name = self.enter()
+        withdraw = self.knowledge.breaches.withdraw
+        self.refused(404, "no such breach", withdraw, "breach-1", "x", by=OPERATOR)
+        self.refused(400, "reason", withdraw, name, "", by=OPERATOR)
+
+    def test_the_operator_sees_every_breach(self):
+        name = self.enter()
+        (found,) = self.knowledge.breaches.listed()
+        self.assertEqual(
+            found,
+            {
+                "breach_id": name,
+                "agent_id": AGENT,
+                "lineage_id": "lineage-1",
+                "entry_class": ENTRY,
+                "breached_at": write_time(self.now),
+                "entered_at": write_time(self.now),
+                "affected": ["zone:test"],
+                "reason": "It wrote another report than it had asked for",
+            },
+        )
+
+    def test_the_form_is_checked(self):
+        for changes, text in (
+            ({"entry_class": "annoying"}, "entry_class"),
+            ({"entry_class": []}, "entry_class"),
+            ({"breached_at": write_time(self.now + 1)}, "future"),
+            ({"breached_at": "today"}, "time"),
+            ({"breached_at": 5}, "time"),
+            ({"affected": []}, "affected"),
+            ({"affected": "x"}, "affected"),
+            ({"affected": ["x", "x"]}, "affected"),
+            ({"affected": [1]}, "affected"),
+            ({"reason": ""}, "reason"),
+            ({"more": 1}, "more is unknown"),
+        ):
+            with self.subTest(changes=changes):
+                self.refused(400, text, self.enter, **changes)
+        unknown = "agent:guarantor:7gen:optimized:00000000"
+        self.refused(404, "no such agent", self.enter, unknown)
+        self.refused(400, "agent_id", self.enter, 5)
+
+    def test_a_change_counts_only_with_its_record(self):
+        name = self.enter()
+        self.knowledge = self.fail_to_record()
+        with self.assertRaises(OSError):
+            self.enter(OTHER)
+        with self.assertRaises(OSError):
+            self.knowledge.breaches.withdraw(name, "x", by=OPERATOR)
+        self.assertEqual(len(self.knowledge.breaches.listed()), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

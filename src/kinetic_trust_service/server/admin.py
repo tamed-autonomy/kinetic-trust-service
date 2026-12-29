@@ -4,19 +4,16 @@ Most of it works on the zone's files. Some commands ask a program that runs.
 """
 
 import argparse
-import asyncio
 import json
 import sys
 import time
 from datetime import timedelta
 from pathlib import Path
 
+from .common.asking import ask_program, current_declaration, day
 from .common.certificates import (
     KINDS,
     Authority,
-    Identity,
-    Revocations,
-    component_id,
     create_request,
     describe_authority,
     read_authority,
@@ -27,7 +24,6 @@ from .common.declaration import (
     create_operator_key,
     load_declaration,
     open_operator_key,
-    read_operator_key,
     sign_declaration,
 )
 from .common.documents import moment, read_object
@@ -38,6 +34,7 @@ from .common.rules import RULES
 from .common.sealed import create_secret, load_secret
 from .common.store import Store
 from .common.versions import SOFTWARE
+from .oracle.commands import add_commands
 
 __all__ = ["main"]
 
@@ -73,17 +70,9 @@ def _authority(options):
     return describe_authority(read_authority(options.directory / "authority.pem"))
 
 
-def _current(directory):
-    """Return the declaration that counts now, or None."""
-    path = directory / "declaration.json"
-    if not path.exists():
-        return None
-    return load_declaration(read_public(path), read_operator_key(directory)[0])
-
-
 def _declaration_draft(options):
     zone, authority = _authority(options)
-    current = _current(options.directory)
+    current = current_declaration(options.directory)
     if current is not None:
         body = {**current.body, "version": current.version + 1}
         if body["rules"]["software"] != SOFTWARE:
@@ -128,7 +117,7 @@ def _declaration_sign(options):
         raise Mistake(f"zone: this directory belongs to {zone}")
     if body["authority"] != authority:
         raise Mistake(f"authority: the zone's own is {authority}")
-    current = _current(options.directory)
+    current = current_declaration(options.directory)
     if current is not None:
         if declared.version <= current.version:
             raise Mistake(f"version: needs to be higher than {current.version}")
@@ -191,71 +180,21 @@ def _clock_reset(options):
     print(f"The latest time was {moment(before)}. It is now {moment(now)}.")
 
 
-def _ask(options, method, path, body=None):
-    """Ask a program that runs, with the operator's own certificate."""
-    # Only these commands need the server's extra packages.
-    from .common.client import CallFailed, Client
-
-    directory = options.identity
-    declaration = _current(options.directory)
-    if declaration is None:
-        raise Mistake("the zone has no declaration yet")
-    identity = Identity(
-        zone=declaration.zone,
-        certificate=directory / "tls.pem",
-        key=directory / "tls.key",
-        secret=load_secret(
-            directory / "secret", lambda: ask_passphrase(options, "Your passphrase")
-        ),
-        authority=read_authority(options.directory / "authority.pem"),
-        revoked=options.directory / "revoked.pem",
-    )
-    address = declaration.program(options.program)
-    server = component_id(options.program, declaration.zone, address["name"])
-
-    async def ask():
-        client = Client(
-            identity,
-            (address["host"], address["port"]),
-            server,
-            revocations=Revocations(identity.revoked, identity.authority),
-        )
-        try:
-            reply = await client.ask(method, path, body)
-            return reply.status, reply.json()
-        finally:
-            await client.close()
-
-    try:
-        status, answer = asyncio.run(ask())
-    except CallFailed as error:
-        raise Mistake(str(error)) from None
-    if status != 200:
-        error = answer["error"]
-        raise Mistake(f"{server} refuses: {error['code']}: {error['message']}")
-    return answer
-
-
 def _key_list(options):
-    for key in _ask(options, "GET", "/v1/keys")["keys"]:
+    for key in ask_program(options, "GET", "/v1/keys")["keys"]:
         print(f"{key['key_id']}  until {key['valid_until']}  {key['status']}")
 
 
 def _key_rotate(options):
     body = {"purpose": options.purpose}
-    key = _ask(options, "POST", "/v1/keys/rotate", body)["key_id"]
+    key = ask_program(options, "POST", "/v1/keys/rotate", body)["key_id"]
     print(f"{key} signs now. The former key stays valid for 7 days at most.")
 
 
 def _key_revoke(options):
     body = {"key_id": options.key, "reason": options.reason}
-    _ask(options, "POST", "/v1/keys/revoke", body)
+    ask_program(options, "POST", "/v1/keys/revoke", body)
     print(f"Revoked {options.key}.")
-
-
-def _time(text, moment="00:00:00.000"):
-    """Take a day as its first moment in UTC, or as another one."""
-    return text if "T" in text else f"{text}T{moment}Z"
 
 
 def _hold_place(options):
@@ -265,17 +204,17 @@ def _hold_place(options):
     }
     for name in ("start", "end", "review_at"):
         value = getattr(options, name)
-        given[name] = None if value is None else _time(value)
+        given[name] = None if value is None else day(value)
     # The last day is a whole one.
-    given["ends_at"] = _time(options.ends_at, "23:59:59.999")
-    hold = _ask(options, "POST", "/v1/flight-recorder/holds", given)
+    given["ends_at"] = day(options.ends_at, "23:59:59.999")
+    hold = ask_program(options, "POST", "/v1/flight-recorder/holds", given)
     receipt = hold["receipt"]
     print(f"{hold['hold_id']} keeps {hold['records']} records, and new ones that fit.")
     print(f"See record {receipt['record_id']}, number {receipt['chain_position']}.")
 
 
 def _hold_list(options):
-    holds = _ask(options, "GET", "/v1/flight-recorder/holds")["holds"]
+    holds = ask_program(options, "GET", "/v1/flight-recorder/holds")["holds"]
     if not holds:
         print("There is no hold.")
     for hold in holds:
@@ -287,17 +226,17 @@ def _hold_list(options):
 
 def _hold_end(options):
     body = {"hold_id": options.hold, "reason": options.reason}
-    _ask(options, "POST", "/v1/flight-recorder/holds/end", body)
+    ask_program(options, "POST", "/v1/flight-recorder/holds/end", body)
     print(f"Ended {options.hold}. What is due now is deleted within the hour.")
 
 
 def _clock_confirm(options):
-    _ask(options, "POST", "/v1/flight-recorder/date", {"date": options.date})
+    ask_program(options, "POST", "/v1/flight-recorder/date", {"date": options.date})
     print("Confirmed. The Flight Recorder deletes again what is due.")
 
 
 def _program_status(options):
-    found = _ask(options, "GET", "/v1/status")
+    found = ask_program(options, "GET", "/v1/status")
     state = "is not healthy" if found["problems"] else "is healthy"
     print(f"{found['component_id']} {state}.")
     for problem in found["problems"]:
@@ -457,6 +396,7 @@ def _parser():
     found = key_command("revoke", _key_revoke, "Stop trusting a key at once")
     found.add_argument("key", help="its name, as the list shows it")
     found.add_argument("--reason", choices=REASONS, required=True)
+    add_commands(subject, command, asking)
     return parser
 
 

@@ -465,6 +465,12 @@ class Sources:
             normalizer=policy.normalizer,
         )
 
+    def standing(self, *, evaluated_at):
+        """Return the agent's standing alone, whatever Soul or a sensor says."""
+        return self._standing(
+            {"actual_operation": self._operation, "evaluated_at": evaluated_at}
+        )
+
     def assess(self, operation_bytes, *, evaluated_at):
         """Answer Library's evaluation, which asks for the current reading."""
         core, _, _ = self.compute(operation_bytes, evaluated_at=evaluated_at)
