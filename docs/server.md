@@ -161,6 +161,9 @@ ktp-admin key revoke /srv/ktp/zone --as ~/ktp-operator oracle KEY --reason key_c
 - **Revoke** a key as soon as it may be known to others. It stops at once, and the
   program makes a new one. Signatures of a revoked key fail for good.
 
+If the computer's clock was ahead when a key was made, that key is not valid yet. The
+program reports this as a problem. Set the clock right and rotate the key.
+
 Every program with keys serves `GET /v1/keys` and `GET /v1/revocations` to everyone in
 the zone. The second is the list of KTP-CRYPTO. The RFC does not say how that list is
 signed. Here, the program's main key signs it as a compact JWS of the type
@@ -170,7 +173,9 @@ signed. Here, the program's main key signs it as a compact JWS of the type
 hardware identifiers and the boot time. A key like that could not be opened after a
 restart, so a random secret file or a passphrase is used. It also asks for private
 keys that are locked in memory and wiped after use. Python cannot promise that.
-The private half of a key is deleted when its successor starts to sign.
+The private half of a key is deleted when its successor starts to sign. If something
+reads the database just then, such as a backup, the program overwrites the deleted
+content as soon as it can, and its log says so.
 
 ## Revoke and renew certificates
 
@@ -213,8 +218,8 @@ All of that comes before the server keeps any of the body.
 | Requests of one caller in a second | 100 | 429 |
 | Requests of one caller at once | 64 | 429 |
 | Requests at once in one connection | 32 | HTTP/2 makes the caller wait |
-| Bodies of one caller in a second | 1 MiB | 429 |
-| HTTP/2 frames of one caller in a second | 2000 | The connection ends |
+| Bodies of one caller in a second, as they arrive | 1 MiB | 429 |
+| HTTP/2 frames of one caller in a second | 20 for each request allowed, so 2000 | The connection ends |
 | Body | 64 KiB, if the page has no other limit | 413. After 1 MiB more, the rest is not read. |
 | Headers | 16 KiB | 431, or the connection ends |
 | Time for a body | 5 seconds | 408 |
@@ -223,7 +228,12 @@ All of that comes before the server keeps any of the body.
 
 A caller here means one certificate. So a stolen certificate that was revoked takes
 nothing from the one that replaced it. The operator declares the first and the
-fourth limit, and the others are fixed.
+fourth limit, and the others are fixed. Every 512 bytes of headers count as another
+frame, because HTTP/2 can pack a whole header into one byte.
+
+These limits need a certificate to count by. Whoever can reach the port without one
+can still open so many connections that new ones fail. Connections that are open go
+on. Let a firewall allow only the computers of the zone.
 
 KTP-TRANSPORT requires limits but leaves the numbers open. These are this package's
 choice. Errors have the form of KTP-TRANSPORT. For the cases that its registry does

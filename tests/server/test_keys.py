@@ -5,6 +5,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -30,7 +31,17 @@ ORDER = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
 
 class Clock:
     def __init__(self):
+        self.latest = 0
         self.time, self.healthy = NOW, True
+
+    @property
+    def time(self):
+        return self._time
+
+    @time.setter
+    def time(self, value):
+        self._time = value
+        self.latest = max(self.latest, value)
 
     def read(self):
         return ClockReading(self.time, self.healthy)
@@ -258,8 +269,7 @@ class Rotating(KeysCase):
     def test_the_old_key_is_listed_for_thirty_more_days(self):
         old = self.keys.current("trust-proof").kid
         self.keys.rotate("trust-proof", by="operator")
-        self.later(37)
-        self.clock.time -= 1
+        self.clock.time += 37 * DAY - 1
         self.assertIn(old, self.keys.listed("trust-proof"))
         self.clock.time += 1
         self.assertNotIn(old, self.keys.listed("trust-proof"))
@@ -297,6 +307,36 @@ class Rotating(KeysCase):
                 self.assertEqual(set(self.keys.listed("trust-proof")), {old})
                 with self.store.write() as db:
                     db.execute("DROP TRIGGER stop")
+
+    def test_a_clock_that_was_set_back_brings_no_key_back(self):
+        self.keys.rotate("trust-proof", by="operator")
+        self.later(38)
+        before = self.keys.public_list()
+        self.assertEqual(len(before["keys"]), 2)
+        self.later(-34)
+        self.clock.healthy = False
+        self.assertEqual(self.keys.public_list(), before)
+        self.assertEqual(len(self.keys.listed("trust-proof")), 1)
+
+    def test_a_key_from_the_future_is_a_problem_until_it_is_replaced(self):
+        """The operator set the clock right, but this key does not sign yet."""
+        self.clock.time = NOW + 400 * DAY
+        self.keys.rotate("trust-proof", by="operator")
+        self.clock.latest = 0
+        self.clock.time = NOW + DAY
+        self.assertIn("not valid before", self.keys.problem())
+        future = self.keys.current("trust-proof").kid
+        self.assertNotIn(future, self.keys.listed("trust-proof"))
+        purposes = [key["purpose"] for key in self.keys.public_list()["keys"]]
+        self.assertEqual(purposes.count("trust-proof"), 1)
+        self.keys.rotate("trust-proof", by="operator")
+        self.assertIsNone(self.keys.problem())
+        self.assertSigns(self.keys)
+        for key in self.keys.public_list()["keys"]:
+            self.assertLess(key["valid_from"], key["valid_until"])
+        # Whatever it signed meanwhile must fail as revoked, not as unknown.
+        self.keys.revoke(future, "key_compromise", by="operator")
+        self.assertTrue(self.keys.listed("trust-proof")[future].revoked)
 
     def test_a_rotation_needs_a_trusted_clock_and_a_key(self):
         with self.assertRaises(KeyRefused):
@@ -344,13 +384,44 @@ class Revoking(KeysCase):
         for purpose in self.purposes:
             self.assertIsNone(self.keys.current(purpose))
         self.assertRegex(self.keys.problem(), "no key")
+        # The next look finds what is still good, and replaces the revoked one.
+        other = self.stored("readiness-decision")
+        self.keys.make_missing()
+        self.assertNotEqual(self.assertSigns(self.keys), kid)
+        self.assertEqual(self.assertSigns(self.keys, "readiness-decision"), other)
+
+    def stored(self, purpose):
+        with self.store.read() as db:
+            return db.execute(
+                "SELECT kid FROM signing_keys WHERE purpose = ? AND sealed IS NOT NULL",
+                (purpose,),
+            ).fetchone()[0]
+
+    def test_two_threads_that_miss_a_key_make_one(self):
+        """The program looks for missing keys just when the operator revokes one."""
+        kid = self.keys.current("trust-proof").kid
+        with patch.object(self.keys, "make_missing"):
+            self.keys.revoke(kid, "key_compromise", by="operator")
+        write = self.store.write
+
+        @contextmanager
+        def late():
+            self.store.write = write
+            self.keys.make_missing()
+            with write() as db:
+                yield db
+
+        self.store.write = late
+        self.keys.make_missing()
+        self.assertEqual(self.assertSigns(self.keys), self.stored("trust-proof"))
 
     def test_a_revocation_counts_even_if_the_old_key_cannot_be_overwritten(self):
         kid = self.keys.current("trust-proof").kid
         with (
-            patch.object(self.store, "shred", side_effect=sqlite3.OperationalError),
-            self.assertLogs("kinetic_trust_service.server", "ERROR"),
+            self.store.read() as reader,
+            self.assertLogs("kinetic_trust_service.server", "WARNING"),
         ):
+            reader.execute("SELECT * FROM signing_keys").fetchall()
             self.keys.revoke(kid, "key_compromise", by="operator")
         self.assertNotEqual(self.assertSigns(self.keys), kid)
 

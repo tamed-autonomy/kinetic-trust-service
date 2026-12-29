@@ -246,6 +246,7 @@ class Program:
             self.clock.read()
             if self.keys is not None:
                 await asyncio.to_thread(self.keys.make_missing)
+            await asyncio.to_thread(self.store.tidy)
             await asyncio.to_thread(self._remember)
             await asyncio.sleep(_LOOK_EVERY)
 
