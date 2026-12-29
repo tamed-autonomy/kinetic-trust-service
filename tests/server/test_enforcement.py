@@ -10,6 +10,7 @@ import threading
 import unittest
 import unittest.mock
 from pathlib import Path
+from dataclasses import replace
 from types import SimpleNamespace
 
 import rfc8785
@@ -925,7 +926,25 @@ class Signing(EnforcingCase):
     def test_a_refused_action(self):
         self.suspend_test()
         _, record = self.denied("READINESS_UNAVAILABLE", *POLICY)
-        self.check(record)
+        self.assertEqual(
+            write_time(self.check(record)["expires_at"] * 1000),
+            self.proof["expires_at"],
+        )
+
+    def test_a_signature_ends_with_the_decision(self):
+        """The decision can end before the proof, for example with a key."""
+        real = Case.decide
+
+        def shorter(case, *arguments, **more):
+            decision = real(case, *arguments, **more)
+            return replace(decision, expires_at=decision.expires_at - 3)
+
+        with unittest.mock.patch.object(Case, "decide", shorter):
+            self.assertEqual(self.send().status, 200)
+        (record,) = self.decisions()
+        ends = record["content"]["expires_at"]
+        self.assertLess(ends, self.proof["expires_at"])
+        self.assertEqual(write_time(self.check(record)["expires_at"] * 1000), ends)
 
     def test_a_decision_without_a_geometry_has_no_signature(self):
         _, record = self.denied("ACTION_UNDECLARED", *POLICY, path="/reports/1")
@@ -936,8 +955,11 @@ class Signing(EnforcingCase):
         """The key was revoked a moment ago, and this program did not notice yet."""
         with self.pep_store.write() as db:
             db.execute("UPDATE signing_keys SET sealed = NULL, revoked_at = 1")
-        with self.assertLogs("kinetic_trust_service.server", "ERROR"):
-            _, record = self.denied("RECORD_UNSIGNED", *POLICY)
+        with self.assertLogs("kinetic_trust_service.server", "ERROR") as log:
+            answer, record = self.denied("RECORD_UNSIGNED", *POLICY)
+        # Only the kind of the error, because its text can quote evidence.
+        self.assertRegex(log.output[0], r": KeyRefused\Z")
+        self.assertRegex(answer.found["message"], "unavailable")
         self.assertIsNone(record["carrier"])
         self.assertEqual(geometry_of(record)["result"]["supervision"], "stable")
         self.assertEqual(self.reserved(), ["request-1"])
