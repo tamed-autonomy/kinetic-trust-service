@@ -3,9 +3,10 @@
 import argparse
 import asyncio
 import sys
+import uuid
 from pathlib import Path
 
-from .agent import Agent, Refused
+from .agent import Agent, Refused, Unknown
 from .common.asking import asking_options, join_as
 from .common.client import CallFailed
 from .common.command import Mistake, passphrase_option, run_command
@@ -14,9 +15,15 @@ from .common.files import read_public
 
 __all__ = ["main"]
 
+# The exit code if nobody knows whether the action was done.
+_UNKNOWN = 3
 
-def _ask(options, question):
-    """Return the answer to ``question``, which gets the agent."""
+
+def _ask(options, question, *, code=1):
+    """Return the answer to ``question``, which gets the agent.
+
+    ``code`` is what the command ends with if there is no answer or a refusal.
+    """
     declaration, identity = join_as(options)
 
     async def ask():
@@ -31,13 +38,22 @@ def _ask(options, question):
             said.append(error.remedy)
         if error.wait is not None:
             said.append(f"Seconds to wait: {error.wait}")
-        raise Mistake("\n".join(said)) from None
-    except (CallFailed, ValueError) as error:
+        raise Mistake("\n".join(said), code) from None
+    except Unknown as error:
+        raise Mistake(str(error), _UNKNOWN) from None
+    except CallFailed as error:
+        raise Mistake(str(error), code) from None
+    except ValueError as error:
         raise Mistake(str(error)) from None
+    except KeyboardInterrupt:
+        raise Mistake("stopped before the answer came", _UNKNOWN) from None
 
 
 def _tell(done):
-    print(f"{done.request_id} was done, by the decision {done.decision_id}.")
+    print(
+        f"{done.request_id} was done, by the decision {done.decision_id}: "
+        f"{done.operation}"
+    )
 
 
 def _act(options):
@@ -45,18 +61,23 @@ def _act(options):
         content = read_object(read_public(options.file))
     except ValueError as error:
         raise Mistake(f"{options.file}: {error}") from None
+    name = options.request_id
+    if name is None:
+        name = f"request-{uuid.uuid4()}"
+    # Whoever stops this command has to know what to ask for.
+    print(f"The request is {name}", file=sys.stderr, flush=True)
     _tell(
         _ask(
             options,
             lambda agent: agent.act(
-                options.method, options.path, content, request_id=options.request_id
+                options.method, options.path, content, request_id=name
             ),
         )
     )
 
 
 def _result(options):
-    done = _ask(options, lambda agent: agent.result(options.request_id))
+    done = _ask(options, lambda agent: agent.result(options.request_id), code=_UNKNOWN)
     if done is None:
         raise Mistake(
             f"{options.request_id} was not done. If you sent it less than ten "

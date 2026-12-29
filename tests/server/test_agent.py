@@ -1,8 +1,15 @@
 """The agent's side: it gets a proof, sends a request, and learns what came of it."""
 
 import asyncio
+import hashlib
 import json
+import os
+import signal
+import subprocess
+import sys
 import unittest
+from dataclasses import replace
+from pathlib import Path
 from unittest.mock import patch
 
 from kinetic_trust_service.server import agent as agents
@@ -22,10 +29,14 @@ from .oracle import OTHER
 from .test_admin import Commands
 from .test_enforcement_program import ActingCase
 from .test_oracle_issuing import SOUL
-from .zone import AGENT, REPORT, SECRET
+from .zone import AGENT, REPORT, SECRET, zone_rules
 
+SOURCES = Path(__file__).resolve().parents[2] / "src"
 REPORTS = "/reports/2026"
 WRITE = ("PUT", REPORTS, TEXT)
+# Another action, which nobody has to know for most tests.
+SECOND = "urn:ktp:operation:write-second"
+WRITE_SECOND = ("PUT", "/reports/2027", {"text": "Something else"})
 
 
 class AgentCase(ActingCase):
@@ -62,6 +73,16 @@ class AgentCase(ActingCase):
             await self.agent.act(*request, **more)
         return caught.exception
 
+    def answering(self, change):
+        """Let ``change`` return what the agent gets instead of an answer to a PUT."""
+        ask = self.agent._enforcer.ask
+
+        async def changed(method, path, *arguments, **more):
+            reply = await ask(method, path, *arguments, **more)
+            return change(reply) if method == "PUT" else reply
+
+        return patch.object(self.agent._enforcer, "ask", changed)
+
     def losing(self, *calls):
         """Lose the answers to these calls of the enforcement point.
 
@@ -87,9 +108,13 @@ class Acting(AgentCase):
         done = await self.agent.act(*WRITE)
         self.assertEqual(self.written(), 1)
         self.assertEqual(done.outcome, "written")
+        self.assertEqual(done.operation, REPORT)
+        text = hashlib.sha256(b'{"text":"All programs are running."}').hexdigest()
+        self.assertEqual(done.parameters_digest, f"sha256:{text}")
         (record,) = await self.recorded(1)
         self.assertEqual(record["record_id"], done.decision_id)
         self.assertEqual(record["content"]["request_id"], done.request_id)
+        self.assertEqual(record["content"]["replay_domain"], done.replay_domain)
         self.assertEqual(record["agent_id"], AGENT)
 
     async def test_a_name_that_the_agent_chose(self):
@@ -120,6 +145,41 @@ class Acting(AgentCase):
                 with patch.object(agents, "_steady", lambda p=passed: steady() + p):
                     await self.agent._get_proof(REPORT)
                 self.assertEqual(self.seen.count("POST /v1/trust-proofs"), proofs)
+
+    async def test_a_proof_ends_as_long_after_the_question(self):
+        """An answer can be slow, and the proof is as old as the answer at least."""
+        await self.begin()
+        ask, now = self.agent._oracle.ask, [0]
+
+        async def slow(*question, **more):
+            reply = await ask(*question, **more)
+            now[0] += 7
+            return reply
+
+        with patch.object(agents, "_steady", lambda: now[0]):
+            with patch.object(self.agent._oracle, "ask", slow):
+                for _ in range(2):
+                    await self.agent._get_proof(REPORT)
+        self.assertEqual(self.seen.count("POST /v1/trust-proofs"), 2)
+
+    async def test_an_answer_without_a_proof(self):
+        """Nothing was sent to the enforcement point then."""
+        await self.begin()
+        for body in (
+            {},
+            {"jws": "a.b.c"},
+            {"valid_for_seconds": 8},
+            {"jws": None, "valid_for_seconds": 8},
+            {"jws": "a.b.c", "valid_for_seconds": "8"},
+        ):
+
+            async def ask(*question, _raw=json.dumps(body).encode()):
+                return Reply(201, {}, _raw)
+
+            with self.subTest(body=body), patch.object(self.agent._oracle, "ask", ask):
+                with self.assertRaisesRegex(CallFailed, "no proof") as caught:
+                    await self.agent.act(*WRITE)
+                self.assertNotIsInstance(caught.exception, Unknown)
 
     async def test_what_nobody_declared_is_not_even_sent(self):
         await self.begin()
@@ -261,8 +321,133 @@ class Refusing(AgentCase):
             self.join("operator")
 
 
+class Repeating(AgentCase):
+    """Whoever chose a name may have used it before, for example until a crash."""
+
+    def setUp(self):
+        super().setUp()
+        rules = zone_rules()
+        method, path, parameters = WRITE_SECOND
+        rules["actions"][SECOND] = {
+            **rules["actions"][REPORT],
+            **{"method": method, "path": path, "parameters": parameters},
+        }
+        self.body = self.zone.declare(version=2, rules=rules)
+
+    async def begin(self):
+        await super().begin()
+        self.done = await self.agent.act(*WRITE, request_id="report-1")
+
+    async def test_the_same_again(self):
+        """It is done already. To say no would mean that nothing was done."""
+        await self.begin()
+        again = await self.agent.act(*WRITE, request_id="report-1")
+        self.assertEqual((again, self.written()), (self.done, 1))
+
+    async def test_the_same_again_although_it_is_forbidden_now(self):
+        await self.begin()
+        await self.do("POST", SOUL, self.soul("veto"), status=201)
+        for _ in range(2):
+            # The enforcement point refuses first, and the Oracle after that.
+            again = await self.agent.act(*WRITE, request_id="report-1")
+            self.assertEqual((again, self.written()), (self.done, 1))
+        refused = await self.refused(*WRITE, request_id="report-2")
+        self.assertEqual(refused.code, "AUTHZ_SOUL_VETO")
+
+    async def test_nobody_says_whether_it_was_done_before(self):
+        await self.begin()
+        await self.do("POST", SOUL, self.soul("veto"), status=201)
+        with patch.object(self.agent, "result", side_effect=CallFailed("no answer")):
+            with self.assertRaises(Unknown):
+                await self.agent.act(*WRITE, request_id="report-1")
+            # Nobody can have used a name that was made just now.
+            await self.refused(*WRITE)
+
+    async def test_the_name_of_something_else(self):
+        """What was done under this name says nothing about this request."""
+        await self.begin()
+        await self.answer(SECOND)
+        await self.assess(SECOND)
+        for lost in ((), (False,), (False, None, False)):
+            with self.subTest(lost=lost), self.losing(*lost):
+                with self.assertRaisesRegex(ValueError, "report-1 is the name of"):
+                    await self.agent.act(*WRITE_SECOND, request_id="report-1")
+        self.assertEqual(self.written(), 1)
+
+    async def test_the_same_action_with_other_content(self):
+        await self.begin()
+        with self.enforcer.program.store.write() as db:
+            db.execute("UPDATE reports SET parameters = '{}'")
+        with self.losing(False):
+            with self.assertRaisesRegex(ValueError, "report-1 is the name of"):
+                await self.agent.act(*WRITE, request_id="report-1")
+
+    async def test_the_name_in_an_old_replay_domain(self):
+        """The operator started again with all names, so this is a new request."""
+        await self.begin()
+        with self.enforcer.program.store.write() as db:
+            db.execute("UPDATE reports SET replay_domain = 'an old one'")
+            db.execute("UPDATE reservations SET domain = 'an old one'")
+        with self.losing(False):
+            done = await self.agent.act(*WRITE, request_id="report-1")
+        self.assertNotEqual(done.decision_id, self.done.decision_id)
+        self.assertEqual(self.written(), 2)
+
+
 class Losing(AgentCase):
     """An answer can get lost. The agent has to learn whether the work was done."""
+
+    async def test_an_answer_that_says_nothing(self):
+        """The work can be done all the same."""
+        await self.begin()
+
+        def other(**changes):
+            return lambda reply: Reply(
+                200, {}, json.dumps({**reply.json(), **changes}).encode()
+            )
+
+        failed = {"error": {"code": "INTERNAL_ERROR", "message": "It failed"}}
+        for number, change in enumerate(
+            (
+                lambda reply: Reply(200, {}, b"<html>"),
+                lambda reply: Reply(200, {}, b'{"request_id": "x"}'),
+                lambda reply: Reply(502, {}, b""),
+                lambda reply: Reply(403, {}, b"{}"),
+                lambda reply: Reply(500, {}, json.dumps(failed).encode()),
+                other(request_id="other"),
+                other(operation="other"),
+                other(parameters_digest="other"),
+                other(replay_domain="other"),
+                other(outcome="other"),
+                other(more="other"),
+            ),
+            start=1,
+        ):
+            with self.subTest(number=number), self.answering(change):
+                done = await self.agent.act(*WRITE)
+                self.assertEqual((done.outcome, self.written()), ("written", number))
+                self.assertEqual(await self.agent.result(done.request_id), done)
+
+    async def test_an_answer_that_says_nothing_and_no_other(self):
+        await self.begin()
+        with (
+            self.answering(lambda reply: Reply(502, {}, b"")),
+            patch.object(self.agent, "result", side_effect=CallFailed("no answer")),
+            self.assertRaises(Unknown),
+        ):
+            await self.agent.act(*WRITE)
+
+    async def test_a_result_that_says_nothing(self):
+        await self.begin()
+        for raw in (b"<html>", b"{}", b'{"request_id": "report-1"}'):
+
+            async def ask(*question, _raw=raw):
+                return Reply(200, {}, _raw)
+
+            with self.subTest(raw=raw):
+                with patch.object(self.agent._enforcer, "ask", ask):
+                    with self.assertRaises(CallFailed):
+                        await self.agent.result("report-1")
 
     async def test_the_answer_was_lost(self):
         await self.begin()
@@ -340,7 +525,8 @@ class Losing(AgentCase):
         done = await self.agent.act(*WRITE, request_id="report-1")
         with self.enforcer.program.store.write() as db:
             db.execute("UPDATE reports SET replay_domain = 'an old one'")
-        self.assertEqual(await self.agent.result("report-1"), done)
+        old = replace(done, replay_domain="an old one")
+        self.assertEqual(await self.agent.result("report-1"), old)
         again = await self.agent.act(*WRITE, request_id="report-2")
         with self.enforcer.program.store.write() as db:
             db.execute(
@@ -391,10 +577,53 @@ class Commanding(AgentCase):
         self.assertEqual((code, self.written()), (0, 1), printed)
         (record,) = await self.recorded(1)
         name = record["record_id"]
-        said = f"report-1 was done, by the decision {name}\\.$"
+        said = f"report-1 was done, by the decision {name}: {REPORT}\n$"
         self.assertRegex(printed, said)
         await self.assertSays(0, said, "result", "report-1")
         await self.assertSays(1, "report-2 was not done", "result", "report-2")
+
+    async def test_nobody_knows(self):
+        """A script has to see that this is not the same as a no."""
+        await self.begin()
+        with patch.object(Agent, "act", side_effect=Unknown("report-1", "no answer")):
+            await self.assertSays(3, "not known whether report-1 was", *self.write)
+        with patch.object(gate, "find_report", side_effect=OSError):
+            await self.assertSays(3, "INTERNAL_ERROR", "result", "report-1")
+        with patch.object(Agent, "result", side_effect=CallFailed("no answer")):
+            await self.assertSays(3, "no answer", "result", "report-1")
+        # This one was not even asked for.
+        with patch.object(Agent, "act", side_effect=CallFailed("no answer")):
+            await self.assertSays(1, "no answer", *self.write)
+
+    async def test_the_name_is_known_before_anything_is_sent(self):
+        """Whoever stops the command has to be able to ask for the result."""
+        await self.begin()
+        decide, arrived = self.enforcer.gate._decide, asyncio.Event()
+
+        async def slow(case):
+            decision = await decide(case)
+            arrived.set()
+            await asyncio.sleep(3)
+            return decision
+
+        words = ("act", self.zone.directory, "--as", self.home, *self.write[1:])
+        with patch.object(self.enforcer.gate, "_decide", slow):
+            process = await asyncio.create_subprocess_exec(
+                sys.executable,
+                *("-m", "kinetic_trust_service.server.agent_command"),
+                *map(str, words),
+                env={**os.environ, "PYTHONPATH": str(SOURCES)},
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            await arrived.wait()
+            process.send_signal(signal.SIGINT)
+            printed, said = await process.communicate()
+        self.assertEqual((process.returncode, printed), (3, b""), said)
+        self.assertNotIn(b"Traceback", said)
+        name = said.decode().split()[3]
+        self.assertRegex(said.decode(), "^The request is request-[0-9a-f-]{36}\n")
+        self.assertEqual((await self.agent.result(name)).outcome, "written")
 
     async def test_a_refusal(self):
         await self.begin()

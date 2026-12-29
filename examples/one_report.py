@@ -5,7 +5,8 @@
 This runs the real programs and the commands of docs/server.md, one after the other,
 in a new directory that it deletes at the end. It shows how the parts work together.
 It is no example of a safe zone: here one person plays every role, and the history of
-the agent is invented. In a real zone that would be a lie, and all trust rests on it.
+the agent and what the sensors see are invented. In a real zone that would be a lie, and
+all trust rests on them.
 """
 
 import asyncio
@@ -43,6 +44,10 @@ CALM = {
 }
 
 
+class Failed(Exception):
+    """A step did not do what it should."""
+
+
 def say(text):
     print(f"\n== {text}", flush=True)
 
@@ -70,9 +75,14 @@ class Example:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )
-        printed = (await process.communicate())[0].decode()
+        try:
+            printed = (await process.communicate())[0].decode()
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
         if (process.returncode != 0) != fails:
-            raise SystemExit(f"{module} {words[0]} {words[1]}: {printed}")
+            raise Failed(f"{module} {words[0]} {words[1]}: {printed}")
         return printed
 
     async def admin(self, subject, command, *words):
@@ -174,7 +184,7 @@ class Example:
                 await asyncio.sleep(0.1)
         finally:
             await client.close()
-        raise SystemExit((self.home / f"{kind}.log").read_text())
+        raise Failed((self.home / f"{kind}.log").read_text())
 
     async def watch(self):
         """Report every second what the sensors see."""
@@ -184,7 +194,9 @@ class Example:
                 for feed, value in CALM.items():
                     path = f"/v1/sensors/{feed}/readings"
                     reading = {"timestamp": now(), "value": value}
-                    await client.ask("POST", path, reading)
+                    reply = await client.ask("POST", path, reading)
+                    if reply.status != 202:
+                        raise Failed(f"the sensor {feed}: {reply.body.decode()}")
                 await asyncio.sleep(1)
         finally:
             await client.close()
@@ -275,12 +287,16 @@ class Example:
             await self.start(kind)
         for kind in PROGRAMS:
             await self.wait_for(kind)
-        watching = asyncio.create_task(self.watch())
+        tasks = [asyncio.create_task(one()) for one in (self.watch, self.work)]
         try:
-            await self.work()
+            # The sensors report until the work is done, unless one of the two fails.
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
         finally:
-            watching.cancel()
-            await asyncio.gather(watching, return_exceptions=True)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def work(self):
         say("The operator registers an agent, and others say that it may act")
@@ -302,7 +318,9 @@ class Example:
 
     async def stop(self):
         for process in self.running:
-            process.send_signal(signal.SIGTERM)
+            # One that has ended can be the reason why this stops.
+            if process.returncode is None:
+                process.send_signal(signal.SIGTERM)
         for process in self.running:
             await process.wait()
 
@@ -319,4 +337,7 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except Failed as error:
+        sys.exit(str(error))

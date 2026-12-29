@@ -66,7 +66,7 @@ own store of reports. The [server guide][server] has the details and the limits.
 | Keep the Hibernation state and the last score | In the database of the Oracle |
 | Configure and date sensor feeds | The declared rules name each feed. A silent one is noticed. |
 | Set the Mass Ceiling | Must be in the declared rules |
-| Record every decision | In a chain of its own program, with a signature. The guide says which attempts leave no record. |
+| Record every decision | In a chain of its own program. A decision has a signature if it came as far as a Decision Geometry. The guide says which attempts leave no record. |
 | Name the checks that were not installed | `checks_not_installed` in each record |
 | Keep the newest record digest elsewhere | In part: each sender keeps its newest receipt and names it with the next record. There are no anchors in another system. |
 | Retain, query and erase records | As declared, with holds |

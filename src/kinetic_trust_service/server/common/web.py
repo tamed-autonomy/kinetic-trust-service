@@ -42,7 +42,8 @@ _LOG = logging.getLogger("kinetic_trust_service.server")
 JSON = "application/json"
 # One spelling for each path: no encoding, no empty part, and no dots alone.
 _PART = re.compile(r"(?!\.{1,2}$)[A-Za-z0-9._~:-]+")
-_REQUEST_ID = re.compile(r"[A-Za-z0-9._~:-]{1,255}")
+# It has to fit into a path, for a question about the request.
+_REQUEST_ID = re.compile(r"(?!\.{1,2}$)[A-Za-z0-9._~:-]{1,255}")
 _QUALITY = re.compile(r"0(\.[0-9]{0,3})?|1(\.0{0,3})?")
 _HEADER = re.compile(r"[ -~]*")
 _QUIET_SECONDS = 10

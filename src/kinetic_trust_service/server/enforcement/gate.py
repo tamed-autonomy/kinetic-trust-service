@@ -23,7 +23,7 @@ from ..common.web import Response, json_response
 from .attempt import read_attempt
 from .case import Case
 from .signature import KeyInside
-from .target import REPORT_TABLES, find_report, write_report
+from .target import REPORT_TABLES, find_report, say_done, write_report
 
 __all__ = ["ENFORCEMENT_TABLES", "Gate"]
 
@@ -81,15 +81,6 @@ def _read_or_none(raw):
 def _digest_of_proof(proof):
     """Return a digest of what came as a proof, or None if there was none."""
     return digest_of(proof.encode("ascii"), ALGORITHM) if proof else None
-
-
-def _done(request_id, decision_id):
-    """Return what an agent hears about a request that was done."""
-    return {
-        "request_id": request_id,
-        "decision_id": decision_id,
-        "outcome": "written",
-    }
 
 
 class Gate:
@@ -153,13 +144,20 @@ class Gate:
         if decision.reason != VALID:
             status, headers, body = refusal_reply(decision, case.request_bytes)
             return Response(status, body, headers=headers)
-        return json_response(_done(attempt.request_id, case.decision_id))
+        return json_response(
+            say_done(
+                attempt.request_id,
+                decision_id=case.decision_id,
+                operation=attempt.action.operation,
+                parameters=attempt.action.parameters,
+                replay_domain=self._rules.replay_domain,
+            )
+        )
 
     def result(self, agent, request_id):
         """Return the answer to an earlier request again, or None if it was not done."""
         with self._store.read() as db:
-            decision_id = find_report(db, agent=agent, request_id=request_id)
-        return decision_id and _done(request_id, decision_id)
+            return find_report(db, agent=agent, request_id=request_id)
 
     async def _decide(self, case):
         """Return the decision, which is recorded, and done if it permits that."""

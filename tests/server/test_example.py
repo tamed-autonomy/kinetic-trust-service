@@ -1,12 +1,24 @@
 """The example sets up a whole zone with the real commands and programs."""
 
+import asyncio
+import importlib.util
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def load_example():
+    where = ROOT / "examples" / "one_report.py"
+    found = importlib.util.spec_from_file_location("one_report", where)
+    module = importlib.util.module_from_spec(found)
+    found.loader.exec_module(module)
+    return module
 
 
 class Example(unittest.TestCase):
@@ -31,6 +43,48 @@ class Example(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertRegex(done.stdout, text)
+
+    def run_part(self, module):
+        """Run it until it fails. Return the error and how each program ended."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        home = Path(directory.name)
+        home.chmod(0o700)
+        example = module.Example(home)
+
+        async def run():
+            try:
+                await example.run()
+            finally:
+                await example.stop()
+
+        with (
+            patch.dict(os.environ, {"PYTHONPATH": str(ROOT / "src")}),
+            patch("builtins.print"),
+            self.assertRaises(module.Failed) as caught,
+        ):
+            asyncio.run(run())
+        return str(caught.exception), [one.returncode for one in example.running]
+
+    def test_a_program_that_died(self):
+        """The first error is the one that is said, and the others end cleanly."""
+        module = load_example()
+
+        async def work(example):
+            example.running[0].kill()
+            await example.running[0].wait()
+            raise module.Failed("the reason")
+
+        with patch.object(module.Example, "work", work):
+            self.assertEqual(self.run_part(module), ("the reason", [-9, 0, 0]))
+
+    def test_a_sensor_that_the_oracle_does_not_know(self):
+        """Without this, the next step would fail and say something else."""
+        module = load_example()
+        with patch.object(module, "CALM", {"unknown": 1}):
+            error, ends = self.run_part(module)
+        self.assertIn("unknown", error)
+        self.assertEqual(ends, [0, 0, 0])
 
 
 if __name__ == "__main__":

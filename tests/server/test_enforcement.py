@@ -66,6 +66,8 @@ class Permitting(EnforcingCase):
     def test_it_writes_once_and_says_so(self):
         answer = self.send()
         (record,) = self.decisions()
+        text = '{"text":"All programs are running."}'
+        digest = hashlib.sha256(text.encode()).hexdigest()
         self.assertEqual(answer.status, 200)
         self.assertEqual(
             answer.found,
@@ -73,10 +75,12 @@ class Permitting(EnforcingCase):
                 "request_id": "request-1",
                 "decision_id": record["record_id"],
                 "outcome": "written",
+                "operation": REPORT,
+                "parameters_digest": f"sha256:{digest}",
+                "replay_domain": self.rules.replay_domain,
             },
         )
         rows = self.select("SELECT * FROM reports")
-        text = '{"text":"All programs are running."}'
         self.assertEqual(
             rows,
             [
@@ -85,6 +89,7 @@ class Permitting(EnforcingCase):
                     self.rules.replay_domain,
                     "request-1",
                     AGENT,
+                    REPORT,
                     "urn:ktp:resource:reports",
                     text,
                     self.now // 1000,

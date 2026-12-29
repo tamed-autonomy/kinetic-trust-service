@@ -11,10 +11,11 @@ import asyncio
 import re
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .common.certificates import Revocations, component_id
 from .common.client import CallFailed, Client
+from .common.rules import digest
 
 __all__ = ["Agent", "Done", "Refused", "Unknown"]
 
@@ -27,11 +28,18 @@ _steady = time.monotonic
 
 @dataclass(frozen=True)
 class Done:
-    """The enforcement point did what ``request_id`` asked for."""
+    """The enforcement point did what ``request_id`` asked for.
+
+    ``parameters_digest`` is about their canonical JSON. In another ``replay_domain``
+    the same name can be used again.
+    """
 
     request_id: str
     decision_id: str
     outcome: str
+    operation: str
+    parameters_digest: str
+    replay_domain: str
 
 
 class Refused(Exception):
@@ -72,6 +80,13 @@ class Unknown(CallFailed):
         super().__init__(f"it is not known whether {request_id} was done: {reason}")
         self.request_id = request_id
         self.reason = reason
+
+
+def _read_done(reply):
+    try:
+        return Done(**reply.json())
+    except TypeError:
+        raise CallFailed("the answer does not say what was done") from None
 
 
 def _check_name(request_id):
@@ -119,58 +134,85 @@ class Agent:
 
         Raise Refused if it is not permitted, Unknown if nobody knows whether it was
         done, and CallFailed if it was not even asked for.
+
+        Whoever has to ask for the result later, for example because this call can be
+        cancelled, chooses the ``request_id``. With the same one, the same thing is
+        done once, however often this is called. For another thing it is a ValueError.
         """
         action = self._rules.find(method, path, parameters)
         if action is None:
             raise ValueError(f"the rules do not declare {method} {path} with this")
         name = f"request-{uuid.uuid4()}" if request_id is None else request_id
         _check_name(name)
+        what = {
+            "request_id": name,
+            "operation": action.operation,
+            "parameters_digest": digest(parameters),
+            "replay_domain": self._rules.replay_domain,
+        }
         async with self._turn:
-            return await self._act(action, parameters, name)
+            return await self._act(action, parameters, what, new=request_id is None)
 
-    async def _act(self, action, parameters, name):
+    async def _act(self, action, parameters, what, *, new):
         """Send the request, and a second time if that can help.
 
-        A request ID counts once, so this never does the work twice.
+        A request ID counts once, so this never does the work twice. If it is not
+        ``new``, it can be that it was done before this call.
         """
-        lost = False
+        name, lost = what["request_id"], False
         for last in (False, True):
             try:
-                return await self._send(action, parameters, name)
+                return await self._send(action, parameters, what)
             except Unknown as error:
                 reason, lost = error.reason, True
             except (CallFailed, Refused) as error:
-                # The name is still free, unless the proof ended at the last moment.
-                renew = getattr(error, "status", None) == 401 and not last
-                if not lost and not renew:
-                    raise
-                reason = error
-            if lost:
-                done = await self._look(name)
-                if done is not None:
-                    return done
+                reason, refused = error, isinstance(error, Refused)
+                if not lost:
+                    # The name is still free, unless the proof ended at the last moment.
+                    if refused and error.status == 401 and not last:
+                        continue
+                    if new or not refused:
+                        raise
+            done = await self._look(name, what)
+            if done is not None:
+                return done
+            if not lost:
+                raise reason
         raise Unknown(name, reason)
 
-    async def _look(self, name):
+    async def _look(self, name, what):
+        """Return the result if exactly this was done, or None if nothing was."""
         try:
-            return await self.result(name)
+            done = await self.result(name)
         except (CallFailed, Refused) as error:
             raise Unknown(name, error) from None
+        if done is None or done.replay_domain != what["replay_domain"]:
+            return None
+        if done != replace(done, **what):
+            raise ValueError(f"{name} is the name of another request, which was done")
+        return done
 
-    async def _send(self, action, parameters, name):
+    async def _send(self, action, parameters, what):
+        name = what["request_id"]
         proof = await self._get_proof(action.operation)
         headers = {"X-Trust-Proof": proof["jws"], "X-KTP-Request-ID": name}
         try:
             reply = await self._enforcer.ask(
                 action.method, action.path, parameters, headers=headers
             )
-        except CallFailed as error:
-            raise Unknown(name, error) from None
-        if reply.status != 200:
+            if reply.status == 200:
+                done = _read_done(reply)
+                if done != replace(done, outcome="written", **what):
+                    raise CallFailed("the answer is about something else")
+                return done
             # Whatever is wrong, a new measurement may see it otherwise.
             self._proofs.pop(action.operation, None)
-            raise Refused("the enforcement point", reply)
-        return Done(**reply.json())
+            refused = Refused("the enforcement point", reply)
+            if reply.status == 500:
+                raise CallFailed(refused)
+        except CallFailed as error:
+            raise Unknown(name, error) from None
+        raise refused
 
     async def _get_proof(self, operation):
         """Return a proof for this action that lasts long enough."""
@@ -182,9 +224,11 @@ class Agent:
         reply = await self._oracle.ask("POST", "/v1/trust-proofs", wish)
         if reply.status != 201:
             raise Refused("the Oracle", reply)
-        proof = reply.json()
-        self._proofs[operation] = proof, now + proof["valid_for_seconds"]
-        return proof
+        match proof := reply.json():
+            case {"jws": str(), "valid_for_seconds": int(seconds)}:
+                self._proofs[operation] = proof, now + seconds
+                return proof
+        raise CallFailed("the answer of the Oracle has no proof")
 
     async def result(self, request_id):
         """Return what came of an earlier request, or None if it was not done."""
@@ -194,4 +238,7 @@ class Agent:
             return None
         if reply.status != 200:
             raise Refused("the enforcement point", reply)
-        return Done(**reply.json())
+        done = _read_done(reply)
+        if done.request_id != request_id:
+            raise CallFailed("the answer is about something else")
+        return done

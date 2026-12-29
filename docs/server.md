@@ -735,19 +735,22 @@ bound to. Here it is so:
 | `audience`, `replay_domain`, `classification_profile` | The declaration |
 
 The proof travels as a compact JWS in `X-Trust-Proof`. The answer to an action that was
-done is 200 with JSON: `request_id`, `decision_id` and `outcome`, which is `written`.
-No other status and no other answer means that it was done.
+done is 200 with JSON: `request_id`, `decision_id`, `outcome`, which is `written`, and
+what was done: `operation`, `parameters_digest` and `replay_domain`. The digest is about
+the canonical JSON of the content. No other status and no other answer means that it was
+done, and 500 says nothing about it.
 
-**A request ID counts once**, in the whole zone, for ever. Each new request needs a new
-one. It is used up as soon as Library has bound it to a good proof, also if the action is
-then refused. A request that did not get so far, for example because the Oracle was
-silent, can come again with the same one.
+**A request ID counts once** in the whole zone, until the operator changes the
+`replay_domain`. Each new request needs a new one. It is used up as soon as Library has
+bound it to a good proof, also if the action is then refused. A request that did not get
+so far, for example because the Oracle was silent, can come again with the same one.
 
-**When an answer got lost**, `GET /v1/requests/{request_id}` gives it again if this agent
-had something done under that ID. 404 means that it was not done so far. The agent can
-then send the same request again with the same ID. It is done once at most, even if the
-first one was only late. Ten seconds after the last try, a 404 is final, because no
-proof lasts longer.
+**When an answer got lost**, `GET /v1/requests/{request_id}` gives it again if this
+agent had something done under that ID. Compare what was done with what you asked for,
+because the ID can be that of another request. 404 means that it was not done so far.
+The agent can then send the same request again with the same ID. It is done once at
+most, even if the first one was only late. Such a question leaves no record. Ten seconds
+after the last try, a 404 is final, because no proof lasts longer.
 
 ### How it decides
 
@@ -866,6 +869,10 @@ ktp-agent result /srv/ktp/zone --as ~/ktp-writer request-…
 [rules](#the-rules) declare, or the command does not even ask. If the action is
 refused, it says who refused it, the code, and what to do about it if that is known.
 
+The command first prints the name of the request, so that you can ask for the result if
+you stop it. The exit code is 0 if the action was done, 1 if it was not, and 3 if nobody
+knows. With 3, use `ktp-agent result` ten seconds later.
+
 The same in Python:
 
 ```python
@@ -891,6 +898,12 @@ async with Agent(identity, declaration) as agent:
 - After a lost answer it asks what came of the request, and sends it once more if
   nothing did. If it is still not known, that is `Unknown`. Ask with
   `agent.result(request_id)` ten seconds later.
+- If your program can crash or be cancelled while it waits, choose the `request_id`
+  yourself and keep it. The same call with the same one does the work once, and says
+  `Done` also if it was done before. If the name belongs to something else that was
+  done, that is a `ValueError`. After a crash wait ten seconds before a new call, or a
+  `Refused` can come before the old request arrives. After a `Refused`, take a new one,
+  because the old one can be used up.
 
 **Try it.** This sets up a whole zone in a temporary directory, with the commands of
 this guide and the real programs. An agent writes one report, a framework forbids the
@@ -901,7 +914,7 @@ PYTHONPATH=src python examples/one_report.py
 ```
 
 It is no example of a safe zone. One person plays every role, and the history of the
-agent is invented.
+agent and what the sensors see are invented.
 
 ## Revoke and renew certificates
 

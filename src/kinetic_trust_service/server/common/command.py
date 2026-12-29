@@ -15,7 +15,14 @@ __all__ = ["Mistake", "ask_passphrase", "passphrase_option", "run_command"]
 
 
 class Mistake(Exception):
-    """Somebody typed something that cannot be."""
+    """Somebody typed something that cannot be, or it did not work.
+
+    ``code`` is the exit code, for a command with several ways to fail.
+    """
+
+    def __init__(self, text, code=1):
+        super().__init__(text)
+        self.code = code
 
 
 def passphrase_option():
@@ -56,11 +63,11 @@ def run_command(parser, arguments, *errors):
         StoreRefused,
         *errors,
     ) as error:
-        text = str(error)
+        text, code = str(error), getattr(error, "code", 1)
     except OSError as error:
         text = f"{error.filename}: {error.strerror}" if error.filename else None
-        text = text or error.strerror
+        text, code = text or error.strerror, 1
     else:
         return 0
     print(f"{parser.prog}: {text}", file=sys.stderr)
-    return 1
+    return code

@@ -641,6 +641,10 @@ class Replies(WebCase):
             ("a b", False),
             ("a<b>", False),
             ("", False),
+            # These would be no part of a path, for example to ask for the result.
+            (".", False),
+            ("..", False),
+            ("...", True),
         ):
             reply = await client.get(
                 self.url + "/unknown", headers={"x-ktp-request-id": given}
