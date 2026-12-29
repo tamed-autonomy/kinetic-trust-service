@@ -903,10 +903,11 @@ class Declaring(EnforcingCase):
         self.declare(ranged_rules())
         texts = ["All programs are running.", "a", "é" * 60]
         for number, text in enumerate(texts):
-            answer = self.send(
-                request_id=f"request-{number}", body=rfc8785.dumps({"text": text})
-            )
+            body = rfc8785.dumps({"text": text})
+            answer = self.send(request_id=f"request-{number}", body=body)
             self.assertEqual(answer.status, 200)
+            sent = f"sha256:{hashlib.sha256(body).hexdigest()}"
+            self.assertEqual(answer.found["parameters_digest"], sent)
         reports = self.select("SELECT parameters FROM reports ORDER BY number")
         self.assertEqual([json.loads(raw)["text"] for (raw,) in reports], texts)
         # Each decision is bound to its own text, and does not repeat it.
