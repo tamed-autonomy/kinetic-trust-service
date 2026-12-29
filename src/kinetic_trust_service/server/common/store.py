@@ -163,6 +163,11 @@ class Store:
                 (name, value, digest),
             )
 
+    def shred(self):
+        """Overwrite deleted content in the log beside the file as well."""
+        with self._lock:
+            self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
     def close(self):
         """Write no more, and let another program open the file."""
         with self._lock:

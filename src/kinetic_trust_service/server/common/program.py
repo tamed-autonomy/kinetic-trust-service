@@ -8,7 +8,6 @@ files from the operator's directory: ``authority.pem``, ``revoked.pem``,
 
 import asyncio
 import time
-from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
@@ -24,7 +23,9 @@ from .certificates import (
 from .client import Client
 from .clock import TrustedClock, ask_time_server
 from .declaration import load_declaration, read_operator_key
+from .documents import moment
 from .files import FileRefused, read_public, write_public
+from .keys import KeyRefused, Keys
 from .sealed import create_secret, load_secret
 from .store import Store
 from .web import Limits, Refusal, Route, Server, json_response
@@ -72,9 +73,10 @@ class Program:
 
     Whatever is missing, damaged, older than before or meant for another program
     keeps it from starting. ``checks`` are functions that return a problem or None.
+    A program that signs names its ``purposes``, the main one first.
     """
 
-    def __init__(self, directory, zone_directory, *, kind, upgrades, ask):
+    def __init__(self, directory, zone_directory, *, kind, upgrades, ask, purposes=()):
         directory, zone_directory = Path(directory), Path(zone_directory)
         key, operator = read_operator_key(zone_directory)
         raw = read_public(zone_directory / "declaration.json")
@@ -116,12 +118,25 @@ class Program:
                 floor=self.store.floor("clock")[0],
                 ask=ask_time_server,
             )
+            self.keys = None
+            if purposes:
+                self.keys = Keys(
+                    self.store,
+                    self.identity.secret,
+                    zone=body["zone"],
+                    owner=self.ktp_id,
+                    purposes=purposes,
+                    clock=self.clock,
+                )
         except BaseException:
             self.close()
             raise
         self.checks = [
             lambda: None if self.clock.read().healthy else "the clock is not trusted"
         ]
+        if self.keys is not None:
+            self.checks.append(self.keys.problem)
+        self._purposes = purposes
         self.port = None
         self._limits = Limits(**body["limits"])
         self._started = time.monotonic()
@@ -144,6 +159,7 @@ class Program:
                     self._status,
                     callers=frozenset({"operator", "auditor"}),
                 ),
+                *(self._key_routes() if self.keys is not None else ()),
                 *routes,
             ],
             identity=self.identity,
@@ -203,6 +219,8 @@ class Program:
             if self.clock.due:
                 await self.clock.check()
             self.clock.read()
+            if self.keys is not None:
+                await asyncio.to_thread(self.keys.make_missing)
             await asyncio.to_thread(self._remember)
             await asyncio.sleep(_LOOK_EVERY)
 
@@ -221,12 +239,11 @@ class Program:
 
     async def _health(self, request):
         healthy = not self.problems()
-        now = datetime.fromtimestamp(self.clock.read().time, UTC)
         return json_response(
             {
                 **self._names(),
                 "status": "healthy" if healthy else "unhealthy",
-                "timestamp": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "timestamp": moment(self.clock.read().time),
             },
             200 if healthy else 503,
         )
@@ -247,5 +264,60 @@ class Program:
                 },
                 "revoked_certificates_list": self.revocations.number,
                 "problems": self.problems(),
+                "warnings": self.keys.warnings() if self.keys is not None else [],
+                **self._key_info(),
             }
         )
+
+    def _key_routes(self):
+        operator = frozenset({"operator"})
+        return (
+            Route("GET", "/v1/keys", self._list_keys),
+            Route("GET", "/v1/revocations", self._list_revoked_keys),
+            Route("POST", "/v1/keys/rotate", self._rotate_key, callers=operator),
+            Route("POST", "/v1/keys/revoke", self._revoke_key, callers=operator),
+        )
+
+    def _key_info(self):
+        """Describe the main key in the form of KTP-TRANSPORT."""
+        key = self.keys and self.keys.current(self._purposes[0])
+        if not key:
+            return {}
+        return {
+            "key_info": {
+                "current_key_id": key.kid,
+                "key_expires_at": moment(key.not_after),
+                "threshold": "1-of-1",
+            }
+        }
+
+    async def _list_keys(self, request):
+        return json_response(self.keys.public_list())
+
+    async def _list_revoked_keys(self, request):
+        try:
+            return json_response(self.keys.revocation_list())
+        except KeyRefused:
+            raise Refusal(503, "UNAVAILABLE", "No key can sign the list now") from None
+
+    async def _rotate_key(self, request):
+        purpose = request.members(purpose=str)["purpose"]
+        key = await self._change_key(
+            self.keys.rotate, purpose, by=request.caller.ktp_id
+        )
+        return json_response({"key_id": key.kid})
+
+    async def _revoke_key(self, request):
+        body = request.members(key_id=str, reason=str)
+        await self._change_key(
+            self.keys.revoke, body["key_id"], body["reason"], by=request.caller.ktp_id
+        )
+        return json_response({})
+
+    @staticmethod
+    async def _change_key(change, *arguments, by):
+        try:
+            return await asyncio.to_thread(change, *arguments, by=by)
+        except KeyRefused as error:
+            # Only operators come here, and they need to know why.
+            raise Refusal(409, "KEY_NOT_CHANGED", str(error)) from None

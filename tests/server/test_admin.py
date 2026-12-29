@@ -1,5 +1,6 @@
 """The operator's command."""
 
+import asyncio
 import io
 import json
 import subprocess
@@ -20,17 +21,13 @@ from kinetic_trust_service.server.common.declaration import (
     read_operator_key,
 )
 from kinetic_trust_service.server.common.files import write_private
+from kinetic_trust_service.server.common.sealed import seal
 
-from .zone import AGENT, PASSPHRASE, ZONE
+from .test_program import SigningCase
+from .zone import AGENT, PASSPHRASE, SECRET, ZONE
 
 
-class Admin(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.home = Path(directory.name)
-        self.zone = self.home / "zone"
-
+class Commands:
     def run_command(self, *words, answers=(PASSPHRASE,) * 2):
         """Return the exit code and what the command printed."""
         given = list(answers)
@@ -56,6 +53,14 @@ class Admin(unittest.TestCase):
         self.assertNotIn("Traceback", printed)
         self.assertIn(text, printed)
         self.assertEqual(code, 1, printed)
+
+
+class Admin(Commands, unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        self.zone = self.home / "zone"
 
     def identity(self, kind, name, *more, days=()):
         home = self.home / name
@@ -238,6 +243,72 @@ class Admin(unittest.TestCase):
         for word in ("zone", "certificate", "secret"):
             self.assertIn(word, done.stdout)
         self.assertEqual(self.run_command()[0], 2)
+
+
+class ChangingKeys(Commands, SigningCase):
+    """The operator changes the keys of a program that runs."""
+
+    async def asyncSetUp(self):
+        self.program = self.open()
+        self.stop, self.task = await self.start(self.program)
+        self.robin = self.zone.issue("operator", "robin").certificate.parent
+        write_private(self.robin / "secret", SECRET)
+
+    async def command(self, check, *words, robin=None, **more):
+        """Run the command beside the program that it talks to."""
+        subject, command, *others = words
+        return await asyncio.to_thread(
+            check,
+            *more.pop("text", ()),
+            *(subject, command, self.zone.directory),
+            *("--as", robin or self.robin, *others),
+            **more,
+        )
+
+    async def test_list_rotate_and_revoke(self):
+        first = self.program.keys.current("trust-proof").kid
+        printed = await self.command(self.do, "key", "list", "oracle")
+        self.assertRegex(printed, f"{first} .*active")
+        self.assertIn("readiness-decision-", printed)
+        printed = await self.command(self.do, "key", "rotate", "oracle", "trust-proof")
+        second = self.program.keys.current("trust-proof").kid
+        self.assertNotEqual(second, first)
+        self.assertIn(second, printed)
+        words = ("key", "revoke", "oracle", second, "--reason", "key_compromise")
+        await self.command(self.do, *words)
+        self.assertTrue(self.program.keys.listed("trust-proof")[second].revoked)
+        await self.command(self.refused, *words, text=("revoked already",))
+
+    async def test_an_operator_can_always_revoke(self):
+        """The programs run on the former declaration until they restart."""
+        self.zone.declare(version=2, programs=self.body["programs"])
+        kid = self.program.keys.current("trust-proof").kid
+        await self.command(
+            self.do, "key", "revoke", "oracle", kid, "--reason", "key_compromise"
+        )
+        self.assertTrue(self.program.keys.listed("trust-proof")[kid].revoked)
+
+    async def test_mistakes(self):
+        agent = self.zone.issue("agent", "writer").certificate.parent
+        write_private(agent / "secret", SECRET)
+        words = ("key", "rotate", "oracle", "trust-proof")
+        await self.command(
+            self.refused, *words, robin=agent, text=("CALLER_NOT_PERMITTED",)
+        )
+        self.stop.set()
+        await self.task
+        await self.command(self.refused, *words, text=("ConnectError",))
+
+    async def test_the_operators_secret_can_have_a_passphrase(self):
+        (self.robin / "secret").unlink()
+        write_private(
+            self.robin / "secret", seal(SECRET, PASSPHRASE, purpose="program-secret")
+        )
+        await self.command(self.do, "key", "list", "oracle", answers=(PASSPHRASE,))
+        await self.command(
+            self.refused, "key", "list", "oracle",
+            answers=("another passphrase",), text=("secret is wrong",),
+        )  # fmt: skip
 
 
 if __name__ == "__main__":

@@ -236,6 +236,19 @@ class Transactions(StoreCase):
             self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone(), (1,))
             self.assertEqual(db.execute("PRAGMA secure_delete").fetchone(), (1,))
 
+    def test_deleted_content_leaves_the_disk(self):
+        """The log beside the file would keep it until somebody writes much more."""
+        secret = "deleted content " * 20
+        with self.store.write() as db:
+            db.execute("INSERT INTO note VALUES (?)", (secret,))
+        with self.store.write() as db:
+            db.execute("DELETE FROM note")
+        log = self.path.with_name("state.db-wal")
+        self.assertIn(secret.encode(), log.read_bytes())
+        self.store.shred()
+        self.assertEqual(log.stat().st_size, 0)
+        self.assertNotIn(secret.encode(), self.path.read_bytes())
+
     def test_a_closed_store_writes_nothing(self):
         self.store.close()
         self.store.close()

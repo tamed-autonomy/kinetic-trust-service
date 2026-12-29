@@ -5,8 +5,9 @@ on one computer: the Oracle, the enforcement point and the Flight Recorder. Each
 will have its own files and its own system user.
 
 **So far** there is what all three programs will share: certificates, the signed
-zone declaration, the HTTPS server, the database file and the trusted clock. No
-program exists yet, so nothing here protects anything. Do not use it in production.
+zone declaration, the HTTPS server and client, the database file, the trusted clock
+and the signing keys. No program exists yet, so nothing here protects anything. Do
+not use it in production.
 
 It runs on Linux and macOS. Install it with its extra packages:
 
@@ -120,7 +121,41 @@ that the caller ever trusted, and not be on the list of revoked ones.
 Programs with different declarations refuse each other. So after you sign a new one,
 restart all of them. Operators, auditors, agents and sensors are not refused.
 
-## Revoke and renew
+## Signing keys
+
+The Oracle will have one key for Trust Proofs and one for readiness decisions, and
+the enforcement point one for its decision records. All of them are P-256 keys and
+sign with ES256, which KTP-CRYPTO requires at Level 1. A program makes its keys
+itself when it first runs with a trusted clock.
+
+The operator changes keys while the program runs. This needs a certificate of the
+kind `operator`. Keep its files in one directory, named `secret`, `tls.key` and
+`tls.pem`, here `~/ktp-operator`:
+
+```bash
+ktp-admin key list /srv/ktp/zone --as ~/ktp-operator oracle
+ktp-admin key rotate /srv/ktp/zone --as ~/ktp-operator oracle trust-proof
+ktp-admin key revoke /srv/ktp/zone --as ~/ktp-operator oracle KEY --reason key_compromise
+```
+
+- **Rotate** at least 7 days before a key's year ends. The status page warns 30 days
+  before. The new key signs at once. The former one stays valid for 7 days, but not
+  beyond its own year, and is listed for 30 more.
+- **Revoke** a key as soon as it may be known to others. It stops at once, and the
+  program makes a new one. Signatures of a revoked key fail for good.
+
+Every program with keys serves `GET /v1/keys` and `GET /v1/revocations` to everyone in
+the zone. The second is the list of KTP-CRYPTO. The RFC does not say how that list is
+signed. Here, the program's main key signs it as a compact JWS of the type
+`ktp-key-revocation-list-v1`.
+
+**Differences from KTP-CRYPTO.** It derives the key that encrypts other keys from
+hardware identifiers and the boot time. A key like that could not be opened after a
+restart, so a random secret file or a passphrase is used. It also asks for private
+keys that are locked in memory and wiped after use. Python cannot promise that.
+The private half of a key is deleted when its successor starts to sign.
+
+## Revoke and renew certificates
 
 ```bash
 ktp-admin certificate revoke /srv/ktp/zone oracle-1.pem

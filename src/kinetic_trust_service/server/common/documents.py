@@ -1,10 +1,16 @@
-"""Read JSON in only one way, so that two readers never differ."""
+"""Read JSON in only one way, so that two readers never differ. Write times."""
 
 import json
+from datetime import UTC, datetime
 
 import rfc8785
 
-__all__ = ["read_object"]
+__all__ = ["moment", "read_object"]
+
+
+def moment(seconds):
+    """Write a time as KTP-TRANSPORT does."""
+    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _members(pairs):

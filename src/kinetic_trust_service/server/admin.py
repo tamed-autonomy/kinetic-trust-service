@@ -1,6 +1,10 @@
-"""``ktp-admin``: the operator's command. It works on files, not on programs."""
+"""``ktp-admin``: the operator's command.
+
+Most of it works on the zone's files. Only ``key`` asks a program that runs.
+"""
 
 import argparse
+import asyncio
 import getpass
 import json
 import sys
@@ -11,6 +15,9 @@ from .common.certificates import (
     KINDS,
     Authority,
     CertificateRefused,
+    Identity,
+    Revocations,
+    component_id,
     create_request,
     read_authority,
 )
@@ -24,6 +31,7 @@ from .common.declaration import (
 )
 from .common.documents import read_object
 from .common.files import FileRefused, read_private, read_public, write_public
+from .common.keys import PURPOSES, REASONS
 from .common.sealed import SealRefused, create_secret, load_secret
 
 __all__ = ["main"]
@@ -161,6 +169,68 @@ def _certificate_revoke(options):
     print("Revoked. Programs that read this zone's list refuse it from now on.")
 
 
+def _ask(options, method, path, body=None):
+    """Ask a program that runs, with the operator's own certificate."""
+    # Only these commands need the server's extra packages.
+    from .common.client import CallFailed, Client
+
+    directory = options.identity
+    declaration = _current(options.directory)
+    if declaration is None:
+        raise _Mistake("the zone has no declaration yet")
+    identity = Identity(
+        zone=declaration.zone,
+        certificate=directory / "tls.pem",
+        key=directory / "tls.key",
+        secret=load_secret(
+            directory / "secret", lambda: _passphrase(options, "Your passphrase")
+        ),
+        authority=options.directory / "authority.pem",
+        revoked=options.directory / "revoked.pem",
+    )
+    address = declaration.program(options.program)
+    server = component_id(options.program, declaration.zone, address["name"])
+
+    async def ask():
+        client = Client(
+            identity,
+            (address["host"], address["port"]),
+            server,
+            revocations=Revocations(identity.revoked, identity.authority),
+        )
+        try:
+            reply = await client.ask(method, path, body)
+            return reply.status, reply.json()
+        finally:
+            await client.close()
+
+    try:
+        status, answer = asyncio.run(ask())
+    except CallFailed as error:
+        raise _Mistake(str(error)) from None
+    if status != 200:
+        error = answer["error"]
+        raise _Mistake(f"{server} refuses: {error['code']}: {error['message']}")
+    return answer
+
+
+def _key_list(options):
+    for key in _ask(options, "GET", "/v1/keys")["keys"]:
+        print(f"{key['key_id']}  until {key['valid_until']}  {key['status']}")
+
+
+def _key_rotate(options):
+    body = {"purpose": options.purpose}
+    key = _ask(options, "POST", "/v1/keys/rotate", body)["key_id"]
+    print(f"{key} signs now. The former key stays valid for 7 days at most.")
+
+
+def _key_revoke(options):
+    body = {"key_id": options.key, "reason": options.reason}
+    _ask(options, "POST", "/v1/keys/revoke", body)
+    print(f"Revoked {options.key}.")
+
+
 def _parser():
     parser = argparse.ArgumentParser(
         prog="ktp-admin", description="Set up a KTP zone on this computer."
@@ -238,6 +308,28 @@ def _parser():
     found = command(certificate, "revoke", _certificate_revoke, "Withdraw one")
     found.add_argument("directory", type=Path, help="the zone's directory")
     found.add_argument("certificate", type=Path)
+
+    key = subject("key", "The keys with which a running program signs")
+
+    def key_command(name, run, text):
+        found = command(key, name, run, text)
+        found.add_argument("directory", type=Path, help="the zone's directory")
+        found.add_argument(
+            "--as",
+            dest="identity",
+            type=Path,
+            required=True,
+            help="your directory with secret, tls.key and tls.pem",
+        )
+        found.add_argument("program", choices=["oracle", "pep"])
+        return found
+
+    key_command("list", _key_list, "Show the keys that readers need now")
+    found = key_command("rotate", _key_rotate, "Replace a key as planned")
+    found.add_argument("purpose", choices=sorted(PURPOSES))
+    found = key_command("revoke", _key_revoke, "Stop trusting a key at once")
+    found.add_argument("key", help="its name, as the list shows it")
+    found.add_argument("--reason", choices=REASONS, required=True)
     return parser
 
 
