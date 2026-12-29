@@ -142,6 +142,11 @@ class TrustedClock:
                 self.latest = int(wall)
             return ClockReading(int(wall), healthy)
 
+    def milliseconds(self):
+        """Return the time as records need it. Only ``read`` tells if it counts."""
+        with self._lock:
+            return int(self._step()[0] * 1000)
+
     @property
     def due(self):
         """Tell whether the time servers should be asked now."""

@@ -395,14 +395,14 @@ class SigningKeys(SigningCase):
 
     async def test_a_program_without_a_key_is_not_healthy(self):
         program = self.open()
-        with patch.object(program.keys, "make_missing"):
-            await self.start(program)
-            self.assertEqual((await self.get("/v1/health")).status_code, 503)
-            found = (await self.get("/v1/status")).json()
-            self.assertRegex(found["problems"][0], "no key for trust-proof")
-            self.assertNotIn("key_info", found)
-            reply = await self.get("/v1/revocations")
-            self.assertEqual(reply.status_code, 503)
+        program.jobs.remove(program.keys.make_missing)
+        await self.start(program)
+        self.assertEqual((await self.get("/v1/health")).status_code, 503)
+        found = (await self.get("/v1/status")).json()
+        self.assertRegex(found["problems"][0], "no key for trust-proof")
+        self.assertNotIn("key_info", found)
+        reply = await self.get("/v1/revocations")
+        self.assertEqual(reply.status_code, 503)
 
     async def test_the_operator_replaces_a_key(self):
         await self.start(self.open())
