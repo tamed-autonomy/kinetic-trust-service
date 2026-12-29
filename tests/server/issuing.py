@@ -9,6 +9,7 @@ from kinetic_trust_service.server.oracle.evidence import KNOWLEDGE_TABLES
 from kinetic_trust_service.server.oracle.facts import Facts
 from kinetic_trust_service.server.oracle.measuring import MEASURING_TABLES, Measuring
 from kinetic_trust_service.server.oracle.proofs import PROOF_TABLES, Proofs
+from kinetic_trust_service.server.oracle.repairs import REPAIR_TABLES
 
 from .oracle import AGENT, OPERATOR, Voices, crisis
 from .test_oracle_assessments import AssessmentCase
@@ -19,6 +20,7 @@ UPGRADES = (
     OUTBOX_TABLES,
     KNOWLEDGE_TABLES,
     MEASURING_TABLES + PROOF_TABLES,
+    REPAIR_TABLES,
 )
 
 

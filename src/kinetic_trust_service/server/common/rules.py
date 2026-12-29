@@ -7,7 +7,6 @@ import re
 from dataclasses import dataclass
 
 import rfc8785
-from kinetic_trust_library.v3._jws_keys import public_key
 from kinetic_trust_library.v3.api import (
     HARD_ENTRIES,
     InstalledParameterRange,
@@ -25,7 +24,7 @@ from .forms import (
     check_object,
     check_text,
 )
-from .records import read_time
+from .people import LITERAL, read_public_keys
 from .sources import digest_of
 from .versions import SOFTWARE
 
@@ -45,7 +44,6 @@ __all__ = [
 # KTP-CONFORMANCE. Library knows higher levels, but these programs do not.
 LEVEL = 1
 ALGORITHM = "sha256"
-_KEYS = {"EdDSA": ("OKP", "Ed25519", ("x",)), "ES256": ("EC", "P-256", ("x", "y"))}
 
 _FACTORS = (
     "evidence_density",
@@ -59,8 +57,6 @@ _DAY = 86_400
 _YEAR = 366 * _DAY
 _LARGEST = 2**53 - 1
 
-# KTP compares these names letter by letter, and has no wildcards.
-_LITERAL = re.compile(r"[^\s*?\[\]{}]{1,200}")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 # These carry content, and the content says what the action does.
 _METHODS = re.compile("PATCH|POST|PUT")
@@ -270,7 +266,7 @@ def _read_feed(body, where):
     if "independence" in body:
         check_object(body["independence"], f"{where}.independence", "group", "evidence")
         for name, text in body["independence"].items():
-            check_text(text, _LITERAL, f"{where}.independence.{name}")
+            check_text(text, LITERAL, f"{where}.independence.{name}")
             independence[f"independence_{name}"] = text
     return Feed(body["feed"], body["sensor"], body["interval_ms"], independence)
 
@@ -371,7 +367,7 @@ def _check_boundary(boundary):
         "authority_limits",
     )
     _check_list(
-        boundary["resources"], f"{where}.resources", "what the zone covers", _LITERAL
+        boundary["resources"], f"{where}.resources", "what the zone covers", LITERAL
     )
     _check_list(
         boundary["entitled_subjects"],
@@ -435,65 +431,26 @@ def _check_repair(repair):
             raise DeclarationRefused(f"{place}.unrepaired_raise: has to be above 0")
 
 
-def _read_seconds(text, where):
-    try:
-        return read_time(text) // 1000
-    except (TypeError, ValueError):
-        raise DeclarationRefused(
-            f"{where}: a time looks like 2027-01-15T08:00:00Z"
-        ) from None
-
-
 def _read_assessors(assessors, zone):
     """Return the public keys of the assessors, as Library's readiness check wants."""
     where = "rules.assessors"
-    if type(assessors) is not dict or not assessors:
+    if not assessors:
         raise DeclarationRefused(
             f"{where}: add the public key of somebody who tests the agents"
         )
-    keys, holders = {}, {}
-    for kid, body in assessors.items():
-        check_text(kid, _LITERAL, where)
-        place = f"{where}.{kid}"
-        algorithm = body.get("alg") if type(body) is dict else None
-        if type(algorithm) is not str or algorithm not in _KEYS:
-            raise DeclarationRefused(f"{place}.alg: has to be EdDSA or ES256")
-        kind, curve, coordinates = _KEYS[algorithm]
-        check_object(
-            body,
-            place,
-            *("assessor", "alg", "kty", "crv", *coordinates),
-            *("not_before", "not_after"),
-        )
-        check_text(body["assessor"], _LITERAL, f"{place}.assessor")
-        try:
-            if (body["kty"], body["crv"]) != (kind, curve):
-                raise ValueError("another kind of key")
-            public_key(body)
-        except (KTPError, TypeError, ValueError):
-            raise DeclarationRefused(f"{place}: this is no {algorithm} key") from None
-        holder = holders.setdefault(
-            tuple(body[name] for name in coordinates), body["assessor"]
-        )
-        if holder != body["assessor"]:
-            raise DeclarationRefused(f"{place}: this is the key of {holder} already")
-        start, end = (
-            _read_seconds(body[name], f"{place}.{name}")
-            for name in ("not_before", "not_after")
-        )
-        if start >= end:
-            raise DeclarationRefused(f"{place}: it ends before it starts")
-        keys[kid] = {
-            **{name: body[name] for name in ("alg", "kty", "crv", *coordinates)},
+    return {
+        kid: {
+            **key.jwk,
             "kid": kid,
-            "subject": body["assessor"],
+            "subject": key.holder,
             "zone_id": zone,
             "purpose": "ktp-readiness-attestation-v1",
             "revoked": False,
-            "not_before": start,
-            "not_after": end,
+            "not_before": key.not_before,
+            "not_after": key.not_after,
         }
-    return keys
+        for kid, key in read_public_keys(assessors, where, holder="assessor").items()
+    }
 
 
 def digest(value):
@@ -578,8 +535,8 @@ def _read_action(name, body, where, *, zone, software, boundary, assessors):
             "how this action is tested"
         )
     check_number(test["max_age_seconds"], _YEAR, f"{where}.max_age_seconds")
-    _check_list(test["checks"], f"{where}.checks", "what is tested", _LITERAL)
-    _check_list(test["assessors"], f"{where}.assessors", "who may test it", _LITERAL)
+    _check_list(test["checks"], f"{where}.checks", "what is tested", LITERAL)
+    _check_list(test["assessors"], f"{where}.assessors", "who may test it", LITERAL)
     if not {key["subject"] for key in assessors.values()}.issuperset(test["assessors"]):
         raise DeclarationRefused(f"{where}.assessors: rules.assessors has their keys")
     return DeclaredAction(
@@ -623,7 +580,7 @@ def read_rules(body, zone):
     check_number(body["version"], _LARGEST, "rules.version")
     check_object(body["software"], "rules.software", *SOFTWARE)
     for name, number in body["software"].items():
-        check_text(number, _LITERAL, f"rules.software.{name}")
+        check_text(number, LITERAL, f"rules.software.{name}")
     signals = _read_signals(body)
     check_object(body["soul_veto"], "rules.soul_veto", "frameworks")
     _check_list(
@@ -648,7 +605,7 @@ def read_rules(body, zone):
         raise DeclarationRefused("rules.actions: declare what agents can do")
     actions = {}
     for name, action in body["actions"].items():
-        check_text(name, _LITERAL, "rules.actions")
+        check_text(name, LITERAL, "rules.actions")
         actions[name] = _read_action(
             name,
             action,

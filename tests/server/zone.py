@@ -61,6 +61,24 @@ def assessor_key(key=ASSESSOR):
     }
 
 
+def person_key(person, number, **changes):
+    """Return the private key of somebody, and what a declaration says about it."""
+    key = Ed25519PrivateKey.from_private_bytes(bytes([number]) * 32)
+    x = base64.urlsafe_b64encode(key.public_key().public_bytes_raw())
+    entry = {
+        "person": person,
+        "alg": "EdDSA",
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": x.rstrip(b"=").decode(),
+        "not_before": "2020-01-01T00:00:00Z",
+        "not_after": "2100-01-01T00:00:00Z",
+        "verifies": False,
+        **changes,
+    }
+    return key, entry
+
+
 def zone_rules():
     """Return the drafted rules, with an answer to everything that they leave open."""
     rules = copy.deepcopy(RULES)

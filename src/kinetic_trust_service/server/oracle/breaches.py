@@ -1,8 +1,9 @@
 """The breaches in the zone, and what follows from them for its agents.
 
-An operator enters each one. Nobody can reconcile a breach with these programs yet, so
-one stays open until the operator withdraws it as a mistake. KTP-REPAIR attaches it to
-the lineage, so that no other name and no new registration sheds it.
+An operator enters each one. ``repairs`` has what people say to reconcile it. That does
+not close a breach yet, so one stays open until the operator withdraws it as a mistake.
+KTP-REPAIR attaches it to the lineage, so that no other name and no new registration
+sheds it.
 """
 
 import uuid
@@ -19,7 +20,7 @@ from ..common.records import new_record, write_time
 from ..common.rules import digest
 from .entries import bad, check_moment, checked, unknown, unknown_agent
 
-__all__ = ["BREACH_TABLES", "Breaches", "wire_standing"]
+__all__ = ["BREACH_ANCHORS", "BREACH_TABLES", "Breaches", "wire_standing"]
 
 BREACH_TABLES = (
     """CREATE TABLE breaches (
@@ -36,7 +37,24 @@ BREACH_TABLES = (
     )""",
 )
 
-_AWAY = "seeking-without-attendance"
+# Until the Flight Recorder has confirmed the record, ``anchor`` is its digest. From
+# then on it is the hash in the chain, which is what KTP-REPAIR calls a breach by.
+BREACH_ANCHORS = (
+    "ALTER TABLE breaches ADD COLUMN record_id TEXT",
+    "ALTER TABLE breaches ADD COLUMN confirmed_at INTEGER",
+    "CREATE UNIQUE INDEX breach_records ON breaches (record_id)",
+)
+
+AWAY = "seeking-without-attendance"
+_AGENT = "agent:"
+
+
+def _details(raw):
+    """Read what a breach has besides its columns."""
+    found = read_object(raw.encode())
+    # An older one names everybody only as the operator did.
+    found.setdefault("parties", {name: [name] for name in found["affected"]})
+    return found
 
 
 def wire_standing(standing):
@@ -76,6 +94,22 @@ class Breaches:
             raise bad("affected: somebody is listed twice")
         check_text(body["reason"], WORDS, "reason")
 
+    def _parties(self, db, affected, moment):
+        """Return who has to agree, each with those for whom they do.
+
+        KTP-REPAIR: the terminator of its lineage attends in the place of an agent.
+        """
+        found = {}
+        for name in affected:
+            party = name
+            if name.startswith(_AGENT):
+                agent = self._agent_of(db, name, moment)
+                if agent is None:
+                    raise bad(f"affected: {name} was never registered")
+                party = agent["metadata"]["owner"]
+            found.setdefault(party, []).append(name)
+        return found
+
     def enter(self, body, *, by):
         """Add a breach, and return its name. From now on it bars its lineage."""
         with checked():
@@ -91,6 +125,7 @@ class Breaches:
             if breached_at > now:
                 raise bad("breached_at: this is in the future")
             terminator, lineage = found["metadata"]["owner"], found["lineage_id"]
+            parties = self._parties(db, body["affected"], breached_at)
             rows = [
                 *self._rows(db, agent, lineage),
                 # Library sees it after those of the same moment.
@@ -116,25 +151,59 @@ class Breaches:
                     "standing_at_breach": at_breach,
                     "terminator": terminator,
                     "affected": body["affected"],
+                    "parties": parties,
                 },
             )
             details = {
                 "terminator": terminator,
                 "affected": body["affected"],
+                "parties": parties,
                 "reason": body["reason"],
             }
             db.execute(
                 """INSERT INTO breaches (breach_id, anchor, agent_id, lineage_id,
-                       entry_class, breached_at, entered_at, standing, body)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       entry_class, breached_at, entered_at, standing, body, record_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     *(name, digest(record), agent, lineage),
                     *(entry_class, breached_at, now, standing),
                     rfc8785.dumps(details).decode(),
+                    record["record_id"],
                 ),
             )
             self._put(db, record)
         return name
+
+    def confirmed(self, db, record_id, record_hash):
+        """Hear that a record is in the chain. It can be that of a breach."""
+        db.execute(
+            "UPDATE breaches SET anchor = ?, confirmed_at = ? WHERE record_id = ?",
+            (record_hash, self._now(), record_id),
+        )
+
+    @staticmethod
+    def all(db, name=None):
+        """Return every open breach as the operator sees it, or only this one.
+
+        ``anchor`` is None until the breach has its place in the chain.
+        """
+        rows = db.execute(
+            """SELECT breach_id, agent_id, lineage_id, entry_class,
+                      iif(confirmed_at IS NULL, NULL, anchor), breached_at, entered_at,
+                      body
+               FROM breaches WHERE ?1 IS NULL OR breach_id = ?1 ORDER BY number""",
+            (name,),
+        ).fetchall()
+        names = ("breach_id", "agent_id", "lineage_id", "entry_class", "anchor")
+        return [
+            {
+                **dict(zip(names, plain, strict=True)),
+                "breached_at": write_time(breached_at),
+                "entered_at": write_time(entered_at),
+                **_details(raw),
+            }
+            for *plain, breached_at, entered_at, raw in rows
+        ]
 
     def withdraw(self, name, reason, *, by):
         """Take back a breach that never was one. A reconciliation is not this."""
@@ -159,27 +228,7 @@ class Breaches:
 
     def listed(self):
         with self._store.read() as db:
-            rows = db.execute(
-                """SELECT breach_id, agent_id, lineage_id, entry_class, breached_at,
-                          entered_at, body
-                   FROM breaches ORDER BY number"""
-            ).fetchall()
-        found = []
-        for name, agent, lineage, entry_class, breached_at, entered_at, raw in rows:
-            details = read_object(raw.encode())
-            found.append(
-                {
-                    "breach_id": name,
-                    "agent_id": agent,
-                    "lineage_id": lineage,
-                    "entry_class": entry_class,
-                    "breached_at": write_time(breached_at),
-                    "entered_at": write_time(entered_at),
-                    "affected": details["affected"],
-                    "reason": details["reason"],
-                }
-            )
-        return found
+            return self.all(db)
 
     @staticmethod
     def _rows(db, agent, lineage):
@@ -216,8 +265,8 @@ class Breaches:
         found = []
         for row, (standing, before) in self._costs(self._rows(db, agent, lineage)):
             breached_at, _, entry_class, _, anchor, raw = row
-            details = read_object(raw.encode())
-            parties = dict.fromkeys((details["terminator"], *details["affected"]))
+            details = _details(raw)
+            parties = dict.fromkeys((details["terminator"], *details["parties"]))
             found.append(
                 {
                     "breach_anchor": anchor,
@@ -265,7 +314,7 @@ class Breaches:
                 }
             )
         head = digest([row[0] for row in rows])
-        away = sum(row[2] == _AWAY for row in rows)
+        away = sum(row[2] == AWAY for row in rows)
         return {
             "ledger_head": head,
             "window_ledger_head": head,

@@ -75,7 +75,7 @@ def _declaration_draft(options):
     zone, authority = _authority(options)
     current = current_declaration(options.directory)
     if current is not None:
-        body = {**current.body, "version": current.version + 1}
+        body = {"people": {}, **current.body, "version": current.version + 1}
         if body["rules"]["software"] != SOFTWARE:
             body["rules"]["software"] = SOFTWARE
             body["rules"]["version"] += 1
@@ -97,6 +97,7 @@ def _declaration_draft(options):
             "limits": {"connections": 8, "requests": 100},
             "records": RECORDS,
             "replay_domain": 1,
+            "people": {},
             "rules": RULES,
         }
     print(json.dumps(body, indent=2))

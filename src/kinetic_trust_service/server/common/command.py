@@ -2,16 +2,25 @@
 
 import argparse
 import getpass
+import json
 import sys
 from pathlib import Path
 
 from .certificates import CertificateRefused
 from .declaration import DeclarationRefused
-from .files import FileRefused, read_private
+from .documents import read_object
+from .files import FileRefused, read_private, read_public
 from .sealed import SealRefused
 from .store import StoreRefused
 
-__all__ = ["Mistake", "ask_passphrase", "passphrase_option", "run_command"]
+__all__ = [
+    "Mistake",
+    "ask_passphrase",
+    "passphrase_option",
+    "plain",
+    "read_file",
+    "run_command",
+]
 
 
 class Mistake(Exception):
@@ -44,6 +53,19 @@ def ask_passphrase(options, prompt, *, twice=False):
     if twice and getpass.getpass(f"{prompt} again: ") != typed:
         raise Mistake("the two passphrases do not agree")
     return typed
+
+
+def plain(value):
+    """Return a text without anything that a screen would obey or that looks alike."""
+    return json.dumps(value)[1:-1] if type(value) is str else json.dumps(value)
+
+
+def read_file(path):
+    """Return the JSON object in a file that somebody else can have written."""
+    try:
+        return read_object(read_public(path))
+    except ValueError as error:
+        raise Mistake(f"{path}: {error}") from None
 
 
 def run_command(parser, arguments, *errors):

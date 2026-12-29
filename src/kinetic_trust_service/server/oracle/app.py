@@ -24,11 +24,17 @@ from .evidence import KNOWLEDGE_TABLES, Knowledge
 from .facts import Facts
 from .measuring import MEASURING_TABLES, Measuring
 from .proofs import LONGEST_PROOF, PROOF_TABLES, Proofs
+from .repairs import REPAIR_TABLES
 from .stops import Stops
 
 __all__ = ["UPGRADES", "Oracle", "main"]
 
-UPGRADES = (*SIGNING_TABLES, KNOWLEDGE_TABLES, (*MEASURING_TABLES, *PROOF_TABLES))
+UPGRADES = (
+    *SIGNING_TABLES,
+    KNOWLEDGE_TABLES,
+    (*MEASURING_TABLES, *PROOF_TABLES),
+    REPAIR_TABLES,
+)
 
 # An agent can have a history of 500 acts.
 _LARGEST_AGENT = 2**18
@@ -60,7 +66,10 @@ class Oracle:
         )
         program, rules = self.program, self.program.declaration.rules
         tools = {"put": program.outbox.put, "now": program.clock.milliseconds}
-        self.knowledge = Knowledge(rules, program.store, **tools)
+        self.knowledge = Knowledge(
+            rules, program.store, **tools, people=program.declaration.people
+        )
+        program.outbox.watchers.append(self.knowledge.breaches.confirmed)
         measuring = Measuring(rules, program.store, self.knowledge, **tools)
         self.proofs = Proofs(
             rules, program.store, measuring, keys=program.keys, **tools
@@ -133,6 +142,14 @@ class Oracle:
             Route("GET", breaches, self._list_breaches, callers=_READERS),
             Route("POST", breaches, self._enter_breach, callers=_OPERATOR),
             Route("POST", f"{breaches}/withdraw", self._withdraw, callers=_OPERATOR),
+            Route("POST", f"{breaches}/key", self._enter_key, callers=_OPERATOR),
+            Route("POST", f"{breaches}/order", self._order_repair, callers=_OPERATOR),
+            Route(
+                "POST",
+                f"{breaches}/statement",
+                self._enter_statement,
+                callers=_OPERATOR,
+            ),
             Route("GET", tests, self._list_tests, callers=_READERS),
             Route("POST", tests, self._order_test, callers=_OPERATOR),
             Route("POST", f"{tests}/enter", self._enter_test, callers=_OPERATOR),
@@ -337,7 +354,7 @@ class Oracle:
         return await self._told(entered, "soul_vetoed")
 
     async def _list_breaches(self, request):
-        found = await asyncio.to_thread(self.knowledge.breaches.listed)
+        found = await asyncio.to_thread(self.knowledge.repairs.listed)
         return json_response({"breaches": found})
 
     async def _enter_breach(self, request):
@@ -356,6 +373,23 @@ class Oracle:
             self.knowledge.breaches.withdraw, name, body["reason"], request=request
         )
         return json_response({"breach_id": name, "status": "withdrawn"})
+
+    async def _enter_key(self, request):
+        body = request.json()
+        party = await self._enter(self.knowledge.repairs.add_key, body, request=request)
+        return json_response({"breach_id": body["breach_id"], "party": party}, 201)
+
+    async def _order_repair(self, request):
+        order = await self._enter(
+            self.knowledge.repairs.order, request.json(), request=request
+        )
+        return json_response(order, 201)
+
+    async def _enter_statement(self, request):
+        signed = request.json()
+        await self._enter(self.knowledge.repairs.enter, signed, request=request)
+        names = ("breach_id", "kind", "person")
+        return json_response({name: signed[name] for name in names}, 201)
 
     async def _list_tests(self, request):
         found = await asyncio.to_thread(self.knowledge.assessments.listed)

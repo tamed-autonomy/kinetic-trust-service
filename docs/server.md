@@ -49,6 +49,7 @@ places for answers that only you have. `sign` names the next one that is missing
 | `limits` | Connections, and requests in a second, that one caller may use |
 | `records` | How long the Flight Recorder keeps what, and why. See [below](#how-long-records-are-kept). |
 | `replay_domain` | A number that goes into every Trust Proof. Proofs from before a change of it count no more. |
+| `people` | The public keys of those who answer for agents and who verify a repair. See [Breaches](#breaches). It can be empty. |
 | `rules` | What agents can ask for, and how trust is measured. See [below](#the-rules). |
 
 Restart the programs after signing. A program refuses a declaration that is older
@@ -533,6 +534,7 @@ ktp-oracle run /srv/ktp/oracle --zone /srv/ktp/zone
 | `GET /v1/sensors` | Operators, auditors | Shows who reports each feed, and who is silent |
 | `GET` and `POST /v1/soul` | Operators, `GET` also auditors | Shows and enters the answers of the sovereignty frameworks |
 | `GET` and `POST /v1/breaches`, `POST /v1/breaches/withdraw` | Operators, `GET` also auditors | Shows, enters and withdraws breaches |
+| `POST /v1/breaches/key`, `…/order`, `…/statement` | Operators | Takes the key of somebody who was affected, orders a repair, and takes what people signed about it |
 | `GET` and `POST /v1/assessments`, `POST /v1/assessments/enter`, `…/suspend` | Operators, `GET` also auditors | Shows and orders readiness tests, takes signed ones, and stops trusting one |
 
 Whatever the operator enters goes to the Flight Recorder, together with who entered
@@ -622,15 +624,84 @@ ktp-admin breach enter /srv/ktp/zone --as ~/ktp-operator AGENT_ID misattestation
 ```
 
 **One open breach stops the whole zone, not only this agent.** KTP-REPAIR ends a
-breach with a reconciliation that everyone affected agrees to. Nothing here can do
-that yet. So a breach stays open until you withdraw it with `ktp-admin breach
-withdraw`, which is only for something that never happened. To stop one agent without
-stopping the zone, remove it or suspend its readiness tests. If you find out later that
-it was a breach, you can still enter it. It then belongs to the lineage that the agent
-had at the time of `--at`.
+breach with a record of its reconciliation. These programs can collect what people
+[sign for a repair](#the-repair-of-a-breach), **but they cannot close a breach yet.** So
+one stays open until you withdraw it with `ktp-admin breach withdraw`, which is only
+for something that never happened.
+
+To stop one agent without stopping the zone, remove it or suspend its readiness tests.
+If you find out later that it was a breach, you can still enter it. It then belongs to
+the lineage that the agent had at the time of `--at`.
 
 `standing_at_breach` in the record is the standing at the time when you enter the
 breach, from the registration that held when it happened.
+
+`--affected` names somebody who was harmed. If that is an agent, use its KTP
+identifier: its owner at the time of `--at` then takes part in its place. If only the
+zone was harmed, name the authority of the zone.
+
+### The repair of a breach
+
+Everybody signs on a computer of their own, with a key that no program of the zone has.
+The Oracle only collects that.
+
+1. Whoever takes part makes a key, and gives you the second file:
+
+   ```bash
+   ktp-repair key repair.key --person team-reports --out team-reports.json
+   ```
+
+   `--person` is the name that the zone uses: for the owner of an agent the `owner` in
+   its registration. Make sure that the file comes from this person. The keys of owners
+   and of verifiers belong in `people` in the declaration. For somebody who may
+   verify a repair, set `verifies` to `true`. You enter the key of anybody else for one
+   breach only:
+
+   ```bash
+   ktp-admin breach key /srv/ktp/zone --as ~/ktp-operator BREACH_ID customer.json
+   ```
+
+   Another key replaces that one, and ends what was signed with it.
+2. You order the repair, and send the file to everybody in it. The verifier has to be
+   independent of all the others, and never is one of them:
+
+   ```bash
+   ktp-admin breach order /srv/ktp/zone --as ~/ktp-operator BREACH_ID \
+     --verifier 'Example Audit Ltd' --out order.json
+   ```
+
+3. Who answers for the agent asks for the repair, and says until when they will take
+   part. They then follow the route in the order, and acknowledge the breach:
+
+   ```bash
+   ktp-repair seek order.json --key repair.key --until 2027-02-01 --out seek.json
+   ktp-repair acknowledge order.json --key repair.key --out acknowledge.json
+   ```
+
+   **Whoever asks and does not take part in time commits another breach.** You cannot
+   order this repair again before you have entered it, as `seeking-without-attendance`.
+4. Whoever was affected says which harm remains, or that they do not take part. Nobody
+   has to:
+
+   ```bash
+   ktp-repair harm order.json --key repair.key --remains 'One report is lost' \
+     --out harm.json
+   ktp-repair decline order.json --key repair.key --out decline.json
+   ```
+
+   `--unrepairable` stands for harm that nobody can repair. `--unrepaired` says that the
+   harm is not repaired. That makes the breach cost more, and nothing that they say
+   makes it cost less. They can answer again, and the latest answer counts.
+5. You enter each signed file with `ktp-admin breach statement`. `breach list` shows
+   what is missing.
+
+What the owner of the agent signs goes into the Flight Recorder word for word. Of all
+other statements it gets only the digest and the kind. A new order ends the one before,
+with all its statements.
+
+A breach needs its place in the Flight Recorder before it can be repaired. One that was
+entered with an earlier version of these programs never gets it. Enter it again, and
+then withdraw the first.
 
 ### Readiness tests
 

@@ -13,6 +13,7 @@ from .agents import AGENT_TABLES, Agents
 from .assessments import ASSESSMENT_TABLES, Assessments
 from .breaches import BREACH_TABLES, Breaches, wire_standing
 from .readings import Readings
+from .repairs import Repairs
 from .soul import SOUL_TABLES, Soul
 from .tiers import TIERS, required_tier
 
@@ -38,9 +39,10 @@ def _history(agent):
 
 
 class Knowledge:
-    """``put`` stores a record with a change, and ``now`` gives the milliseconds."""
+    """``put`` stores a record with a change, ``now`` gives the milliseconds, and
+    ``people`` are those who can sign for a repair."""
 
-    def __init__(self, rules, store, *, put, now):
+    def __init__(self, rules, store, *, put, now, people):
         self._rules = rules
         self._store = store
         self._now = now
@@ -57,6 +59,7 @@ class Knowledge:
             agent_of=self.agents.find_then,
             standing_of=self._standing,
         )
+        self.repairs = Repairs(rules, store, **shared, people=people)
         self.assessments = Assessments(
             rules, store, **shared, agent_of=self.agents.find
         )
@@ -121,6 +124,7 @@ class Knowledge:
             found.append(f"no answer of {framework} about {operation}")
         if self.breaches.listed():
             found.append("an open breach stops the whole zone")
+        found += self.repairs.warnings()
         with self._store.read() as db:
             agents = self.agents.raw(db)
         for agent in agents:
