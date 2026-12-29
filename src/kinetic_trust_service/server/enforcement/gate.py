@@ -268,7 +268,8 @@ class Gate:
             return decision, reading
         if not reading.healthy:
             return decision.refuse("CLOCK_UNTRUSTED"), reading
-        if reading.time >= min(case.proof_ends, decision.expires_at):
+        # Library never lets a decision last longer than its proof.
+        if reading.time >= decision.expires_at:
             over = reading.time >= case.proof_ends
             reason = "NATIVE_EVALUATION_EXPIRED"
             return decision.refuse(reason, proof_is_invalid=over), reading

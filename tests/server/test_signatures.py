@@ -333,13 +333,26 @@ class Wrong(SignedCase):
             )
         ):
             content = {**good, "key_id": f"key-{number}", **members}
-            name = f"{key['record_id'][:-1]}{number}"
+            name = new_name("system_event")
             self.store_record({**key, "record_id": name, "content": content})
         without = {n: v for n, v in good.items() if n != "not_after"}
-        name = f"{key['record_id'][:-1]}a"
+        name = new_name("system_event")
         self.store_record({**key, "record_id": name, "content": without})
         self.store_record(decision)
         self.assertSignatures(0, unchecked=1)
+
+    def test_a_strange_announcement_does_not_take_the_name(self):
+        """The real one can still come, and counts."""
+        self.send()
+        key, decision = self.sent()
+        for more in ({"crv": 5}, {"more": "x"}, {"d": "secret"}):
+            jwk = {**key["content"]["public_key"], **more}
+            content = {**key["content"], "public_key": jwk}
+            name = new_name("system_event")
+            self.store_record({**key, "record_id": name, "content": content})
+        self.store_record(key)
+        self.store_record(decision)
+        self.assertSignatures(1)
 
     def test_a_strange_name_in_what_was_signed(self):
         self.send()
@@ -507,6 +520,25 @@ class Kept(SignedCase):
         self.assertSignatures(1)
         self.later(2)
         self.assertEqual(self.kept(), [])
+
+    def another(self, decision):
+        name, now = new_name("authorization_decision"), write_time(self.now)
+        return {**decision, "record_id": name, "timestamp": now}
+
+    def test_only_its_own_decisions_keep_it(self):
+        """Not those of another program, and not those of the next key."""
+        self.send()
+        self.deliver()
+        _, decision = self.sent()
+        self.later(100)
+        self.store_record(self.another(decision), f"{self.pep}-b")
+        self.pep_keys.rotate(GEOMETRY, by=OPERATOR)
+        self.deliver()
+        events = ["key_created", "key_retired", "key_created"]
+        self.assertCountEqual([event for _, event in self.kept()], events)
+        self.store_record(self.another(decision))
+        self.later(801)
+        self.assertEqual([event for _, event in self.kept()], ["key_created"])
 
     def test_what_ended_the_key_stays_with_it(self):
         """Or the key would seem to be good again."""
