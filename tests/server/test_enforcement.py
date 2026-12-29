@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import hashlib
 import json
 import subprocess
 import sys
@@ -100,6 +101,44 @@ class Permitting(EnforcingCase):
         self.assertEqual(
             set(content["readiness"]), {"request", "state", "attestation", "decision"}
         )
+
+    def test_the_record_names_what_was_shown_and_what_was_not_checked(self):
+        self.send()
+        (record,) = self.decisions()
+        content = record["content"]
+        proof = hashlib.sha256(self.proof["jws"].encode()).hexdigest()
+        self.assertEqual(content["proof_digest"], f"sha256:{proof}")
+        said = content["readiness"]["decision"]
+        self.assertEqual(said["proof_digest"], content["proof_digest"])
+        # The guide says from where each member comes.
+        classifier = hashlib.sha256(self.rules.policy.classifier).hexdigest()
+        asked = rfc8785.dumps(
+            {
+                "version": "request-binding-v1",
+                "actor": AGENT,
+                "subject": AGENT,
+                "operation": REPORT,
+                "resource": "urn:ktp:resource:reports",
+                "demand": {"unit": "urn:ktp:unit:action-risk-points", "value": 20},
+                "parameters": TEXT,
+                "request_id": "request-1",
+                "audience": self.rules.audience,
+                "replay_domain": self.rules.replay_domain,
+                "classification_profile": {
+                    "id": "urn:ktp:profile:zone:test:classifier",
+                    "digest": f"sha256:{classifier}",
+                },
+            }
+        )
+        request = hashlib.sha256(asked).hexdigest()
+        self.assertEqual(content["request_digest"], f"sha256:{request}")
+        self.assertEqual(content["expires_at"], self.proof["expires_at"][:19] + ".000Z")
+        reading = content["live_reading"]["capacity"]
+        self.assertEqual((reading["A"], reading["E"]), (20, content["live_e_trust"]))
+        self.assertEqual(content["settings_missing"], [])
+        self.assertIn("supervision", content["checks_not_installed"])
+        # Only somebody whom a refusal affects needs to know whom to ask.
+        self.assertEqual(content["review_routes"], [])
 
     def test_the_history_of_the_agent_is_named_by_its_digest(self):
         """The Oracle recorded it once. It can have hundreds of acts."""
@@ -279,6 +318,13 @@ class Proving(EnforcingCase):
         self.assertEqual(self.reserved(), [])
         self.assertNotIn(FACTS, self.oracle.asked)
 
+    def test_nothing_is_kept_about_a_wrong_proof(self):
+        """Or anybody could fill the memory."""
+        wrong = self.claims(self.proof["jws"], sub=OTHER)
+        for _ in range(2):
+            self.refused_proof("TP_SIGNATURE", self.with_proof(wrong))
+        self.assertEqual(self.oracle.asked, [EVIDENCE, EVIDENCE])
+
     def test_a_changed_proof(self):
         proof = self.claims(self.proof["jws"], sub=OTHER)
         self.refused_proof("TP_SIGNATURE", self.with_proof(proof))
@@ -317,7 +363,14 @@ class Living(EnforcingCase):
             "SOVEREIGNTY_CONSTRAINT", 403, "SOVEREIGNTY_CONSTRAINT"
         )
         self.assertEqual(answer.headers["X-KTP-Veto-Type"], "sovereignty")
-        self.assertIs(record["content"]["soul_clear"], False)
+        content = record["content"]
+        self.assertIs(content["soul_clear"], False)
+        (constraint,) = content["soul_constraints"]
+        self.assertEqual(
+            [constraint[name] for name in ("framework", "state")],
+            ["example-registry", "veto"],
+        )
+        self.assertEqual([r["class"] for r in content["review_routes"]], ["customer"])
         self.assertIs(answer.found["details"]["soul_clear"], False)
 
     def test_a_veto_comes_before_everything_else(self):
