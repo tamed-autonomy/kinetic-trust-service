@@ -45,6 +45,22 @@ class Answering(FactsCase):
         self.assertEqual(found["taken_at"], write_time(self.now))
         self.assertEqual(found["request_id"], "request-1")
 
+    def test_a_history_is_sent_only_if_it_is_not_that_of_the_proof(self):
+        """It can have hundreds of acts, and the enforcement point has it already."""
+        self.pass_time(1)
+        found = self.about()
+        self.assertEqual(found["evidence"].keys(), Evidence.__dataclass_fields__.keys())
+        self.assertIsNone(found["evidence"]["agent"])
+        of_proof = self.proofs.behind(self.proof["proof_id"])["basis"]["evidence"]
+        count = {"transaction_count": 999}
+        self.knowledge.agents.change(AGENT, count, by=OPERATOR)
+        found = self.about()
+        self.assertEqual(
+            found["evidence"]["agent"], {**of_proof["agent"], "trajectory_length": 999}
+        )
+        # A proof from before the change does not count any more.
+        self.assertTrue(found["proof"]["revoked"])
+
     def test_everything_is_json(self):
         found = self.about()
         self.assertEqual(json.loads(rfc8785.dumps(found)), found)

@@ -4,10 +4,14 @@ Everything here is from this moment. The enforcement point calculates with it, a
 asks again a moment later, so that a change counts at once. The readiness decision is
 signed. The rest is as good as the connection, on which both programs show who they
 are.
+
+What the enforcement point has from the proof is not sent again, if it is still so. The
+answer counts only for a moment, and to send hundreds of acts takes a good part of that.
 """
 
+import json
 import re
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from functools import partial
 
 from ..common.documents import read_object
@@ -26,6 +30,12 @@ __all__ = ["Facts"]
 # The enforcement point takes no other name for a request either.
 _REQUEST_ID = re.compile(r"[A-Za-z0-9._~:-]{1,255}")
 _KIND = "ktp-readiness-decision-v1"
+
+
+def _without_known(evidence, proof):
+    """Return the evidence, with None for the agent if the proof has the same one."""
+    known = json.loads(proof.basis)["evidence"]["agent"]
+    return replace(evidence, agent=None) if evidence.agent == known else evidence
 
 
 class Facts:
@@ -71,7 +81,7 @@ class Facts:
         return {
             "request_id": request,
             "taken_at": write_time(measured.evidence.taken_at),
-            "evidence": asdict(measured.evidence),
+            "evidence": asdict(_without_known(measured.evidence, proof)),
             "dormancy": state
             and {
                 "hibernating": state.hibernating,
