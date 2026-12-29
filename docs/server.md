@@ -838,8 +838,8 @@ answers 503 and records nothing, because then it cannot.
 ### What it cannot do yet
 
 - **Fast decisions.** KTP-ENFORCE names 15 milliseconds as a target. On one Mac, a
-  request takes about 100, of which the facts are 30. The history of an agent makes
-  most of that: the measured one has 500 acts.
+  request takes about 40, of which the facts are 14. The measured agent has a history
+  of 500 acts, which is the longest that the Oracle takes.
 - **Stop work that has begun.** An action here is one short write.
 - **Supervision.** An action that needs a person is refused.
 - **Sign a refusal with the facts of now.** Library makes a geometry only of the
