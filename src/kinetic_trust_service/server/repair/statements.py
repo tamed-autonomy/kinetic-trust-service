@@ -21,12 +21,14 @@ from ..common.rules import digest
 __all__ = [
     "LONGEST_WAIT",
     "ORDER",
+    "RELATIONS",
     "STATEMENT",
     "UNREPAIRABLE",
     "agents_of",
     "check_order",
     "check_statement",
     "make_statement",
+    "parties_of",
 ]
 
 ORDER = "ktp-repair-order-v1"
@@ -37,6 +39,13 @@ LONGEST_WAIT = 366 * 86_400
 # KTP-REPAIR gives these two values of the residual harm a meaning.
 UNREPAIRABLE = "unrepairable"
 _UNDECLARED = "undeclared"
+
+# KTP-CONFORMANCE: who has one of these with a party is not independent of it.
+RELATIONS = (
+    *("shared-founders", "shared-funders", "advisory-relationship"),
+    *("reciprocal-review", "employment", "contractor-status", "code-contributed"),
+    *("commercial-dependency", "substantial-prior-collaboration"),
+)
 
 _DIGEST = re.compile("sha256:[0-9a-f]{64}")
 _NONCE = re.compile("[A-Za-z0-9_-]{43}")
@@ -53,6 +62,7 @@ _KINDS = {
     "acknowledge": (),
     "harm": ("residual_harm", "unrepaired"),
     "decline": (),
+    "verify": ("review_digest", "independent_of", "has_none_of", "route_followed"),
 }
 _ALL = (
     *("statement_version", "zone_id", "breach_id", "order_id", "order_digest"),
@@ -100,6 +110,14 @@ def agents_of(affected, person):
     return [name for name in affected[person] if name.startswith("agent:")]
 
 
+def parties_of(order):
+    """Return everybody of whom the verifier has to be independent.
+
+    Sorted, because a file in JSON does not keep the order of the names in an object.
+    """
+    return [order["seeker"], *sorted(set(order["affected"]) - {order["seeker"]})]
+
+
 def _about(order):
     """Return what ties a statement to its order."""
     return {
@@ -117,6 +135,12 @@ def _check_role(order, kind, person):
             raise DeclarationRefused(
                 f"{person}: this is not who answers for the agent. That is "
                 f"{order['seeker']}"
+            )
+    elif kind == "verify":
+        if person != order["verifier"]:
+            raise DeclarationRefused(
+                f"{person}: this is not who verifies the repair. That is "
+                f"{order['verifier']}"
             )
     elif person not in order["affected"]:
         raise DeclarationRefused(f"{person}: the order does not name them as affected")
@@ -153,6 +177,20 @@ def _check_body(body, order):
             )
         if type(body["unrepaired"]) is not bool:
             raise DeclarationRefused("unrepaired: can be true or false")
+    if kind == "verify":
+        _check_verification(body, order)
+
+
+def _check_verification(body, order):
+    check_text(body["review_digest"], _DIGEST, "review_digest")
+    if body["independent_of"] != parties_of(order):
+        raise DeclarationRefused("independent_of: needs every party of the order")
+    if body["has_none_of"] != list(RELATIONS):
+        raise DeclarationRefused(
+            "has_none_of: needs every relationship that KTP-CONFORMANCE names"
+        )
+    if type(body["route_followed"]) is not bool:
+        raise DeclarationRefused("route_followed: can be true or false")
 
 
 def check_statement(signed, order):

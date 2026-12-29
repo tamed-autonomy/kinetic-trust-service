@@ -23,7 +23,9 @@ from .test_repair_statements import ORDER
 from .zone import PASSPHRASE
 
 
-class RepairCommands(Commands, unittest.TestCase):
+class RepairCase(Commands, unittest.TestCase):
+    """Somebody with a key of their own, and with an order from the operator."""
+
     main = staticmethod(main)
 
     def setUp(self):
@@ -72,6 +74,8 @@ class RepairCommands(Commands, unittest.TestCase):
     def day(days):
         return (datetime.now(UTC) + timedelta(days=days)).date().isoformat()
 
+
+class RepairCommands(RepairCase):
     def test_a_key_is_for_the_operator_to_enter(self):
         self.make_key(CUSTOMER)
         ((kid, entry),) = self.people.items()

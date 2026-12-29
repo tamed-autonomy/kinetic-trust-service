@@ -63,6 +63,7 @@ class Commands:
         self.assertNotIn("Traceback", printed)
         self.assertIn(text, printed)
         self.assertEqual(code, 1, printed)
+        return printed
 
 
 class Admin(Commands, unittest.TestCase):
