@@ -10,9 +10,10 @@ against KTP v3.0.0.
 not the umbrella artifact or a separate Service dependency.
 
 **Service**: Packaged as `kinetic-trust-service` and imported as
-`kinetic_trust_service`. Replaceable synchronous composition conveniences, not
-a product or semantic authority. Consumers can replace Service or call Library
-directly without losing KTP semantics.
+`kinetic_trust_service`. It has two parts: synchronous helpers that compose Library
+for a product, and the server programs below, which are a product themselves. Neither
+is a semantic authority. Consumers can replace Service or call Library directly
+without losing KTP semantics.
 
 **Compatibility series**: Library and Service package `major.minor` versions
 track the implemented KTP RFC series, with independent patch versions. Service
@@ -28,9 +29,13 @@ host" or "the caller". See [who owns each duty](https://github.com/tamed-autonom
 **Invocation**: One v3 request with its proof, readiness and geometry artifacts
 and the trusted invocation evidence that the product supplies.
 
-**Server programs**: `kinetic_trust_service.server`, in progress. An Oracle, an
-enforcement point and a Flight Recorder as separate programs on one computer. They
-are a product in the sense above, built on the same Library. See the
+**Server programs**: `kinetic_trust_service.server`. An Oracle, an enforcement point
+and a Flight Recorder as separate programs on one computer, with commands for the
+operator, the assessor and the agent. They are a product in the sense above, built on
+the same Library. They are unfinished, and protect only a small store of reports. Among
+other things, they cannot reconcile a breach, check a root outside the zone, hold a
+sponsor's bond, collect a supervisor's signature, stop work that has begun, or run a
+second Oracle. See the
 [server guide](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/server.md).
 
 **Local adapters**: `kinetic_trust_service.v3.local`, an offline simulation of a
