@@ -177,8 +177,24 @@ class Wrong(SignedCase):
 
     def test_what_is_no_signature(self):
         self.send()
-        self.deliver(lambda r: {**r, "carrier": r["carrier"] and "a.b.c"})
-        self.assertSignatures(0, problem="record 2.*DG_CARRIER_FORMAT")
+        (key, decision) = self.sent()
+        head, body, signature = decision["carrier"].split(".")
+        deep = b"[" * 100_000
+        texts = ["", "a", "a.b.c", "a.b.c.d", f"{head}.{body}"]
+        for part in (b"[]", b"5", b"{}", b'{"geometry": 5}', b'{"geometry": {}}', deep):
+            odd = urlsafe_b64encode(part).rstrip(b"=").decode()
+            texts += [f"{head}.{odd}.{signature}", f"{odd}.{body}.{signature}"]
+        self.store_record(key)
+        for number, text in enumerate(texts):
+            name = f"{decision['record_id'][:-2]}{number:02}"
+            self.store_record({**decision, "record_id": name, "carrier": text})
+        # All of them are looked at, and the first one is named.
+        self.assertSignatures(0, problem="record 2 is wrong: DG_CARRIER_FORMAT")
+        for number in range(len(texts)):
+            name = f"{decision['record_id'][:-2]}{number:02}"
+            with self.subTest(text=texts[number][:200]):
+                found = self.signatures(name, name)
+                self.assertRegex(found.problem, "DG_CARRIER_(FORMAT|BINDING|KEY)")
 
     def test_a_key_of_another_program(self):
         """Each program can only announce its own keys."""
