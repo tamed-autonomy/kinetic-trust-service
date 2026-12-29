@@ -1,26 +1,24 @@
 """The breaches in the zone, and what follows from them for its agents.
 
-An operator enters each one. ``repairs`` has what people say to reconcile it. That does
-not close a breach yet, so one stays open until the operator withdraws it as a mistake.
-KTP-REPAIR attaches it to the lineage, so that no other name and no new registration
-sheds it.
+An operator enters each one, and it stays open until its reconciliation is in the audit
+chain. ``repairs`` has what people say for that. Afterwards the breach still lowers the
+standing. KTP-REPAIR attaches it to the lineage, so that no other name and no new
+registration sheds it.
 """
 
 import uuid
-from collections import Counter
+from dataclasses import replace
 
 import rfc8785
-from kinetic_trust_library import wire_number
-from kinetic_trust_library.v3.api import wire_bound
-from kinetic_trust_library.v3.repair import project_breach_ceiling
 
 from ..common.documents import read_object
 from ..common.forms import WORDS, check_object, check_text
 from ..common.records import new_record, write_time
 from ..common.rules import digest
+from .costs import Breached, costs, wire_standing
 from .entries import bad, check_moment, checked, unknown, unknown_agent
 
-__all__ = ["BREACH_ANCHORS", "BREACH_TABLES", "Breaches", "wire_standing"]
+__all__ = ["BREACH_ANCHORS", "BREACH_SHARES", "BREACH_TABLES", "Breaches", "parties_in"]
 
 BREACH_TABLES = (
     """CREATE TABLE breaches (
@@ -45,10 +43,22 @@ BREACH_ANCHORS = (
     "CREATE UNIQUE INDEX breach_records ON breaches (record_id)",
 )
 
-AWAY = "seeking-without-attendance"
+BREACH_SHARES = (
+    # What the rules declared when somebody entered the breach.
+    "ALTER TABLE breaches ADD COLUMN delta REAL",
+    "CREATE INDEX breach_agents ON breaches (agent_id)",
+    "CREATE INDEX breach_lineages ON breaches (lineage_id)",
+)
+
 _AGENT = "agent:"
-# So many that one record can still name them all.
+# So many with names so long that one record can still name them all, several times.
 _MOST_AFFECTED = 100
+_LONGEST_NAMES = 2**16
+
+
+def parties_in(details):
+    """Return who takes part in a repair. The first one answers for the agent."""
+    return list(dict.fromkeys((details["terminator"], *details["parties"])))
 
 
 def _details(raw):
@@ -57,11 +67,6 @@ def _details(raw):
     # An older one names everybody only as the operator did.
     found.setdefault("parties", {name: [name] for name in found["affected"]})
     return found
-
-
-def wire_standing(standing):
-    """Return a standing as a record can carry it, and never a higher one."""
-    return wire_number(wire_bound(standing, up=False))
 
 
 class Breaches:
@@ -119,63 +124,80 @@ class Breaches:
         with checked():
             self._check(body)
         breached_at = check_moment(body["breached_at"], "breached_at")
-        agent, entry_class = body["agent_id"], body["entry_class"]
-        name = f"breach-{uuid.uuid4()}"
         with self._store.write() as db:
-            found = self._agent_of(db, agent, breached_at)
-            if found is None:
+            agent = self._agent_of(db, body["agent_id"], breached_at)
+            if agent is None:
                 raise unknown_agent()
-            standing, now = wire_standing(self._standing_of(found)), self._now()
+            now = self._now()
             if breached_at > now:
                 raise bad("breached_at: this is in the future")
-            terminator, lineage = found["metadata"]["owner"], found["lineage_id"]
             parties = self._parties(db, body["affected"], breached_at)
-            rows = [
-                *self._rows(db, agent, lineage),
-                # Library sees it after those of the same moment.
-                (breached_at, float("inf"), entry_class, standing),
-            ]
-            ((at_breach, _),) = (
-                costs
-                for (_, number, *_), costs in self._costs(rows)
-                if number == float("inf")
-            )
-            record = new_record(
-                "system_event",
-                at=now,
-                agent_id=agent,
+            if len(rfc8785.dumps(parties)) > _LONGEST_NAMES:
+                raise bad("affected: all of these names together are too long")
+            return self.add(
+                db,
+                agent,
+                entry_class=body["entry_class"],
+                breached_at=breached_at,
+                entered_at=now,
+                affected=body["affected"],
+                parties=parties,
                 reason=body["reason"],
-                content={
-                    "event": "breach_entered",
-                    "by": by,
-                    "breach_id": name,
-                    "entry_class": entry_class,
-                    "breached_at": write_time(breached_at),
-                    "lineage_id": lineage,
-                    "standing_at_breach": at_breach,
-                    "terminator": terminator,
-                    "affected": body["affected"],
-                    "parties": parties,
-                },
+                by=by,
             )
-            details = {
-                "terminator": terminator,
-                "affected": body["affected"],
-                "parties": parties,
-                "reason": body["reason"],
-            }
-            db.execute(
-                """INSERT INTO breaches (breach_id, anchor, agent_id, lineage_id,
-                       entry_class, breached_at, entered_at, standing, body, record_id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    *(name, digest(record), agent, lineage),
-                    *(entry_class, breached_at, now, standing),
-                    rfc8785.dumps(details).decode(),
-                    record["record_id"],
-                ),
-            )
-            self._put(db, record)
+
+    def add(self, db, agent, *, entry_class, breached_at, entered_at, by, **more):
+        """Add a breach in the transaction ``db``, and return its name.
+
+        ``agent`` is the registration that it belongs to. ``more`` has ``affected``,
+        ``parties`` and ``reason``.
+        """
+        name = f"breach-{uuid.uuid4()}"
+        owner, lineage = agent["metadata"]["owner"], agent["lineage_id"]
+        details = {"terminator": owner, **more}
+        new = Breached(
+            # Library sees it after those of the same moment.
+            number=float("inf"),
+            entry_class=entry_class,
+            breached_at=breached_at,
+            standing=wire_standing(self._standing_of(agent)),
+            anchor="",
+            delta=self._rules.breach_deltas[entry_class],
+            parties=len(parties_in(details)),
+        )
+        others = self._breached(db, agent["agent_id"], lineage)
+        cost = self._cost([*others, new], new.number)
+        record = new_record(
+            "system_event",
+            at=entered_at,
+            agent_id=agent["agent_id"],
+            reason=more["reason"],
+            content={
+                "event": "breach_entered",
+                "by": by,
+                "breach_id": name,
+                "entry_class": entry_class,
+                "breached_at": write_time(breached_at),
+                "lineage_id": lineage,
+                "standing_at_breach": cost.entry["standing_at_breach"],
+                "terminator": owner,
+                "affected": more["affected"],
+                "parties": more["parties"],
+            },
+        )
+        db.execute(
+            """INSERT INTO breaches (breach_id, anchor, agent_id, lineage_id,
+                   entry_class, breached_at, entered_at, standing, delta, body,
+                   record_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                *(name, digest(record), agent["agent_id"], lineage, entry_class),
+                *(breached_at, entered_at, new.standing, new.delta),
+                rfc8785.dumps(details).decode(),
+                record["record_id"],
+            ),
+        )
+        self._put(db, record)
         return name
 
     def confirmed(self, db, record_id, record_hash):
@@ -235,114 +257,48 @@ class Breaches:
             return self.all(db)
 
     @staticmethod
-    def _rows(db, agent, lineage):
+    def _breached(db, agent, lineage):
         """Return the breaches of an agent and of every other one of its lineage."""
-        return db.execute(
-            """SELECT breached_at, number, entry_class, standing, anchor, body
-               FROM breaches WHERE agent_id = ? OR lineage_id = ?""",
+        rows = db.execute(
+            """SELECT b.number, b.entry_class, b.breached_at, b.standing, b.anchor,
+                      b.delta, b.body, r.anchored_at, r.facts
+               FROM breaches AS b LEFT JOIN reconciled AS r
+                   ON r.breach_id = b.breach_id AND r.anchor IS NOT NULL
+               WHERE b.agent_id = ? OR b.lineage_id = ?""",
             (agent, lineage),
-        ).fetchall()
-
-    def _costs(self, rows):
-        """Yield each breach with the standing then, and the largest reduction before.
-
-        The order of the acts decides, and not the order in which they were entered.
-        """
-        before, ceiling = 0, None
-        for row in sorted(rows, key=lambda row: row[:2]):
-            standing, delta = row[3], self._rules.breach_deltas[row[2]]
-            if ceiling is not None:
-                standing = min(standing, ceiling)
-            yield row, (standing, before)
-            ceiling = wire_standing(
-                project_breach_ceiling(
-                    standing,
-                    declared_delta=delta,
-                    previous_delta=before,
-                    hard_entry=True,
-                )
-            )
-            before = max(before, delta)
-
-    def known(self, db, agent, lineage):
-        """Return the breaches that bar this agent, in the form of ``Evidence``."""
+        )
         found = []
-        for row, (standing, before) in self._costs(self._rows(db, agent, lineage)):
-            breached_at, _, entry_class, _, anchor, raw = row
-            details = _details(raw)
-            parties = dict.fromkeys((details["terminator"], *details["parties"]))
-            found.append(
-                {
-                    "breach_anchor": anchor,
-                    "entry_class": entry_class,
-                    "standing_at_breach": standing,
-                    "previous_delta": before,
-                    "breached_at": breached_at // 1000,
-                    "breaching_terminator": details["terminator"],
-                    "required_parties": list(parties),
-                    # Nobody can bring a reconciliation to these programs yet.
-                    "record_facts": None,
-                }
-            )
+        for *plain, raw, closed_at, facts in rows.fetchall():
+            facts = facts and read_object(facts.encode())
+            # What people are called can be forgotten. How many they were stays.
+            parties = facts["parties"] if facts else len(parties_in(_details(raw)))
+            found.append(Breached(*plain, parties, closed_at, facts))
         return found
 
-    def ledger(self, db, *, now, owners):
-        """Return the zone's own account, in the form of ``Evidence``.
+    def _cost(self, breaches, number):
+        """Return what one of these breaches costs."""
+        found = costs(breaches, self._rules)
+        return next(cost for cost in found if cost.number == number)
 
-        KTP-REPAIR counts a breach in the window in which it enters the audit chain.
-        What was open before the last whole window is stock, and the rest has arrived.
-        """
-        rows = db.execute(
-            """SELECT anchor, lineage_id, entry_class, entered_at
-               FROM breaches ORDER BY number"""
-        ).fetchall()
-        classes = self._rules.breach_classes
-        none = dict.fromkeys(classes, 0)
-        windows = self._rules.windows(now // 1000)
-        last = windows[-1][0] * 1000
-        stock = Counter(row[2] for row in rows if row[3] < last)
-        arrivals = {}
-        for _, lineage, entry_class, entered_at in rows:
-            if entered_at >= last:
-                arrivals.setdefault(lineage, Counter())[entry_class] += 1
-        counted = []
-        for start, end in windows:
-            open_then = {row[2] for row in rows if row[3] < end * 1000}
-            counted.append(
-                {
-                    "starts_at": start,
-                    "ends_at": end,
-                    "backlog_positive": bool(open_then),
-                    "backlog_by_class": {name: name in open_then for name in classes},
-                    "records": [],
-                }
-            )
-        head = digest([row[0] for row in rows])
-        away = sum(row[2] == AWAY for row in rows)
-        return {
-            "ledger_head": head,
-            "window_ledger_head": head,
-            "accountable_roots": len(owners),
-            "consequential": True,
-            # KTP-REPAIR has no measure for how many breaches come from others. This
-            # one is ours: the share of those that came from seeking repair.
-            "reproduction_at_idle": (
-                {"n": str(away), "d": str(len(rows))} if rows else 0
-            ),
-            "prior_hard_times": [],
-            "capacity_windows": counted,
-            "current": {
-                "prior_stock": stock.total(),
-                "prior_stock_by_class": {**none, **stock},
-                "arrivals": [
-                    {"lineage": lineage, "counts": dict(counts)}
-                    for lineage, counts in sorted(arrivals.items())
-                ],
-                # With open breaches and no reconciliation the zone has shown no
-                # capacity. Then there is no breach index, and no excess to carry.
-                "prior_banked_excess": 0,
-                "prior_bank_by_class": none,
-                "retired_excess": 0,
-                "retired_excess_by_class": none,
-            },
-        }
+    def cost(self, db, name, **closed):
+        """Return what one breach costs, among all of its lineage. With ``facts`` and
+        ``closed_at`` this is what it would cost after such a repair."""
+        query = "SELECT number, agent_id, lineage_id FROM breaches WHERE breach_id = ?"
+        number, agent, lineage = db.execute(query, (name,)).fetchone()
+        breaches = [
+            replace(breach, **closed) if breach.number == number else breach
+            for breach in self._breached(db, agent, lineage)
+        ]
+        return self._cost(breaches, number)
+
+    def known(self, db, agent, lineage):
+        """Return the breaches that lower this agent, in the form of ``Evidence``."""
+        found = costs(self._breached(db, agent, lineage), self._rules)
+        return [cost.entry for cost in found]
+
+    def limit(self, db, agent, lineage):
+        """Return whether a breach bars this agent, and the ceiling of its standing.
+        That is None without any breach."""
+        found = list(costs(self._breached(db, agent, lineage), self._rules))
+        ceiling = min((cost.ceiling for cost in found), default=None)
+        return any(cost.is_open for cost in found), ceiling

@@ -20,7 +20,7 @@ from ..common.start import start
 from ..common.turns import Turns
 from ..common.web import Refusal, Response, Route, json_response
 from .entries import bad, checked, unknown_agent
-from .evidence import KNOWLEDGE_TABLES, Knowledge
+from .evidence import KNOWLEDGE_TABLES, RECONCILING_TABLES, Knowledge
 from .facts import Facts
 from .measuring import MEASURING_TABLES, Measuring
 from .proofs import LONGEST_PROOF, PROOF_TABLES, Proofs
@@ -34,6 +34,7 @@ UPGRADES = (
     KNOWLEDGE_TABLES,
     (*MEASURING_TABLES, *PROOF_TABLES),
     REPAIR_TABLES,
+    RECONCILING_TABLES,
 )
 
 # An agent can have a history of 500 acts.
@@ -65,11 +66,16 @@ class Oracle:
             purposes=(PROOF, DECISION),
         )
         program, rules = self.program, self.program.declaration.rules
+        kept = program.declaration.body["records"]["kept"]["reconciliation"]
         tools = {"put": program.outbox.put, "now": program.clock.milliseconds}
         self.knowledge = Knowledge(
-            rules, program.store, **tools, people=program.declaration.people
+            rules,
+            program.store,
+            **tools,
+            people=program.declaration.people,
+            kept_days=kept["days"],
         )
-        program.outbox.watchers.append(self.knowledge.breaches.confirmed)
+        program.outbox.watchers += self.knowledge.hears
         measuring = Measuring(rules, program.store, self.knowledge, **tools)
         self.proofs = Proofs(
             rules, program.store, measuring, keys=program.keys, **tools
@@ -82,7 +88,11 @@ class Oracle:
         )
         program.tasks.append(self.pep.hold)
         program.advice.append(self.knowledge.warnings)
-        program.jobs += [self.proofs.forget, self.knowledge.soul.forget]
+        program.jobs += [
+            self.proofs.forget,
+            self.knowledge.soul.forget,
+            self.knowledge.closings.forget,
+        ]
         program.tell_revocation = partial(self.stops.tell, "key_revoked")
         self.routes = (
             *self._proof_routes(),
@@ -144,6 +154,7 @@ class Oracle:
             Route("POST", f"{breaches}/withdraw", self._withdraw, callers=_OPERATOR),
             Route("POST", f"{breaches}/key", self._enter_key, callers=_OPERATOR),
             Route("POST", f"{breaches}/order", self._order_repair, callers=_OPERATOR),
+            Route("POST", f"{breaches}/review", self._review, callers=_OPERATOR),
             Route(
                 "POST",
                 f"{breaches}/statement",
@@ -355,7 +366,8 @@ class Oracle:
 
     async def _list_breaches(self, request):
         found = await asyncio.to_thread(self.knowledge.repairs.listed)
-        return json_response({"breaches": found})
+        account = await asyncio.to_thread(self.knowledge.account)
+        return json_response({"breaches": found, "account": account})
 
     async def _enter_breach(self, request):
         name = await self._enter(
@@ -387,9 +399,22 @@ class Oracle:
 
     async def _enter_statement(self, request):
         signed = request.json()
-        await self._enter(self.knowledge.repairs.enter, signed, request=request)
+        new, dearer = await self._enter(
+            self.knowledge.repairs.enter, signed, request=request
+        )
         names = ("breach_id", "kind", "person")
-        return json_response({name: signed[name] for name in names}, 201)
+        entered = {name: signed[name] for name in names}
+        response = json_response({**entered, "new_breaches": new}, 201)
+        if not dearer:
+            return response
+        # A ceiling is lower, or there is another breach.
+        return await self._told(response, "breach_entered")
+
+    async def _review(self, request):
+        """Give the operator the file for the verifier."""
+        name = request.members(breach_id=str)["breach_id"]
+        review = await asyncio.to_thread(self.knowledge.repairs.review, name)
+        return json_response(review)
 
     async def _list_tests(self, request):
         found = await asyncio.to_thread(self.knowledge.assessments.listed)

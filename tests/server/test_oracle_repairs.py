@@ -2,10 +2,13 @@
 
 import json
 import unittest
+from contextlib import nullcontext
+from unittest.mock import patch
 
 from kinetic_trust_service.server.common.people import read_people
 from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.common.rules import digest
+from kinetic_trust_service.server.oracle.account import Account
 
 from .oracle import AGENT, NOW, OPERATOR, OTHER, registration
 from .repairing import (
@@ -79,7 +82,13 @@ class RepairCase(BreachCase):
 class FromBefore(BreachCase):
     """A database with a breach from before there were repairs."""
 
-    UPGRADES = BreachCase.UPGRADES[:-1]
+    UPGRADES = BreachCase.UPGRADES[:-2]
+
+    def know(self, put):
+        # The first time, there is no table for the rules yet.
+        old = self.UPGRADES is FromBefore.UPGRADES
+        with patch.object(Account, "_keep_profile") if old else nullcontext():
+            return super().know(put)
 
     def test_an_older_breach_stays_open_and_can_only_be_entered_again(self):
         details = {
@@ -561,6 +570,7 @@ class Saying(RepairCase):
                 "seek": None,
                 "acknowledged": False,
                 "absent": False,
+                "verified": False,
                 "answers": {AUTHORITY: None, CUSTOMER: None},
                 "declined_for": {},
             },

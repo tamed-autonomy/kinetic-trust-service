@@ -6,11 +6,15 @@ from ..common.forms import DeclarationRefused
 from ..common.records import read_time
 from ..common.refusal import Refusal
 
-__all__ = ["bad", "checked", "check_moment", "unknown", "unknown_agent"]
+__all__ = ["bad", "check_moment", "checked", "conflict", "unknown", "unknown_agent"]
 
 
 def bad(text):
     return Refusal(400, "BAD_REQUEST", text)
+
+
+def conflict(text):
+    return Refusal(409, "CONFLICT", text)
 
 
 def unknown(what):

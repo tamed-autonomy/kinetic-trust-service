@@ -23,6 +23,7 @@ __all__ = [
     "ORDER",
     "RELATIONS",
     "STATEMENT",
+    "UNDECLARED",
     "UNREPAIRABLE",
     "agents_of",
     "check_order",
@@ -38,7 +39,7 @@ LONGEST_WAIT = 366 * 86_400
 
 # KTP-REPAIR gives these two values of the residual harm a meaning.
 UNREPAIRABLE = "unrepairable"
-_UNDECLARED = "undeclared"
+UNDECLARED = "undeclared"
 
 # KTP-CONFORMANCE: who has one of these with a party is not independent of it.
 RELATIONS = (
@@ -171,7 +172,7 @@ def _check_body(body, order):
         check_number(body["attend_until"], latest, "attend_until", lowest=signed_at + 1)
     if kind == "harm":
         check_text(body["residual_harm"], WORDS, "residual_harm")
-        if body["residual_harm"] == _UNDECLARED:
+        if body["residual_harm"] == UNDECLARED:
             raise DeclarationRefused(
                 "residual_harm: somebody who declares nothing declines"
             )

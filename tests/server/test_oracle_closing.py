@@ -1,0 +1,625 @@
+"""How a repaired breach closes, and what it still costs afterwards."""
+
+import json
+import unittest
+from decimal import Decimal
+
+from kinetic_trust_service.server.common.rules import digest
+from kinetic_trust_service.server.oracle.costs import wire_standing
+
+from .oracle import AGENT, OPERATOR, OTHER
+from .repairing import (
+    AUTHORITY,
+    CUSTOMER,
+    CUSTOMER_ENTRY,
+    KIDS,
+    OWNER,
+    PEOPLE,
+    VERIFIER,
+    verified,
+)
+from .test_oracle_breaches import AWAY, DAY, ENTRY
+from .test_oracle_repairs import RepairCase
+from .test_rules import changed
+from .zone import person_key
+
+HASH = "sha256:" + "a" * 64
+THIRD = "agent:guarantor:7gen:optimized:0000000c"
+OTHERS = person_key("team-others", 5)
+THEIR_KEY = {"key": OTHERS[0], "kid": "key-5"}
+UNREPAIRED = {"unrepaired": True}
+
+
+class ClosingCase(RepairCase):
+    def setUp(self):
+        super().setUp()
+        self.standing = self.written()
+        self.hashes = 0
+
+    def confirm(self, record_hash=None):
+        """Let the recorder confirm every record that waits, each with its own hash."""
+        with self.store.write() as db:
+            rows = db.execute("SELECT number, raw FROM outbox ORDER BY number")
+            for number, raw in rows.fetchall():
+                self.hashes += 1
+                name = json.loads(raw)["record_id"]
+                found = record_hash or f"sha256:{self.hashes:064x}"
+                for hear in self.knowledge.hears:
+                    hear(db, name, found)
+                db.execute("DELETE FROM outbox WHERE number = ?", (number,))
+
+    def took_part(self, *answers, breach=None, **more):
+        """Bring a repair so far that somebody can verify it."""
+        order = self.order(breach=breach, **more)
+        self.say(order, "seek", order["seeker"], attend_until=self.now // 1000 + 9)
+        self.say(order, "acknowledge", order["seeker"])
+        for kind, person, more in answers:
+            self.say(order, kind, person, **more)
+        return order
+
+    def verify(self, breach=None, *, at=None, **more):
+        review = self.repairs.review(breach or self.breach)
+        signed = verified(review, at=at or self.now // 1000, **more)
+        return self.repairs.enter(signed, by=OPERATOR)[0]
+
+    def close(self, breach=None, *, harm=None, confirmed=True):
+        """Go the whole way for a breach that harmed only the zone."""
+        order = self.took_part(("harm", AUTHORITY, harm or {}), breach=breach)
+        self.verify(breach)
+        if confirmed:
+            self.confirm()
+        return order
+
+    def others_repair(self, breach, *, harmed):
+        """Go the whole way for a breach of the agent of the others."""
+        order = self.order(breach=breach)
+        until = self.now // 1000 + 9
+        self.say(order, "seek", "team-others", attend_until=until, **THEIR_KEY)
+        self.say(order, "acknowledge", "team-others", **THEIR_KEY)
+        self.say(order, "harm", harmed)
+        self.verify(breach)
+        self.confirm()
+
+    def reduced(self, *parts, standing=None):
+        """Return the standing after these reductions, as a record can have it."""
+        found = Decimal(str(standing or self.standing))
+        for part in parts:
+            found *= 1 - Decimal(part)
+        return wire_standing(found)
+
+
+class OnlyTheZone(ClosingCase):
+    """A breach that harmed nobody but the zone itself."""
+
+    def setUp(self):
+        super().setUp()
+        self.knowledge.breaches.withdraw(self.breach, "Another one", by=OPERATOR)
+        self.breach = self.enter()
+
+    def test_a_breach_closes_when_its_record_is_in_the_chain(self):
+        self.close(confirmed=False)
+        self.now += 5000
+        self.assertFalse(self.repair().reentry_eligible)
+        self.assertIsNone(self.listed()["closed"])
+        self.assertTrue(self.listed()["repair"]["verified"])
+        self.confirm()
+        self.open()
+        found = self.repair()
+        self.assertTrue(found.reentry_eligible)
+        self.assertEqual(float(found.standing_ceiling), self.reduced(".25"))
+        # Only a readiness test from after that counts.
+        self.assertEqual(found.readiness_after, self.now // 1000)
+        self.assertEqual(
+            self.knowledge.shown(AGENT)["current_e_base"], self.reduced(".25")
+        )
+
+    def test_the_record_has_what_ktp_wants(self):
+        self.confirm()
+        anchor = self.listed()["anchor"]
+        order = self.close(confirmed=False)
+        *_, verification, record = self.records()
+        self.assertEqual(record["record_type"], "reconciliation")
+        self.assertEqual(record["agent_id"], AGENT)
+        content = record["content"]
+        signed = content.pop("verifier")
+        self.assertEqual(signed["person"], VERIFIER)
+        self.assertEqual(signed["independent_of"], [OWNER, AUTHORITY])
+        self.assertEqual(
+            content,
+            {
+                "event": "breach_reconciled",
+                "by": OPERATOR,
+                "breach_id": self.breach,
+                "breach_anchor": anchor,
+                "order_id": order["order_id"],
+                "lineage_id": "lineage-1",
+                "parties": [OWNER, AUTHORITY],
+                "acknowledged_by": OWNER,
+                "residual_harm": {AUTHORITY: "One report is lost"},
+                "unrepaired": [],
+                "route_followed": False,
+                "open_to": [AUTHORITY],
+                "standing_at_breach": self.standing,
+                "delta": 0.25,
+                "ceiling": self.reduced(".25"),
+            },
+        )
+        self.assertEqual(verification["content"]["kind"], "verify")
+        self.assertEqual(verification["content"]["statement_digest"], digest(signed))
+
+    def test_what_the_oracle_tells_has_no_names(self):
+        """It goes into the record of every decision, so it needs only who is equal."""
+        self.close(harm={"residual_harm": "The list of our customers"})
+        (entry,) = self.evidence().breaches
+        written = json.dumps([entry, self.evidence().ledger])
+        for text in (OWNER, AUTHORITY, VERIFIER, "customers"):
+            self.assertNotIn(text, written)
+        self.assertEqual(entry["breaching_terminator"], "party-1")
+        self.assertEqual(entry["required_parties"], ["party-1", "party-2"])
+        facts = entry["record_facts"]
+        self.assertEqual(facts["residual_harm"], "declared")
+        self.assertEqual(facts["verifier"], "verifier")
+
+    def test_nobody_can_close_it_twice_or_change_it(self):
+        order = self.close(confirmed=False)
+        for confirmed in (False, True):
+            if confirmed:
+                self.confirm()
+            with self.subTest(confirmed=confirmed):
+                self.refused(409, "closed", self.repairs.review, self.breach)
+                self.refused(409, "closed", self.order, confirmed=False)
+                self.refused(409, "closed", self.order, confirmed=False, replace=False)
+                for kind, person in (
+                    ("seek", OWNER),
+                    ("acknowledge", OWNER),
+                    ("decline", AUTHORITY),
+                ):
+                    self.refused(409, "closed", self.say, order, kind, person)
+
+    def test_a_later_breach_costs_at_least_as_much(self):
+        """KTP-REPAIR: with everything that the repair has added."""
+        self.close(harm=UNREPAIRED)
+        self.assertEqual(
+            float(self.repair().standing_ceiling), self.reduced(".25", ".2")
+        )
+        self.now += 5000
+        second = self.enter()
+        first = self.reduced(".4")
+        self.assertEqual(self.evidence().breaches[1]["previous_delta"], 0.4)
+        self.assertEqual(self.evidence().breaches[1]["standing_at_breach"], first)
+        found = self.repair()
+        self.assertFalse(found.reentry_eligible)
+        self.assertEqual(
+            float(found.standing_ceiling), self.reduced(".4", standing=first)
+        )
+        self.close(second)
+        found = self.repair()
+        self.assertTrue(found.reentry_eligible)
+        self.assertEqual(
+            float(found.standing_ceiling), self.reduced(".4", standing=first)
+        )
+
+    def test_a_repair_changes_no_breach_from_before_it(self):
+        self.now += 5000
+        second = self.enter()
+        self.now += 5000
+        self.close(harm=UNREPAIRED)
+        first, later = self.evidence().breaches
+        self.assertIsNotNone(first["record_facts"])
+        self.assertEqual(later["previous_delta"], 0.25)
+        self.assertEqual(later["standing_at_breach"], self.reduced(".25"))
+        self.assertFalse(self.repair().reentry_eligible)
+        self.close(second)
+        self.assertTrue(self.repair().reentry_eligible)
+
+    def test_a_cheaper_rule_lifts_no_ceiling(self):
+        """KTP-REPAIR: only acts after the record lift it, and that is none."""
+        self.close(harm=UNREPAIRED)
+        for name, cost in (("delta", 0.1), ("unrepaired_raise", 0.01)):
+            rules = changed(f"repair/classes/{ENTRY}/{name}", cost)
+            with self.subTest(name):
+                self.open(rules)
+                ceiling = float(self.repair().standing_ceiling)
+                self.assertLessEqual(ceiling, self.reduced(".4"))
+                self.assertAlmostEqual(ceiling, self.reduced(".4"), places=9)
+                self.assertTrue(self.repair().reentry_eligible)
+
+    def test_a_breach_of_the_same_second_as_a_repair(self):
+        """Library counts in seconds, so the more expensive reading has to hold."""
+        self.close(harm=UNREPAIRED)
+        self.now += 999 - self.now % 1000
+        self.enter()
+        self.assertEqual(self.evidence().breaches[1]["previous_delta"], 0.4)
+        self.assertFalse(self.repair().reentry_eligible)
+
+    def test_a_closed_breach_can_still_turn_out_to_be_a_mistake(self):
+        self.close()
+        self.knowledge.breaches.withdraw(self.breach, "Another agent", by=OPERATOR)
+        self.assertIsNone(self.repair().standing_ceiling)
+        self.assertEqual(self.repairs.listed(), [])
+
+    def test_a_change_counts_only_with_its_record(self):
+        self.took_part(("harm", AUTHORITY, {}))
+        signed = verified(self.repairs.review(self.breach), at=self.now // 1000)
+        broken = self.fail_to_record()
+        with self.assertRaises(OSError):
+            broken.repairs.enter(signed, by=OPERATOR)
+        self.confirm()
+        self.assertFalse(self.repair().reentry_eligible)
+        self.repairs.enter(signed, by=OPERATOR)
+        self.confirm()
+        self.assertTrue(self.repair().reentry_eligible)
+
+
+class TheVerifier(ClosingCase):
+    def test_nothing_can_be_verified_before_its_time(self):
+        order = self.order()
+        self.add_key()
+        self.refused(409, "has not asked", self.repairs.review, self.breach)
+        self.say(order, "seek", OWNER)
+        self.refused(409, "acknowledged", self.repairs.review, self.breach)
+        self.say(order, "acknowledge", OWNER)
+        self.repairs.review(self.breach)
+        self.refused(404, "breach", self.repairs.review, "breach-1")
+
+    def test_a_breach_without_an_order_has_nothing_to_verify(self):
+        self.refused(409, "no order", self.repairs.review, self.breach)
+
+    def test_a_verifier_signed_for_everything_that_there_is(self):
+        self.add_key()
+        order = self.took_part(("harm", CUSTOMER, {}), ("harm", AUTHORITY, {}))
+        signed = verified(self.repairs.review(self.breach), at=self.now // 1000)
+        self.now += 1000
+        self.say(order, "harm", CUSTOMER, unrepaired=True)
+        enter = self.repairs.enter
+        self.refused(409, "review", enter, signed, by=OPERATOR)
+        self.verify()
+
+    def test_the_review_names_the_keys_that_the_operator_entered(self):
+        self.add_key()
+        self.took_part(("harm", CUSTOMER, {}), ("harm", AUTHORITY, {}))
+        found = {
+            entry["signed"]["person"]: entry["entered_for_this_breach"]
+            for entry in self.repairs.review(self.breach)["statements"]
+        }
+        self.assertEqual(found, {OWNER: False, AUTHORITY: False, CUSTOMER: True})
+
+    def test_independence_counts_at_the_date_of_the_record(self):
+        """KTP-REPAIR. A day is this package's choice."""
+        self.add_key()
+        self.took_part(("harm", CUSTOMER, {}), ("harm", AUTHORITY, {}))
+        signed = verified(self.repairs.review(self.breach), at=self.now // 1000)
+        self.now += DAY + 1000
+        self.refused(409, "24 hours", self.repairs.enter, signed, by=OPERATOR)
+        self.now -= 1000
+        self.repairs.enter(signed, by=OPERATOR)
+
+    def test_only_a_key_that_may_verify_counts(self):
+        self.add_key()
+        self.took_part(("harm", CUSTOMER, {}), ("harm", AUTHORITY, {}))
+        signed = verified(self.repairs.review(self.breach), at=self.now // 1000)
+        kid = KIDS[VERIFIER]
+        ended = {"not_after": "2026-01-02T00:00:00Z"}
+        for change in ({"verifies": False}, ended):
+            with self.subTest(change):
+                self.declare((kid, {**PEOPLE[kid], **change}))
+                self.refused(400, "counts now", self.repairs.enter, signed, by=OPERATOR)
+        self.declare()
+        self.repairs.enter(signed, by=OPERATOR)
+
+    def test_a_verifier_who_became_a_party_since_cannot_verify(self):
+        self.add_key()
+        self.took_part(("harm", CUSTOMER, {}), ("harm", AUTHORITY, {}))
+        signed = verified(self.repairs.review(self.breach), at=self.now // 1000)
+        change = {"metadata": {"owner": VERIFIER}}
+        self.knowledge.agents.change(AGENT, change, by=OPERATOR)
+        self.refused(400, "takes part", self.repairs.enter, signed, by=OPERATOR)
+
+    def test_a_statement_whose_key_was_replaced_does_not_count(self):
+        self.add_key()
+        self.took_part(("harm", CUSTOMER, {}), ("harm", AUTHORITY, {}))
+        self.add_key(person_key(CUSTOMER, 8)[1], kid="key-8")
+        people = [
+            entry["signed"]["person"]
+            for entry in self.repairs.review(self.breach)["statements"]
+        ]
+        self.assertNotIn(CUSTOMER, people)
+        self.refused(409, "route", self.verify)
+        self.verify(route_followed=True)
+        content = self.records()[-1]["content"]
+        self.assertEqual(content["residual_harm"][CUSTOMER], "undeclared")
+
+
+class TheHarm(ClosingCase):
+    def answers(self, zone=None, customer=None):
+        self.add_key()
+        self.took_part(
+            ("harm", AUTHORITY, zone or {}), ("harm", CUSTOMER, customer or {})
+        )
+
+    def ceiling(self):
+        return float(self.repair().standing_ceiling)
+
+    def test_harm_that_is_not_repaired_costs_more(self):
+        self.answers(customer=UNREPAIRED)
+        self.verify()
+        self.assertEqual(self.records()[-1]["content"]["unrepaired"], [CUSTOMER])
+        self.confirm()
+        self.assertEqual(self.ceiling(), self.reduced(".4"))
+
+    def test_harm_that_nobody_can_repair_costs_nothing_more(self):
+        """KTP's official cases say so: BR04b and BR16."""
+        self.answers(customer={"residual_harm": "unrepairable"})
+        self.verify()
+        self.confirm()
+        self.assertEqual(self.ceiling(), self.reduced(".25"))
+        facts = self.evidence().breaches[0]["record_facts"]
+        self.assertEqual(facts["residual_harm"], "unrepairable")
+
+    def test_who_does_not_take_part_stops_no_repair(self):
+        """KTP-REPAIR: if the route was followed. It is no veto, and no closing."""
+        for number, answers in enumerate(((), (("decline", CUSTOMER, {}),))):
+            with self.subTest(answers=answers):
+                if number:
+                    self.breach = self.enter(affected=[AUTHORITY, CUSTOMER])
+                self.add_key()
+                self.took_part(("harm", AUTHORITY, {}), *answers)
+                text = f"{CUSTOMER}.*https://example.com/repair"
+                self.refused(409, text, self.verify)
+                self.verify(route_followed=True)
+                content = self.records()[-1]["content"]
+                self.assertEqual(content["residual_harm"][CUSTOMER], "undeclared")
+                self.assertIn(CUSTOMER, content["open_to"])
+                self.assertIs(content["route_followed"], True)
+                self.confirm()
+                self.assertTrue(self.repair().reentry_eligible)
+                facts = self.evidence().breaches[number]["record_facts"]
+                self.assertEqual(facts["residual_harm"], "undeclared")
+                self.assertEqual(facts["declined_parties"], ["party-2"])
+        # Nobody has to answer for a person who does not come.
+        self.assertEqual(len(self.repairs.listed()), 2)
+
+
+class AnAgentWasHarmed(ClosingCase):
+    """KTP-REPAIR: who answers for it has to take part."""
+
+    def setUp(self):
+        super().setUp()
+        self.knowledge.breaches.withdraw(self.breach, "Another one", by=OPERATOR)
+        self.declare(("key-5", OTHERS[1]))
+        self.register(
+            agent_id=THIRD,
+            lineage_id="lineage-2",
+            metadata={"name": "x", "purpose": "x", "owner": "team-others"},
+        )
+        self.breach = self.enter(affected=[OTHER, THIRD, AUTHORITY])
+
+    def test_not_to_take_part_is_another_breach(self):
+        declines = ("decline", "team-others", THEIR_KEY)
+        for number, answers in enumerate(((), (declines,))):
+            with self.subTest(answers=answers):
+                if number:
+                    self.breach = self.enter(affected=[OTHER, THIRD, AUTHORITY])
+                before = {each["breach_id"] for each in self.repairs.listed()}
+                self.took_part(("harm", AUTHORITY, {}), *answers)
+                self.verify(route_followed=True)
+                self.now += 1000
+                # One for the lineage, and not one for each of its agents.
+                (new,) = (
+                    each
+                    for each in self.repairs.listed()
+                    if each["breach_id"] not in before
+                )
+                self.assertEqual(new["agent_id"], OTHER)
+                self.assertEqual(new["lineage_id"], "lineage-2")
+                self.assertEqual(new["entry_class"], AWAY)
+                self.assertEqual(new["terminator"], "team-others")
+                self.assertEqual(new["affected"], [OWNER])
+                self.assertIn(self.breach, new["reason"])
+                self.assertIn("breach_entered", self.events())
+                self.confirm()
+                self.assertTrue(self.repair().reentry_eligible)
+                self.assertFalse(self.repair(OTHER).reentry_eligible)
+                self.assertFalse(self.repair(THIRD).reentry_eligible)
+                self.close_again(new["breach_id"])
+                self.assertTrue(self.repair(OTHER).reentry_eligible)
+
+    def close_again(self, breach):
+        """The further breach can be repaired as well."""
+        self.now += 1000
+        self.others_repair(breach, harmed=OWNER)
+
+    def test_who_answers_for_both_agents_was_there(self):
+        """They acknowledged the breach. So their silence about the harm to their own
+        other agent is no absence."""
+        change = {"metadata": {"owner": OWNER}}
+        for agent in (OTHER, THIRD):
+            self.knowledge.agents.change(agent, change, by=OPERATOR)
+        for answers in ((), (("decline", OWNER, {}),)):
+            with self.subTest(answers=answers):
+                self.now += 1000
+                self.breach = self.enter(affected=[OTHER, AUTHORITY])
+                self.took_part(("harm", AUTHORITY, {}), *answers)
+                self.assertEqual(self.verify(route_followed=True), [])
+                self.assertEqual(self.knowledge.repairs.warnings(), [])
+                self.confirm()
+                self.assertTrue(self.repair(OTHER).reentry_eligible)
+
+    def test_the_duty_is_that_of_the_time_of_the_breach(self):
+        """Another owner or another lineage since then does not change who had it."""
+        change = {"metadata": {"owner": "team-new"}}
+        self.now += 5000
+        self.knowledge.agents.change(OTHER, change, by=OPERATOR)
+        self.took_part(("harm", AUTHORITY, {}))
+        (name,) = self.verify(route_followed=True)
+        self.assertEqual(self.listed(name)["terminator"], "team-others")
+
+    def test_the_operator_hears_which_breaches_are_new(self):
+        self.took_part(("harm", AUTHORITY, {}))
+        found = self.verify(route_followed=True)
+        self.assertEqual(len(found), 1)
+        self.assertRegex(found[0], r"\Abreach-")
+
+    def test_who_takes_part_has_broken_nothing(self):
+        said = ("harm", "team-others", THEIR_KEY)
+        self.took_part(("harm", AUTHORITY, {}), said)
+        self.assertEqual(self.verify(route_followed=True), [])
+        self.confirm()
+        self.assertTrue(self.repair(OTHER).reentry_eligible)
+
+    def test_that_breach_does_not_excuse_who_asked_for_another_repair(self):
+        """Each breach of not taking part stands for one missed appointment."""
+        self.took_part(("harm", AUTHORITY, {}))
+        self.verify(route_followed=True)
+        self.confirm()
+        first = self.breach
+        self.breach = self.enter(OTHER)
+        order = self.order()
+        until = self.now // 1000 + 1
+        self.say(order, "seek", "team-others", attend_until=until, **THEIR_KEY)
+        self.now += 5000
+        self.refused(409, AWAY, self.order, confirmed=False)
+        self.assertNotEqual(first, self.breach)
+
+
+class Amending(ClosingCase):
+    """KTP-REPAIR: the record stays open to everybody whom the breach affected."""
+
+    def setUp(self):
+        super().setUp()
+        self.add_key()
+        self.placed = self.took_part(("harm", AUTHORITY, {}))
+        self.verify(route_followed=True)
+        self.now += 5000
+
+    def ceiling(self):
+        return float(self.repair().standing_ceiling)
+
+    def test_who_comes_later_changes_the_record_and_not_the_cost(self):
+        """KTP's official case BR19."""
+        self.confirm()
+        anchor = self.listed()["closed"]["anchor"]
+        self.say(self.placed, "harm", CUSTOMER)
+        statement, record = self.records()[-2:]
+        self.assertEqual(statement["content"]["event"], "repair_statement_entered")
+        self.assertEqual(record["record_type"], "reconciliation")
+        self.assertEqual(
+            record["content"],
+            {
+                "event": "reconciliation_amended",
+                "by": OPERATOR,
+                "breach_id": self.breach,
+                "breach_anchor": self.listed()["anchor"],
+                "amends": anchor,
+                "party": CUSTOMER,
+                "residual_harm": "One report is lost",
+                "unrepaired": False,
+                "delta": 0.25,
+                "ceiling": self.reduced(".25"),
+            },
+        )
+        self.assertEqual(self.ceiling(), self.reduced(".25"))
+        facts = self.evidence().breaches[0]["record_facts"]
+        self.assertEqual(facts["residual_harm"], "declared")
+        self.assertEqual(facts["declined_parties"], [])
+        self.assertTrue(self.repair().reentry_eligible)
+
+    def test_harm_that_shows_later_costs_more_at_once(self):
+        """It stops nobody: the readiness test from after the repair still counts."""
+        self.confirm()
+        closed = self.repair().readiness_after
+        self.now += 5000
+        self.say(self.placed, "harm", CUSTOMER, unrepaired=True)
+        found = self.repair()
+        self.assertTrue(found.reentry_eligible)
+        self.assertEqual(found.readiness_after, closed)
+        self.assertEqual(self.ceiling(), self.reduced(".4"))
+
+    def test_nothing_that_somebody_says_later_costs_less(self):
+        self.confirm()
+        self.say(self.placed, "harm", CUSTOMER, unrepaired=True)
+        self.now += 5000
+        self.say(self.placed, "harm", CUSTOMER)
+        self.say(self.placed, "harm", AUTHORITY)
+        self.assertEqual(self.ceiling(), self.reduced(".4"))
+        self.assertEqual(self.records()[-1]["content"]["delta"], 0.4)
+
+    def test_a_record_that_is_not_in_the_chain_cannot_be_amended(self):
+        say = self.say
+        self.refused(409, "Flight Recorder", say, self.placed, "harm", CUSTOMER)
+        self.confirm()
+        say(self.placed, "harm", CUSTOMER)
+
+    def test_a_statement_that_did_not_count_then_does_not_count_later(self):
+        """The customer has another key since, and has said nothing with it."""
+        self.confirm()
+        self.breach = self.enter(affected=[AUTHORITY, CUSTOMER])
+        self.add_key()
+        placed = self.took_part(
+            ("harm", AUTHORITY, {}),
+            ("harm", CUSTOMER, {"residual_harm": "unrepairable", "unrepaired": True}),
+        )
+        self.add_key(person_key(CUSTOMER, 8)[1], kid="key-8")
+        self.verify(route_followed=True)
+        self.confirm()
+        self.now += 5000
+        self.say(placed, "harm", AUTHORITY)
+        facts = self.evidence().breaches[1]["record_facts"]
+        self.assertIs(facts["unrepaired_declared"], False)
+        self.assertEqual(facts["residual_harm"], "undeclared")
+
+    def test_a_later_key_can_amend(self):
+        self.confirm()
+        key, entry = person_key(CUSTOMER, 8)
+        self.add_key(entry, kid="key-8")
+        self.refused(400, "signature", self.say, self.placed, "harm", CUSTOMER)
+        self.say(self.placed, "harm", CUSTOMER, key=key, kid="key-8")
+
+    def test_the_time_of_a_statement_still_counts(self):
+        self.confirm()
+        self.say(self.placed, "harm", CUSTOMER)
+        self.refused(409, "newer", self.say, self.placed, "harm", CUSTOMER)
+
+
+class Forgetting(ClosingCase):
+    """KTP-REPAIR: what people said can go, and the breach stays closed."""
+
+    def test_names_go_and_the_cost_stays(self):
+        self.add_key()
+        placed = self.took_part(("harm", AUTHORITY, {}), ("harm", CUSTOMER, UNREPAIRED))
+        self.verify()
+        self.confirm()
+        before, breaches = self.repair(), self.evidence().breaches
+        self.now += 365 * DAY
+        self.knowledge.closings.forget()
+        self.assertIn(CUSTOMER, self.stored())
+        self.now += 1000
+        self.knowledge.closings.forget()
+        for text in (OWNER, CUSTOMER, "One report is lost", CUSTOMER_ENTRY["x"]):
+            self.assertNotIn(text, self.stored())
+        self.open()
+        self.assertEqual(self.evidence().breaches, breaches)
+        self.assertEqual(self.repair().standing_ceiling, before.standing_ceiling)
+        self.assertTrue(self.repair().reentry_eligible)
+        self.refused(409, "no open order", self.say, placed, "harm", CUSTOMER)
+        self.assertIsNone(self.listed()["repair"])
+        self.knowledge.closings.forget()
+        self.assertEqual(self.evidence().breaches, breaches)
+
+    def test_an_open_breach_is_never_forgotten(self):
+        self.now += 5000 * DAY
+        self.knowledge.closings.forget()
+        self.assertIn(CUSTOMER, self.stored())
+        self.assertFalse(self.repair().reentry_eligible)
+
+    def stored(self):
+        """Return everything about breaches in the database."""
+        tables = ("breaches", "reconciled", "repairs", "statements", "party_keys")
+        with self.store.read() as db:
+            return json.dumps(
+                [db.execute(f"SELECT * FROM {name}").fetchall() for name in tables]
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

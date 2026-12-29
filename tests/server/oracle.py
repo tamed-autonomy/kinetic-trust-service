@@ -11,7 +11,11 @@ from kinetic_trust_service.server.common.profiles import ZoneRules
 from kinetic_trust_service.server.common.records import pack_record, write_time
 from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.server.common.web import Refusal
-from kinetic_trust_service.server.oracle.evidence import KNOWLEDGE_TABLES, Knowledge
+from kinetic_trust_service.server.oracle.evidence import (
+    KNOWLEDGE_TABLES,
+    RECONCILING_TABLES,
+    Knowledge,
+)
 from kinetic_trust_service.server.oracle.repairs import REPAIR_TABLES
 
 from .test_rules import body
@@ -73,7 +77,7 @@ def registration(**changes):
 
 
 class KnowledgeCase(unittest.TestCase):
-    UPGRADES = (OUTBOX_TABLES, KNOWLEDGE_TABLES, REPAIR_TABLES)
+    UPGRADES = (OUTBOX_TABLES, KNOWLEDGE_TABLES, REPAIR_TABLES, RECONCILING_TABLES)
     people = read_people({})
 
     def setUp(self):
@@ -98,7 +102,12 @@ class KnowledgeCase(unittest.TestCase):
 
     def know(self, put):
         return Knowledge(
-            self.rules, self.store, put=put, now=lambda: self.now, people=self.people
+            self.rules,
+            self.store,
+            put=put,
+            now=lambda: self.now,
+            people=self.people,
+            kept_days=365,
         )
 
     @staticmethod
