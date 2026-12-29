@@ -8,9 +8,10 @@ import rfc8785
 
 from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.server.recorder.chain import CHAIN_TABLES, Chain
+from kinetic_trust_service.server.recorder.signatures import ANNOUNCED
 
 from .enforcing import GEOMETRY, EnforcingCase
-from .oracle import OPERATOR
+from .oracle import OPERATOR, OTHER
 
 RECORDER = "recorder:zone:test:recorder-1"
 OTHER_PEP = "pep:zone:test:pep-2"
@@ -83,6 +84,12 @@ class Right(SignedCase):
         self.now += 5 * YEAR * 1000
         self.assertSignatures(1)
 
+    def test_the_keys_are_found_without_reading_every_decision(self):
+        """A program has a few keys, and can have millions of decisions."""
+        with self.recorder_store.read() as db:
+            plan = db.execute(f"EXPLAIN QUERY PLAN {ANNOUNCED}", (self.pep,)).fetchall()
+        self.assertIn("by_program", plan[0][3])
+
     def test_a_part_of_the_chain_needs_no_key_in_it(self):
         self.send()
         self.send(request_id="request-2")
@@ -138,6 +145,35 @@ class Wrong(SignedCase):
             )
         )
         self.assertSignatures(1, problem="record 3.*another decision")
+
+    def test_the_rest_of_the_record_names_somebody_else(self):
+        """Only a part of the record is signed. The rest has to fit it."""
+        for change in (
+            lambda r: {**r, "agent_id": OTHER},
+            lambda r: {**r, "content": {**r["content"], "proof_id": "proof-2"}},
+            lambda r: {**r, "content": {}},
+        ):
+            with self.subTest():
+                self.doCleanups()
+                self.setUp()
+                self.send()
+                self.deliver(lambda r, c=change: c(r) if r["carrier"] else r)
+                self.assertSignatures(0, problem="record 2.*another decision")
+
+    def test_a_name_that_no_record_can_hold(self):
+        self.send()
+
+        def change(record):
+            if record["carrier"] is None:
+                return record
+            head, body, signature = record["carrier"].split(".")
+            payload = json.loads(self.decoded(body))
+            payload["geometry"]["evaluator"] = "\ud800"
+            raw = urlsafe_b64encode(json.dumps(payload).encode()).rstrip(b"=")
+            return {**record, "carrier": f"{head}.{raw.decode()}.{signature}"}
+
+        self.deliver(change)
+        self.assertSignatures(0, problem="DG_CARRIER_FORMAT")
 
     def test_what_is_no_signature(self):
         self.send()

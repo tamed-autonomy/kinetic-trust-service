@@ -54,6 +54,8 @@ CHAIN_TABLES = (
         deleted_by INTEGER
     )""",
     "CREATE INDEX by_sender ON chain (sender, position)",
+    """CREATE INDEX by_program ON chain (sender, position)
+       WHERE record_type = 'system_event'""",
     "CREATE INDEX by_deletion ON chain (deleted_by) WHERE deleted_by IS NOT NULL",
     # What a search needs stands beside the content, so that it goes with it.
     """CREATE TABLE contents (

@@ -20,7 +20,13 @@ from ..common.records import read_time
 from ..common.rules import ALGORITHM
 from ..common.sources import digest_of
 
-__all__ = ["SignatureReport", "Signatures"]
+__all__ = ["ANNOUNCED", "SignatureReport", "Signatures"]
+
+# What a program said about itself, the oldest first.
+ANNOUNCED = """
+    SELECT position, content_hash, salt, raw FROM chain JOIN contents USING (position)
+    WHERE sender = ? AND record_type = 'system_event' ORDER BY position
+"""
 
 
 @dataclass(frozen=True)
@@ -36,7 +42,11 @@ class SignatureReport:
 
 
 def _claimed(compact):
-    """Return which key, evaluator and audience a signed text names. Nobody checked it."""
+    """Return which key, evaluator and audience a signed text names.
+
+    Nobody has checked it yet. What cannot be read has empty names, and Library then
+    says what is wrong with it.
+    """
     try:
         head, payload = (
             json.loads(urlsafe_b64decode(part + "=="))
@@ -44,9 +54,20 @@ def _claimed(compact):
         )
         body = payload["geometry"]
         found = head["kid"], body["evaluator"], body["audience"]
+        rfc8785.dumps(found)
     except (LookupError, RecursionError, TypeError, ValueError):
-        found = ()
-    return tuple(name if type(name) is str else "" for name in found) or ("", "", "")
+        return "", "", ""
+    return tuple(name if type(name) is str else "" for name in found)
+
+
+def _fits(signed, record):
+    """Tell whether the rest of a record names what the signed part of it names."""
+    body = json.loads(signed)["geometry"]
+    return (
+        body["decision_id"] == record["record_id"]
+        and body["subject"] == record["agent_id"]
+        and body["association"]["proof_jti"] == record["content"].get("proof_id")
+    )
 
 
 def _read_key(content):
@@ -105,7 +126,7 @@ class Signatures:
                 self._unchecked += 1
             else:
                 self._note(position, result.reason)
-        elif self._decision(result) != record["record_id"]:
+        elif not _fits(result.canonical_payload_bytes, record):
             self._note(position, "it belongs to another decision")
         else:
             self._checked += 1
@@ -114,23 +135,14 @@ class Signatures:
         if self._problem is None:
             self._problem = f"the signature of record {position} is wrong: {flaw}"
 
-    @staticmethod
-    def _decision(result):
-        return json.loads(result.canonical_payload_bytes)["geometry"]["decision_id"]
-
     def _keys_of(self, sender):
         if sender not in self._keys:
             self._keys[sender] = self._find_keys(sender)
         return self._keys[sender]
 
     def _find_keys(self, sender):
-        rows = self._db.execute(
-            """SELECT position, content_hash, salt, raw
-               FROM chain JOIN contents USING (position)
-               WHERE sender = ? AND record_type = 'system_event' ORDER BY position""",
-            (sender,),
-        )
         found = {}
+        rows = self._db.execute(ANNOUNCED, (sender,))
         for position, content_hash, salt, raw in rows:
             if digest_of(salt + raw, "sha256") != content_hash:
                 continue
