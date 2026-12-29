@@ -97,14 +97,31 @@ list of revoked certificates and of the clock that the program has seen.
 - Only one program can use a database at a time.
 - A program refuses a zone whose operator's key has changed. There is no way yet to
   change that key.
+- A program does not start with a certificate that is revoked or has ended. If that
+  happens while it runs, its health page says 503.
 
-**The clock.** A program trusts the computer's clock while it keeps step with the
-steady clock and does not run behind the newest time that the program has stored. If
-the zone declares time servers, most of those that answer must agree with it to a
-second. They are asked every five minutes. After an hour without an answer, the
-clock is no longer trusted. The answers are not signed, so a network attacker can
-stop a program this way. Without time servers, nobody notices a clock that is wrong
-from the start. These numbers are this package's choice.
+**The clock.** A program trusts the computer's clock while it keeps step with a clock
+that nobody can set, and does not run behind the newest time that the program has
+stored. If the zone declares time servers, most of those that answer must agree with
+it to a second. They are asked every five minutes. After an hour without an answer,
+the clock is no longer trusted. The answers are not signed, so a network attacker can
+stop a program this way. These numbers are this package's choice.
+
+Declare time servers if you can. Without them, nobody notices a clock that is wrong
+when a program starts. Also, a clock that was set by more than a second while a
+program runs is not trusted again until you restart the program.
+
+A program that ran with a clock in the future has stored that time, and will not
+trust the right one. Set the computer's clock right, stop the program, and run this
+as its system user:
+
+```bash
+ktp-admin clock reset /srv/ktp/oracle
+```
+
+Do this only after such a mistake. The stored time is what keeps expired rights from
+becoming valid again. If the program has made a signing key in the meantime, replace
+it.
 
 **Two pages.** `GET /v1/health` is for everyone in the zone. It answers 200, or 503
 when the program cannot work. `GET /v1/status` is for operators and auditors, and
@@ -164,7 +181,12 @@ ktp-admin zone renew /srv/ktp/zone
 
 Programs look at the list of revoked certificates on every request, so a revocation
 also ends connections that are open. If the list is missing, damaged or older than
-one that a program has seen, the program answers nobody.
+one that a program has seen, the program answers nobody. Its log says why.
+
+If you ever restore the zone's directory from a copy, its list may lack certificates
+that were revoked since. Revoke those again before anything else. Programs notice a
+list with an older number, or with a number that had another content. They cannot
+notice what is missing in a list with a higher number.
 
 No certificate lasts longer than a year, and none outlasts its authority. `renew`
 gives the authority another year with the same key, so the other certificates stay
@@ -220,6 +242,10 @@ program stops, it takes no new request and gives the running ones ten seconds.
   that a passphrase protects (Argon2id with the Level 1 values of KTP-CRYPTO).
 - KTP-CRYPTO also wants keys locked in memory and wiped after use. Python cannot do
   that reliably.
+- KTP-CRYPTO refuses the higher of the two values that `s` can have in an ECDSA
+  signature. That holds for everything that KTP signs. The signatures inside
+  certificates and TLS follow the rules of X.509 and TLS, which allow both. TLS
+  signatures also use random numbers, because Python cannot change that.
 - TLS keys are encrypted in the PKCS 8 format with AES-256-CBC, because Python opens
   no other kind. The other files use AES-256-GCM.
 - An unfinished TLS handshake counts for no caller, because nobody knows yet who it

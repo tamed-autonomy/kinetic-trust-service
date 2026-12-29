@@ -10,6 +10,7 @@ import ipaddress
 import os
 import re
 import ssl
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -40,6 +41,7 @@ __all__ = [
     "check_component",
     "component_id",
     "create_request",
+    "describe_authority",
     "read_authority",
     "read_caller",
 ]
@@ -51,10 +53,12 @@ LONGEST = timedelta(days=365)
 
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 ZONE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,63}")
-HOST = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
+_LABEL = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
+HOST = re.compile(rf"(?=.{{1,253}}\Z){_LABEL}(\.{_LABEL})*")
 _PEM = serialization.Encoding.PEM
 _DER = serialization.Encoding.DER
 _PURPOSE = "zone-authority"
+_TRY_AGAIN = 1  # second
 
 
 class CertificateRefused(Exception):
@@ -62,7 +66,10 @@ class CertificateRefused(Exception):
 
 
 class RevocationsUnavailable(Exception):
-    """Nobody can tell which certificates are revoked."""
+    """Nobody can tell which certificates are revoked. The text says why."""
+
+    def __init__(self, reason):
+        super().__init__(f"the list of revoked certificates is unusable: {reason}")
 
 
 @dataclass(frozen=True)
@@ -127,19 +134,19 @@ def _check_agent(identifier):
         raise CertificateRefused(f"agent identifier: {error}") from None
 
 
-def _read_authority(path):
+def read_authority(path):
+    """Return the certificate of the zone's authority."""
     try:
         return x509.load_pem_x509_certificate(read_public(path))
     except ValueError:
         raise CertificateRefused(f"{path}: this is not a certificate") from None
 
 
-def read_authority(path):
+def describe_authority(certificate):
     """Return the zone that this authority certifies, and the digest of its key.
 
     The digest stays the same when the authority is renewed.
     """
-    certificate = _read_authority(path)
     (zone,) = certificate.subject.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)
     public = certificate.public_key().public_bytes(
         _DER, serialization.PublicFormat.SubjectPublicKeyInfo
@@ -165,26 +172,30 @@ def create_request(path, secret):
     )
     # The operator chooses the name, so the request has none.
     request = x509.CertificateSigningRequestBuilder().subject_name(x509.Name([]))
-    return request.sign(key, SHA256()).public_bytes(_PEM)
+    return _signed(request, key).public_bytes(_PEM)
+
+
+def _signed(builder, key):
+    """Sign without random numbers, as KTP-CRYPTO requires for ECDSA."""
+    return builder.sign(key, SHA256(), ecdsa_deterministic=True)
 
 
 @dataclass(frozen=True)
 class Identity:
-    """The files with which one program shows who it is, and checks others."""
+    """With what one program shows who it is, and checks others."""
 
     zone: str
     certificate: Path
     key: Path
     secret: bytes = field(repr=False)
-    authority: Path
+    authority: x509.Certificate
     revoked: Path
 
     def caller(self):
         """Return how other programs see this one."""
-        authority = _read_authority(self.authority)
         try:
             certificate = x509.load_pem_x509_certificate(read_public(self.certificate))
-            certificate.verify_directly_issued_by(authority)
+            certificate.verify_directly_issued_by(self.authority)
         except (ValueError, TypeError, InvalidSignature):
             raise CertificateRefused(
                 "the zone's authority did not issue this certificate"
@@ -203,7 +214,7 @@ class Identity:
         context.minimum_version = ssl.TLSVersion.TLSv1_3
         context.verify_mode = ssl.CERT_REQUIRED
         context.verify_flags |= ssl.VERIFY_X509_STRICT
-        context.load_verify_locations(cadata=read_public(self.authority).decode())
+        context.load_verify_locations(cadata=self.authority.public_bytes(_DER))
         context.set_alpn_protocols(["h2"])
         if server:
             # Without tickets, every connection shows its certificate anew.
@@ -237,18 +248,22 @@ def _read_list(raw, authority):
 class Revocations:
     """Follow the zone's list of revoked certificates.
 
-    The file is read again whenever it changes. A list with a lower number than
-    one that was seen before is an old one that somebody put back. ``floor`` is the
-    number that the program remembers from its last run.
+    The file is read again whenever it changes. A list with a lower number than one
+    that was seen before is an old one that somebody put back. Another list with the
+    same number comes from a copy of the zone, and may lack a certificate that is
+    revoked. ``floor`` is the number and the digest of the newest list so far. The
+    program remembers it from its last run.
     """
 
-    def __init__(self, path, authority, *, floor=0):
+    def __init__(self, path, authority, *, floor=(0, "")):
         self._path = Path(path)
-        self._authority = _read_authority(authority)
+        self._authority = authority
         self._seen = None
         self._serials = None
+        self._problem = None
         self._ends = 0
-        self.number = floor
+        self._again = 0
+        self.floor = floor
         self._refresh()
 
     def _refresh(self):
@@ -257,9 +272,12 @@ class Revocations:
             seen = now.st_ino, now.st_mtime_ns, now.st_ctime_ns, now.st_size
         except OSError:
             seen = None
-        if seen is None or seen != self._seen:
-            self._load()
+        now = time.monotonic()
+        # A file that could not be read may be all right now.
+        if seen != self._seen or (self._serials is None and now >= self._again):
             self._seen = seen
+            self._again = now + _TRY_AGAIN
+            self._load()
 
     def _load(self):
         self._serials = None
@@ -267,18 +285,27 @@ class Revocations:
             found, number = _read_list(
                 read_public(self._path, limit=2**26), self._authority
             )
-        except (FileRefused, CertificateRefused):
+        except (FileRefused, CertificateRefused) as error:
+            self._problem = str(error)
             return
-        if number >= self.number:
-            self.number = number
+        digest = "sha256:" + found.fingerprint(SHA256()).hex()
+        newest, known = self.floor
+        if number < newest:
+            self._problem = f"it is older than number {newest}, which was used before"
+        elif number == newest and digest != known:
+            self._problem = f"number {number} had another content before"
+        else:
+            self.floor = number, digest
             self._ends = int(found.next_update_utc.timestamp())
             self._serials = frozenset(entry.serial_number for entry in found)
 
     def contains(self, serial, at):
         """Tell whether this certificate is revoked, or raise if nobody can tell."""
         self._refresh()
-        if self._serials is None or at >= self._ends:
-            raise RevocationsUnavailable
+        if self._serials is None:
+            raise RevocationsUnavailable(self._problem)
+        if at >= self._ends:
+            raise RevocationsUnavailable("it has ended")
         return serial in self._serials
 
 
@@ -364,7 +391,7 @@ class Authority:
         sealed = read_private(directory / "private" / "authority.key")
         plain = unseal(sealed, passphrase, purpose=_PURPOSE)
         key = serialization.load_der_private_key(plain, None)
-        certificate = _read_authority(directory / "authority.pem")
+        certificate = read_authority(directory / "authority.pem")
         if certificate.public_key() != key.public_key():
             raise CertificateRefused("the key belongs to another authority")
         (zone,) = certificate.subject.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)
@@ -403,11 +430,11 @@ class Authority:
     def _certify_itself(self, now):
         start = _whole_seconds(now)
         public_key = self._key.public_key()
-        return (
+        return _signed(
             self._builder(self._subject(), public_key, start, start + LONGEST)
             .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
-            .add_extension(_key_usage(signs_certificates=True), critical=True)
-            .sign(self._key, SHA256())
+            .add_extension(_key_usage(signs_certificates=True), critical=True),
+            self._key,
         )
 
     def issue(
@@ -450,7 +477,7 @@ class Authority:
         usages = [ExtendedKeyUsageOID.CLIENT_AUTH]
         if kind in SERVERS:
             usages.append(ExtendedKeyUsageOID.SERVER_AUTH)
-        certificate = (
+        certificate = _signed(
             self._builder(subject, key, start, min(start + lifetime, ends))
             .add_extension(
                 x509.BasicConstraints(ca=False, path_length=None), critical=True
@@ -463,8 +490,8 @@ class Authority:
                     self._key.public_key()
                 ),
                 critical=False,
-            )
-            .sign(self._key, SHA256())
+            ),
+            self._key,
         )
         raw = certificate.public_bytes(_PEM)
         kept = self.directory / "private" / "issued"
@@ -481,7 +508,7 @@ class Authority:
         )
         for entry in entries:
             builder = builder.add_revoked_certificate(entry)
-        raw = builder.sign(self._key, SHA256()).public_bytes(_PEM)
+        raw = _signed(builder, self._key).public_bytes(_PEM)
         write_public(self.directory / "revoked.pem", raw, replace=replace)
 
     def _read_list(self):

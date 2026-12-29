@@ -7,9 +7,11 @@ import os
 import ssl
 import tempfile
 import threading
+import time
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -22,6 +24,7 @@ from kinetic_trust_service.server.common.certificates import (
     Revocations,
     RevocationsUnavailable,
     create_request,
+    read_authority,
     read_caller,
 )
 from kinetic_trust_service.server.common.files import FileRefused, read_private
@@ -29,6 +32,7 @@ from kinetic_trust_service.server.common.sealed import SealRefused
 
 from .zone import AGENT, PASSPHRASE, SECRET, ZONE, Zone
 
+MODULE = "kinetic_trust_service.server.common.certificates"
 NOW = datetime(2026, 12, 28, 12, 0, 0, 500000, tzinfo=UTC)
 YEAR = timedelta(days=365)
 
@@ -360,8 +364,7 @@ class Keeping(unittest.TestCase):
         for changed in (
             {"secret": bytes(32)},
             {"key": other.key},
-            {"authority": identity.key},
-            {"authority": Zone(self).directory / "authority.pem"},
+            {"authority": Zone(self).authority.certificate},
             {"zone": "zone:other"},
         ):
             with (
@@ -370,11 +373,52 @@ class Keeping(unittest.TestCase):
             ):
                 dataclasses.replace(identity, **changed).context(server=True)
         with self.assertRaises(CertificateRefused):
+            read_authority(identity.key)
+        with self.assertRaises(CertificateRefused):
             zone.issue("agent", "one").context(server=True)
         zone.issue("agent", "one").context(server=False)
         identity.key.chmod(0o640)
         with self.assertRaises(FileRefused):
             identity.context(server=True)
+
+    def test_only_one_authority_is_trusted(self):
+        """Whoever can write the zone's files must not add a second one."""
+        other = Zone(self)
+        zone = Zone(self)
+        path = zone.directory / "authority.pem"
+        path.write_bytes(
+            path.read_bytes() + (other.directory / "authority.pem").read_bytes()
+        )
+        context = zone.issue("oracle", "oracle-1").context(server=True)
+        self.assertEqual(
+            context.get_ca_certs(binary_form=True),
+            [zone.authority.certificate.public_bytes(serialization.Encoding.DER)],
+        )
+
+    def test_the_tls_settings_are_strict(self):
+        zone = Zone(self)
+        for server in (True, False):
+            context = zone.issue("oracle", "oracle-1").context(server=server)
+            with self.subTest(server=server):
+                self.assertEqual(context.minimum_version, ssl.TLSVersion.TLSv1_3)
+                self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+                self.assertTrue(context.verify_flags & ssl.VERIFY_X509_STRICT)
+                self.assertEqual(context.check_hostname, not server)
+        # A ticket would open a connection without showing the certificate again.
+        self.assertEqual(
+            zone.issue("oracle", "oracle-1").context(server=True).num_tickets, 0
+        )
+
+    def test_the_authority_signs_the_same_content_the_same_way(self):
+        """KTP-CRYPTO requires it: a repeated random number would show the key."""
+        self.zone.revoke(self.zone.issue("agent", "a", now=NOW))
+        path = self.zone.directory / "revoked.pem"
+        entries, number = self.zone.authority._read_list()
+        lists = []
+        for _ in range(2):
+            self.zone.authority._write_list(entries, number, NOW)
+            lists.append(path.read_bytes())
+        self.assertEqual(*lists)
 
     def test_a_renewed_authority_still_knows_its_certificates(self):
         identity = self.zone.issue("agent", "writer", now=NOW)
@@ -387,9 +431,7 @@ class Keeping(unittest.TestCase):
         self.assertEqual(new.not_valid_after_utc, later.replace(microsecond=0) + YEAR)
         self.assertNotEqual(new.serial_number, old.serial_number)
         load(identity).verify_directly_issued_by(new)
-        revoked = Revocations(
-            self.zone.directory / "revoked.pem", self.zone.directory / "authority.pem"
-        )
+        revoked = Revocations(self.zone.directory / "revoked.pem", new)
         at = int((NOW + timedelta(days=500)).timestamp())
         self.assertTrue(revoked.contains(load(lost).serial_number, at))
         self.assertFalse(revoked.contains(load(identity).serial_number, at))
@@ -402,21 +444,21 @@ class Revoked(unittest.TestCase):
         self.path = self.zone.directory / "revoked.pem"
 
     def revocations(self, **more):
-        return Revocations(self.path, self.zone.directory / "authority.pem", **more)
+        return Revocations(self.path, self.zone.authority.certificate, **more)
 
     def test_a_revoked_certificate_is_known_at_once(self):
         first, second = (self.zone.issue("agent", n, now=NOW) for n in ("a", "b"))
         revoked = self.revocations()
         serials = [load(i).serial_number for i in (first, second)]
         self.assertEqual([revoked.contains(s, self.at) for s in serials], [False] * 2)
-        self.assertEqual(revoked.number, 1)
+        self.assertEqual(revoked.floor[0], 1)
         self.zone.revoke(first)
         self.assertEqual([revoked.contains(s, self.at) for s in serials], [True, False])
-        self.assertEqual(revoked.number, 2)
+        self.assertEqual(revoked.floor[0], 2)
         self.zone.revoke(first)
         self.zone.revoke(second)
         self.assertEqual([revoked.contains(s, self.at) for s in serials], [True, True])
-        self.assertEqual(revoked.number, 3)
+        self.assertEqual(revoked.floor[0], 3)
 
     def test_an_unusable_list_answers_for_nobody(self):
         identity = self.zone.issue("agent", "a", now=NOW)
@@ -453,17 +495,58 @@ class Revoked(unittest.TestCase):
         self.assertTrue(revoked.contains(serial, self.at))
         self.path.unlink()
         self.path.write_bytes(old)
-        with self.assertRaises(RevocationsUnavailable):
+        with self.assertRaisesRegex(RevocationsUnavailable, "older than number 2"):
             revoked.contains(serial, self.at)
         # A program that starts anew knows the number that it stored before.
         with self.assertRaises(RevocationsUnavailable):
-            self.revocations(floor=2).contains(serial, self.at)
+            self.revocations(floor=revoked.floor).contains(serial, self.at)
+
+    def test_another_list_with_the_same_number_is_refused(self):
+        """It comes from a copy of the zone, and does not know what was revoked."""
+        first, second = (self.zone.issue("agent", n, now=NOW) for n in ("a", "b"))
+        old = self.path.read_bytes()
+        self.zone.revoke(first)
+        revoked = self.revocations()
+        self.assertEqual(revoked.floor[0], 2)
+        self.path.unlink()
+        self.path.write_bytes(old)
+        self.zone.revoke(second)
+        for each in (revoked, self.revocations(floor=revoked.floor)):
+            with self.assertRaisesRegex(RevocationsUnavailable, "another content"):
+                each.contains(load(first).serial_number, self.at)
+        # The operator revokes the first one once more, and all is well.
+        self.zone.revoke(first)
+        for identity in (first, second):
+            self.assertTrue(revoked.contains(load(identity).serial_number, self.at))
+
+    def test_a_momentary_error_does_not_last(self):
+        identity = self.zone.issue("agent", "a", now=NOW)
+        serial = load(identity).serial_number
+        revoked = self.revocations()
+        self.zone.revoke(identity)
+        reads = []
+
+        def fail(*arguments, **more):
+            reads.append(arguments)
+            raise FileRefused("too many open files")
+
+        with (
+            patch(f"{MODULE}.read_public", fail),
+            patch(f"{MODULE}._TRY_AGAIN", 0.2),
+        ):
+            for _ in range(20):
+                with self.assertRaises(RevocationsUnavailable):
+                    revoked.contains(serial, self.at)
+        # Reading it for every request would be too much work.
+        self.assertEqual(len(reads), 1)
+        time.sleep(0.2)
+        self.assertTrue(revoked.contains(serial, self.at))
 
     def test_a_list_ends_with_its_authority(self):
         end = int((NOW.replace(microsecond=0) + YEAR).timestamp())
         revoked = self.revocations()
         self.assertFalse(revoked.contains(5, end - 1))
-        with self.assertRaises(RevocationsUnavailable):
+        with self.assertRaisesRegex(RevocationsUnavailable, "ended"):
             revoked.contains(5, end)
 
     def test_only_own_certificates_are_revoked(self):
@@ -471,7 +554,7 @@ class Revoked(unittest.TestCase):
         for raw in (foreign.certificate.read_bytes(), b"", b"text"):
             with self.subTest(raw=raw[:9]), self.assertRaises(CertificateRefused):
                 self.zone.authority.revoke(raw, now=NOW)
-        self.assertEqual(self.revocations().number, 1)
+        self.assertEqual(self.revocations().floor[0], 1)
 
     def test_two_operators_at_once_lose_no_revocation(self):
         raw = self.zone.issue("agent", "a", now=NOW).certificate.read_bytes()
@@ -483,9 +566,9 @@ class Revoked(unittest.TestCase):
             other.start()
             other.join(0.2)
             self.assertTrue(other.is_alive())
-            self.assertEqual(self.revocations().number, 1)
+            self.assertEqual(self.revocations().floor[0], 1)
         other.join(5)
-        self.assertEqual(self.revocations().number, 2)
+        self.assertEqual(self.revocations().floor[0], 2)
 
 
 class Requests(unittest.TestCase):

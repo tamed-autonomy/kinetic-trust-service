@@ -3,12 +3,14 @@
 import asyncio
 import logging
 import struct
+import sys
 import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from kinetic_trust_service.server.common.clock import (
+    _STEADY,
     TimeServerFailed,
     TrustedClock,
     ask_time_server,
@@ -22,7 +24,9 @@ _ERA = 2_208_988_800  # seconds from 1900 to 1970
 class ClockCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.wall, self.steady = float(NOW), 100.0
-        times = SimpleNamespace(time=lambda: self.wall, monotonic=lambda: self.steady)
+        times = SimpleNamespace(
+            time=lambda: self.wall, clock_gettime=lambda which: self.steady
+        )
         patcher = patch(f"{MODULE}.time", times)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -79,6 +83,45 @@ class WithoutServers(ClockCase):
             self.later(10, wall=9.5)
             clock.read()
         self.assertTrusted(clock, False)
+
+    async def test_a_clock_that_was_set_forward_is_not_trusted(self):
+        """Its time would be stored, and the right time would be too early for good."""
+        clock = self.clock()
+        self.assertTrusted(clock)
+        self.later(10, wall=86_400 * 1000)
+        self.assertTrusted(clock, False)
+        self.assertEqual(clock.latest, NOW)
+        self.later(10, wall=20 - 86_400 * 1000)
+        self.assertTrusted(clock)
+
+    async def test_a_wrong_clock_does_not_become_right_with_the_time(self):
+        clock = self.clock()
+        for _ in range(3000):
+            self.later(300)
+            clock.read()
+        self.later(5, wall=-600)
+        self.assertTrusted(clock, False)
+        for _ in range(3000):
+            self.later(300)
+            clock.read()
+        self.assertGreater(self.wall, clock.latest)
+        self.assertTrusted(clock, False)
+
+    async def test_a_small_correction_is_forgotten_with_the_time(self):
+        clock = self.clock()
+        for _ in range(10):
+            self.later(1000, wall=1000.9)
+            clock.read()
+        self.assertTrusted(clock)
+
+    async def test_the_steady_clock_goes_on_while_the_computer_sleeps(self):
+        self.assertIn(
+            _STEADY,
+            (
+                getattr(time, "CLOCK_BOOTTIME", None),
+                time.CLOCK_MONOTONIC_RAW if sys.platform == "darwin" else None,
+            ),
+        )
 
     async def test_time_never_runs_behind_what_was_seen_before(self):
         """Also across a restart."""
@@ -161,6 +204,17 @@ class WithServers(ClockCase):
                 await clock.check()
                 self.assertTrusted(clock)
 
+    async def test_a_clock_that_is_known_to_be_wrong_is_checked_as_usual(self):
+        clock = self.clock(0)
+        await clock.check()
+        self.later(10, wall=40)
+        self.offsets = [-30]
+        await clock.check()
+        self.assertTrusted(clock, False)
+        self.assertFalse(clock.due)
+        self.later(300)
+        self.assertTrue(clock.due)
+
     async def test_a_jump_forward_is_not_remembered(self):
         """Otherwise the right time would count as too early afterwards."""
         clock = self.clock(0)
@@ -171,6 +225,27 @@ class WithServers(ClockCase):
         self.later(1, wall=-86_398)
         await clock.check()
         self.assertTrusted(clock)
+
+    async def test_a_jump_during_a_check_spoils_the_check(self):
+        """One server answers before the jump, and the other one never does."""
+        for jump in (-60, 60):
+            clock = self.clock(0, None)
+            answer = clock._ask
+
+            async def ask(number, jump=jump, answer=answer):
+                if number == 1:
+                    self.later(1, wall=1 + jump)
+                return await answer(number)
+
+            clock._ask = ask
+            await clock.check()
+            with self.subTest(jump=jump):
+                self.assertTrusted(clock, False)
+                self.assertTrue(clock.due)
+                clock._ask = answer
+                await clock.check()
+                self.assertTrusted(clock)
+                self.assertFalse(clock.due)
 
     async def test_a_mistake_of_the_program_is_no_silence(self):
         async def ask(server):

@@ -777,6 +777,21 @@ class Limited(WebCase):
         await asyncio.sleep(0.5)
         self.assertEqual((await client.get(self.url + "/who")).status_code, 200)
 
+    async def test_a_second_connection_brings_no_more_requests(self):
+        await self.serve(limits=Limits(requests=20))
+        identity = self.zone.issue("agent", "a")
+        start = time.monotonic()
+        statuses = []
+        for _ in range(4):
+            client = await self.client(identity)
+            replies = await asyncio.gather(
+                *(client.get(self.url + "/who") for _ in range(20))
+            )
+            statuses += [reply.status_code for reply in replies]
+        took = time.monotonic() - start
+        self.assertLessEqual(statuses.count(200), 20 + 20 * took + 1)
+        self.assertIn(429, statuses)
+
 
 class Stopping(WebCase):
     async def test_a_stop_finishes_what_runs_and_refuses_the_rest(self):

@@ -4,6 +4,7 @@ import asyncio
 import logging
 import time
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 import httpx
@@ -26,7 +27,9 @@ from kinetic_trust_service.server.common.web import Route, json_response
 from .test_web import client_for
 from .zone import PASSPHRASE, Zone
 
+MODULE = "kinetic_trust_service.server.common.program"
 NOTES = (("CREATE TABLE note (text TEXT)",),)
+OWN = "this program's certificate is revoked or has ended"
 
 
 class ProgramCase(unittest.IsolatedAsyncioTestCase):
@@ -133,6 +136,37 @@ class Starting(ProgramCase):
         with self.assertRaisesRegex(ProgramRefused, "operator"):
             self.open()
 
+    def test_a_program_that_was_not_made_completely_does_not_start(self):
+        """Its computer stopped after the database was made."""
+        home = self.zone.home / "half"
+
+        def crash(*arguments):
+            raise KeyboardInterrupt
+
+        with patch(f"{MODULE}.Store.raise_floor", crash):
+            with self.assertRaises(KeyboardInterrupt):
+                create_program(
+                    home,
+                    self.zone.directory,
+                    kind="recorder",
+                    name="recorder-1",
+                    upgrades=NOTES,
+                )
+        raw = self.zone.authority.issue(
+            (home / "tls.csr").read_bytes(),
+            kind="recorder",
+            name="recorder-1",
+            hosts=("localhost",),
+        )
+        (home / "tls.pem").write_bytes(raw)
+        with self.assertRaisesRegex(ProgramRefused, "not complete"):
+            self.open(home)
+
+    def test_a_program_with_a_revoked_certificate_does_not_start(self):
+        self.zone.authority.revoke((self.home / "tls.pem").read_bytes())
+        with self.assertRaisesRegex(ProgramRefused, "revoked"):
+            self.open()
+
     def test_a_program_never_runs_twice(self):
         self.open()
         with self.assertRaises(StoreRefused):
@@ -210,6 +244,21 @@ class Running(ProgramCase):
         )
         found = (await self.get("/v1/status")).json()
         self.assertEqual(found["problems"], ["the clock is not trusted"])
+
+    async def test_a_program_notices_when_its_own_certificate_loses_its_standing(self):
+        program = self.open()
+        await self.start(program)
+        self.assertEqual(program.problems(), [])
+        own = program._certificate
+        program._certificate = replace(own, expires_at=int(time.time()))
+        self.assertEqual(program.problems(), [OWN])
+        program._certificate = own
+        self.zone.authority.revoke((self.home / "tls.pem").read_bytes())
+        self.assertEqual((await self.get("/v1/health", "agent")).status_code, 503)
+        self.assertEqual((await self.get("/v1/status")).json()["problems"], [OWN])
+        (self.zone.directory / "revoked.pem").unlink()
+        (problem,) = program.problems()
+        self.assertRegex(problem, "list of revoked certificates.*No such file")
 
     async def test_a_part_of_the_program_can_report_a_problem(self):
         program = self.open()
@@ -424,7 +473,9 @@ class Remembering(ProgramCase):
         await task
         program.close()
         again = self.open()
-        self.assertEqual(again.store.floor("revocations")[0], 2)
+        self.assertEqual(again.store.floor("revocations"), again.revocations.floor)
+        self.assertEqual(again.revocations.floor[0], 2)
+        self.assertEqual(again.problems(), [])
         self.assertLess(abs(again.clock.latest - time.time()), 5)
         with patch(
             "kinetic_trust_service.server.common.clock.time.time",

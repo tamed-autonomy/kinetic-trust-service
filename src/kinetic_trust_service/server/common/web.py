@@ -494,8 +494,8 @@ class Server:
         now = self._now()
         try:
             revoked = self._revocations.contains(caller.serial, now)
-        except RevocationsUnavailable:
-            self._warn("the list of revoked certificates is unusable")
+        except RevocationsUnavailable as error:
+            self._warn("nobody gets in: %s", error)
             raise Refusal(
                 503,
                 "UNAVAILABLE",

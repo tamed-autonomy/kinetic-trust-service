@@ -5,6 +5,7 @@ import logging
 import math
 import os
 import struct
+import sys
 import time
 from threading import Lock
 
@@ -14,10 +15,18 @@ __all__ = ["TimeServerFailed", "TrustedClock", "ask_time_server"]
 
 _LOG = logging.getLogger("kinetic_trust_service.server")
 # The numbers are this package's choice. No RFC names any.
-_TOLERANCE = 1  # second, plus one part in a thousand for ordinary drift
+_TOLERANCE = 1  # second
+_DRIFT = 1 / 1000  # of the time that passed
 _CHECK_EVERY = 300
 _TRY_AGAIN = 30
 _LONGEST_SILENCE = 3600
+
+# A clock that nobody sets, and that goes on while the computer sleeps. Python's
+# own monotonic clock stands still then.
+if sys.platform == "darwin":
+    _STEADY = time.CLOCK_MONOTONIC_RAW
+else:
+    _STEADY = getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC)
 
 _PACKET = struct.Struct(">BB22x8sII8s")
 _SINCE_1900 = 2_208_988_800
@@ -86,40 +95,49 @@ class TrustedClock:
 
     It must not run behind ``floor``, the last time that the program stored, or
     behind any time that it gave before. It must keep step with the steady clock.
-    If the zone has time servers, most of those that answer must agree with it to a
-    second, and one must have answered in the last hour.
+    One that jumped is not trusted until it is set back to where it was, until the
+    time servers agree with it, or until the program starts again. If the zone has
+    time servers, most of those that answer must agree with it to a second, and one
+    must have answered in the last hour.
     """
 
     def __init__(self, servers=(), *, floor=0, ask=ask_time_server):
         self._servers = tuple(servers)
         self._ask = ask
         self._lock = Lock()
-        self._start = time.time(), time.monotonic()
+        self._last = time.time(), time.clock_gettime(_STEADY)
+        self._ahead = 0
         self._agreed = not self._servers
+        self._agreed_at = self._last[1]
         self._next = -math.inf
         self.latest = floor
         self.checked = False
 
-    def _drift(self, wall, steady):
-        """Return how far the clock went ahead of the steady clock, if too far."""
-        passed = steady - self._start[1]
-        drift = wall - self._start[0] - passed
-        return drift if abs(drift) > _TOLERANCE + passed / 1000 else 0
+    def _step(self):
+        """Read both clocks, and add up how far the computer's one went ahead."""
+        wall, steady = time.time(), time.clock_gettime(_STEADY)
+        passed = steady - self._last[1]
+        ahead = self._ahead + wall - self._last[0] - passed
+        self._last = wall, steady
+        if self._in_step():
+            # Every clock drifts a little. This is only for one that is in step. A
+            # wrong one must not become right because time passes.
+            ahead -= math.copysign(min(abs(ahead), passed * _DRIFT), ahead)
+        self._ahead = ahead
+        return wall, steady
 
-    def _is_healthy(self, wall, steady):
-        drift = self._drift(wall, steady)
-        if int(wall) < self.latest or drift < 0 or not self._agreed:
-            return False
-        # The steady clock stands still while a computer sleeps. Without a time
-        # server, nobody can tell that from a clock that was set forward.
-        return not self._servers or (
-            not drift and steady - self._start[1] <= _LONGEST_SILENCE
-        )
+    def _in_step(self):
+        return abs(self._ahead) <= _TOLERANCE
 
     def read(self):
         with self._lock:
-            wall, steady = time.time(), time.monotonic()
-            healthy = self._is_healthy(wall, steady)
+            wall, steady = self._step()
+            healthy = (
+                self._agreed
+                and self._in_step()
+                and int(wall) >= self.latest
+                and not (self._servers and steady - self._agreed_at > _LONGEST_SILENCE)
+            )
             if healthy:
                 self.latest = int(wall)
             return ClockReading(int(wall), healthy)
@@ -130,13 +148,14 @@ class TrustedClock:
         if not self._servers:
             return False
         with self._lock:
-            wall, steady = time.time(), time.monotonic()
-            return steady >= self._next or (
-                self._agreed and self._drift(wall, steady) != 0
-            )
+            _, steady = self._step()
+            return steady >= self._next or (self._agreed and not self._in_step())
 
     async def check(self):
         """Ask every time server, and decide whether the clock is right."""
+        with self._lock:
+            self._step()
+            before = self._ahead
         answers = await asyncio.gather(
             *(self._ask(server) for server in self._servers), return_exceptions=True
         )
@@ -150,13 +169,18 @@ class TrustedClock:
                 offsets.append(answer)
         close = sum(abs(offset) <= _TOLERANCE for offset in offsets)
         with self._lock:
-            wall, steady = time.time(), time.monotonic()
+            _, steady = self._step()
+            if abs(self._ahead - before) > _TOLERANCE:
+                # The answers are about a clock that has jumped in the meantime.
+                self._next = steady
+                return
             self._next = steady + (_CHECK_EVERY if offsets else _TRY_AGAIN)
             if not offsets:
                 return
             self.checked = True
             self._agreed = 2 * close > len(offsets)
             if self._agreed:
-                self._start = wall, steady
+                self._ahead = 0
+                self._agreed_at = steady
             else:
                 _LOG.error("the clock disagrees with the time servers: %s", offsets)

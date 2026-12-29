@@ -61,6 +61,17 @@ def _connect(path, mode):
     return db
 
 
+def _hold(path):
+    """Keep every other program out until the returned handle is closed."""
+    handle = os.open(path.with_name(path.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(handle)
+        raise StoreRefused(f"{path}: the program runs already") from None
+    return handle
+
+
 class Store:
     """Open the file of ``owner`` and bring its tables up to date.
 
@@ -72,7 +83,7 @@ class Store:
         self._path = Path(path)
         self._lock = Lock()
         check_private(self._path)
-        self._held = self._hold()
+        self._held = _hold(self._path)
         self._db = None
         try:
             self._db = _connect(self._path, "rw")
@@ -101,16 +112,26 @@ class Store:
             db.execute("INSERT INTO owner VALUES (?)", (owner,))
         cls(path, owner=owner, upgrades=upgrades).close()
 
-    def _hold(self):
-        """Keep a second program out for as long as this one lives."""
-        path = self._path.with_name(self._path.name + ".lock")
-        handle = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    @staticmethod
+    def lower_floor(path, name, value):
+        """Set a number back, and return what it was. No program does this itself."""
+        path = Path(path)
+        check_private(path)
+        held = _hold(path)
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            os.close(handle)
-            raise StoreRefused(f"{self._path}: the program runs already") from None
-        return handle
+            with closing(_connect(path, "rw")) as db:
+                with _transaction(db, "BEGIN IMMEDIATE"):
+                    query = "SELECT value FROM floors WHERE name = ?"
+                    before = (db.execute(query, (name,)).fetchone() or (0,))[0]
+                    if before <= value:
+                        raise StoreRefused(f"{path}: {name} is not ahead")
+                    query = "UPDATE floors SET value = ? WHERE name = ?"
+                    db.execute(query, (value, name))
+            return before
+        except sqlite3.Error as error:
+            raise StoreRefused(f"{path}: {error}") from None
+        finally:
+            os.close(held)
 
     def _value(self, query):
         return self._db.execute(query).fetchone()[0]
