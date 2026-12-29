@@ -297,7 +297,7 @@ class Proving(EnforcingCase):
             ("two", ".".join(good.split(".")[:2])),
             ("four", good + ".x"),
             ("letters", "a.%.b"),
-            ("a letter too many", good.replace(".", ".%", 1)),
+            ("letters too many", good.replace(".", ".%%%%", 1)),
             ("list", "a." + base64.urlsafe_b64encode(b"[1]").decode() + ".b"),
             ("no name", self.claims(good, jti=5)),
             ("a path", self.claims(good, jti="../facts")),
