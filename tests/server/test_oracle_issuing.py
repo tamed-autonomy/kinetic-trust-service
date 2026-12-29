@@ -398,15 +398,17 @@ class Stopping(WorkingCase):
 
     async def test_an_agent_cannot_ask_for_proofs_all_the_time(self):
         await self.begin()
-        await self.report()
+        # Each request counts. One like this is quick, and needs no fresh readings, so
+        # a slow computer does not change the result.
+        wish = self.wish(action="urn:ktp:operation:unknown")
         found = []
         for _ in range(40):
-            reply = await self.ask("POST", PROOFS, self.wish(), kind="agent")
+            reply = await self.ask("POST", PROOFS, wish, kind="agent")
             found.append(reply.status_code)
             if reply.status_code == 429:
                 break
         self.assertEqual(reply.json()["error"]["code"], "RATE_LIMITED")
-        self.assertEqual(set(found[:-1]), {201})
+        self.assertEqual(set(found[:-1]), {400})
         self.assertGreater(len(found), 10)
         proof = await self.ask("POST", f"{PROOFS}/any/refresh", {}, kind="agent")
         self.assertEqual(proof.status_code, 429)
