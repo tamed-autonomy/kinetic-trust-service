@@ -21,8 +21,17 @@ from cryptography.hazmat.primitives.serialization import (
 from .certificates import HOST, NAME, SERVERS, ZONE
 from .documents import read_object
 from .files import read_private, read_public, write_private, write_public
+from .forms import (
+    WORDS,
+    DeclarationRefused,
+    check_number,
+    check_object,
+    check_text,
+)
+from .profiles import ZoneRules
 from .records import RECORD_TYPES
 from .sealed import seal, unseal
+from .versions import SOFTWARE
 
 __all__ = [
     "RECORDS",
@@ -40,7 +49,6 @@ _FORMAT = "ktp-zone-declaration-v1"
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _SIGNATURE = re.compile(r"[0-9a-f]{128}")
 _PURPOSE = "zone-operator"
-_WORDS = re.compile(r"\S(.{0,998}\S)?")
 
 # What a first draft proposes. The RFC has no time that holds everywhere, so the
 # operator has to say who is responsible, and by what right all of this is kept.
@@ -70,34 +78,11 @@ RECORDS = {
 }
 
 
-class DeclarationRefused(Exception):
-    """The declaration is not the operator's, not complete, or not the newest."""
-
-
-def _object(value, where, *members):
-    if type(value) is not dict:
-        raise DeclarationRefused(f"{where}: needs an object")
-    for name in sorted(set(members) - set(value)):
-        raise DeclarationRefused(f"{where}: {name} is missing")
-    for name in sorted(set(value) - set(members)):
-        raise DeclarationRefused(f"{where}: {name} is unknown")
-
-
-def _text(value, form, where):
-    if type(value) is not str or not form.fullmatch(value):
-        raise DeclarationRefused(f"{where}: {value!r} does not fit")
-
-
-def _number(value, highest, where):
-    if type(value) is not int or not 1 <= value <= highest:
-        raise DeclarationRefused(f"{where}: needs a whole number from 1 to {highest}")
-
-
 def _check_program(program, where):
-    _object(program, where, "name", "listen", "host", "port")
-    _text(program["name"], NAME, f"{where}.name")
-    _text(program["host"], HOST, f"{where}.host")
-    _number(program["port"], 65_535, f"{where}.port")
+    check_object(program, where, "name", "listen", "host", "port")
+    check_text(program["name"], NAME, f"{where}.name")
+    check_text(program["host"], HOST, f"{where}.host")
+    check_number(program["port"], 65_535, f"{where}.port")
     try:
         # Without str(), it would take a number as well.
         ipaddress.ip_address(str(program["listen"]))
@@ -107,19 +92,19 @@ def _check_program(program, where):
 
 def _check_records(records):
     """KTP-AUDIT, Retention Policies: every kind of record needs a policy."""
-    _object(records, "records", "owner", "authority", "kept")
+    check_object(records, "records", "owner", "authority", "kept")
     for name, what in (
         ("owner", "who is responsible for the records"),
         ("authority", "by what right they are kept"),
     ):
-        if type(records[name]) is not str or not _WORDS.fullmatch(records[name]):
+        if type(records[name]) is not str or not WORDS.fullmatch(records[name]):
             raise DeclarationRefused(f"records.{name}: say {what}")
     kept = records["kept"]
-    _object(kept, "records.kept", *RECORDS["kept"])
+    check_object(kept, "records.kept", *RECORDS["kept"])
     for name, rule in kept.items():
-        _object(rule, f"records.kept.{name}", "days", "purpose")
-        _number(rule["days"], 10_000, f"records.kept.{name}.days")
-        _text(rule["purpose"], _WORDS, f"records.kept.{name}.purpose")
+        check_object(rule, f"records.kept.{name}", "days", "purpose")
+        check_number(rule["days"], 10_000, f"records.kept.{name}.days")
+        check_text(rule["purpose"], WORDS, f"records.kept.{name}.purpose")
     longest = max(kept[name]["days"] for name in RECORD_TYPES)
     if kept["chain"]["days"] < longest:
         raise DeclarationRefused(
@@ -129,8 +114,8 @@ def _check_records(records):
 
 
 def check_declaration(body):
-    """Raise DeclarationRefused if a member is missing, unknown or unusable."""
-    _object(
+    """Return the zone's rules. Raise DeclarationRefused if anything is unusable."""
+    check_object(
         body,
         "zone declaration",
         "zone",
@@ -140,11 +125,13 @@ def check_declaration(body):
         "time_servers",
         "limits",
         "records",
+        "replay_domain",
+        "rules",
     )
-    _text(body["zone"], ZONE, "zone")
-    _number(body["version"], 2**53 - 1, "version")
-    _text(body["authority"], _DIGEST, "authority")
-    _object(body["programs"], "programs", *SERVERS)
+    check_text(body["zone"], ZONE, "zone")
+    check_number(body["version"], 2**53 - 1, "version")
+    check_text(body["authority"], _DIGEST, "authority")
+    check_object(body["programs"], "programs", *SERVERS)
     for kind, program in body["programs"].items():
         _check_program(program, f"programs.{kind}")
     addresses = {(p["listen"], p["port"]) for p in body["programs"].values()}
@@ -153,17 +140,19 @@ def check_declaration(body):
     if type(body["time_servers"]) is not list:
         raise DeclarationRefused("time_servers: needs a list, which can be empty")
     for server in body["time_servers"]:
-        _object(server, "time_servers", "host", "port")
-        _text(server["host"], HOST, "time_servers.host")
-        _number(server["port"], 65_535, "time_servers.port")
+        check_object(server, "time_servers", "host", "port")
+        check_text(server["host"], HOST, "time_servers.host")
+        check_number(server["port"], 65_535, "time_servers.port")
     if len({tuple(sorted(s.items())) for s in body["time_servers"]}) != len(
         body["time_servers"]
     ):
         raise DeclarationRefused("time_servers: one of them is listed twice")
-    _object(body["limits"], "limits", "connections", "requests")
+    check_object(body["limits"], "limits", "connections", "requests")
     for name, value in body["limits"].items():
-        _number(value, 10_000, f"limits.{name}")
+        check_number(value, 10_000, f"limits.{name}")
     _check_records(body["records"])
+    check_number(body["replay_domain"], 2**53 - 1, "replay_domain")
+    return ZoneRules(body)
 
 
 @dataclass(frozen=True)
@@ -171,6 +160,7 @@ class ZoneDeclaration:
     """A declaration that the operator signed. Each use gets its own copy."""
 
     digest: str
+    rules: ZoneRules
     _body: dict
 
     @property
@@ -193,19 +183,47 @@ class ZoneDeclaration:
     def program(self, kind):
         return self.body["programs"][kind]
 
-    def check_floor(self, floor):
-        """Refuse this declaration if the program has accepted a newer one.
+    @property
+    def editions(self):
+        """Return the version and the digest of the whole, and those of its rules.
 
-        ``floor`` is the version and the digest that it accepted last. Another
+        The rules have their own, because a readiness test counts for one version of
+        them. Everything else can change without a new test.
+        """
+        return {
+            "declaration": (self.version, self.digest),
+            "rules": (self.rules.version, self.rules.digest),
+        }
+
+    def check_floors(self, floor):
+        """Refuse this declaration if a newer one, or newer rules, counted before.
+
+        ``floor`` returns the version and the digest that counted last. Another
         content under the same number is refused as well.
         """
-        version, digest = floor
-        if self.version < version:
+        for name, (version, digest) in self.editions.items():
+            last, known = floor(name)
+            if version < last:
+                raise DeclarationRefused(
+                    f"{name}: version {version} is older than {last}, which was used "
+                    "before"
+                )
+            if version == last and digest != known:
+                raise DeclarationRefused(
+                    f"{name}: version {version} had another content before"
+                )
+
+    def check_software(self):
+        """Refuse to run, or to sign, with other software than the rules name."""
+        if (declared := self.rules.software) != SOFTWARE:
             raise DeclarationRefused(
-                f"version {self.version} is older than {version}, which was used before"
+                f"rules.software: declared is {_written(declared)}, but this is "
+                f"{_written(SOFTWARE)}. A new draft names this one"
             )
-        if self.version == version and self.digest != digest:
-            raise DeclarationRefused(f"version {version} had another content before")
+
+
+def _written(software):
+    return ", ".join(f"{name} {number}" for name, number in software.items())
 
 
 def create_operator_key(directory, passphrase):
@@ -257,14 +275,14 @@ def load_declaration(raw, key):
         file = read_object(raw)
     except ValueError as error:
         raise DeclarationRefused(f"zone declaration: {error}") from None
-    _object(file, "zone declaration", "format", "declaration", "signature")
-    _text(file["format"], re.compile(_FORMAT), "format")
-    _text(file["signature"], _SIGNATURE, "signature")
+    check_object(file, "zone declaration", "format", "declaration", "signature")
+    check_text(file["format"], re.compile(_FORMAT), "format")
+    check_text(file["signature"], _SIGNATURE, "signature")
     content = _signed_bytes(file["declaration"])
     try:
         key.verify(bytes.fromhex(file["signature"]), content)
     except InvalidSignature:
         raise DeclarationRefused("the operator did not sign this declaration") from None
-    check_declaration(file["declaration"])
+    rules = check_declaration(file["declaration"])
     digest = "sha256:" + hashlib.sha256(content).hexdigest()
-    return ZoneDeclaration(digest, file["declaration"])
+    return ZoneDeclaration(digest, rules, file["declaration"])

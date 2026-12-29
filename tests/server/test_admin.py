@@ -30,7 +30,9 @@ from kinetic_trust_service.server.common.sealed import seal
 
 from .test_program import ProgramCase, SigningCase
 from .test_recorder import RecorderCase
-from .zone import AGENT, PASSPHRASE, SECRET, ZONE
+from kinetic_trust_service.server.common.versions import SOFTWARE
+
+from .zone import AGENT, PASSPHRASE, SECRET, ZONE, zone_rules
 
 
 class Commands:
@@ -213,6 +215,9 @@ class Admin(Commands, unittest.TestCase):
         self.refused("by what right", *words, answers=(PASSPHRASE,))
         body["records"]["authority"] = "The data policy, part 4"
         draft.write_text(json.dumps(body))
+        self.refused("whom to ask", *words, answers=(PASSPHRASE,))
+        body["rules"] = zone_rules()
+        draft.write_text(json.dumps(body))
         self.do("declaration", "sign", self.zone, draft, answers=(PASSPHRASE,))
         key, _ = read_operator_key(self.zone)
         path = self.zone / "declaration.json"
@@ -226,14 +231,50 @@ class Admin(Commands, unittest.TestCase):
         again = json.loads(self.do("declaration", "draft", self.zone, answers=()))
         self.assertEqual(again, {**body, "version": 3})
 
-    def test_a_wrong_declaration_is_not_signed(self):
-        self.do("zone", "create", self.zone, "--zone", ZONE)
+    def test_changed_rules_are_signed_only_with_a_new_version(self):
+        self.declared_zone()
         draft = self.home / "draft.json"
-        body = json.loads(self.do("declaration", "draft", self.zone, answers=()))
-        body["records"].update(owner="Audit", authority="The data policy")
         words = ("declaration", "sign", self.zone, draft)
+        body = json.loads(self.do("declaration", "draft", self.zone, answers=()))
+        body["rules"]["mass_ceiling"] = 90
+        draft.write_text(json.dumps(body))
+        self.refused("rules: version 1 had another", *words, answers=(PASSPHRASE,))
+        body["rules"]["version"] = 2
         draft.write_text(json.dumps(body))
         self.do(*words, answers=(PASSPHRASE,))
+
+    def test_a_draft_after_an_upgrade_names_the_new_software(self):
+        """The old declaration names the old one, and no program runs with it."""
+        self.declared_zone()
+        draft = self.home / "draft.json"
+        words = ("declaration", "sign", self.zone, draft)
+        old = json.loads(self.do("declaration", "draft", self.zone, answers=()))
+        with patch.dict(SOFTWARE, library="9.9.9"):
+            draft.write_text(json.dumps(old))
+            self.refused("rules.software", *words, answers=(PASSPHRASE,))
+            new = json.loads(self.do("declaration", "draft", self.zone, answers=()))
+            self.assertEqual(new["rules"]["software"]["library"], "9.9.9")
+            self.assertEqual(new["rules"]["version"], 2)
+            draft.write_text(json.dumps(new))
+            self.do(*words, answers=(PASSPHRASE,))
+            again = json.loads(self.do("declaration", "draft", self.zone, answers=()))
+            self.assertEqual(again["rules"], new["rules"])
+
+    def declared_zone(self):
+        """Make a zone with a signed declaration."""
+        self.do("zone", "create", self.zone, "--zone", ZONE)
+        body = json.loads(self.do("declaration", "draft", self.zone, answers=()))
+        body["records"].update(owner="Audit", authority="The data policy")
+        body["rules"] = zone_rules()
+        draft = self.home / "first.json"
+        draft.write_text(json.dumps(body))
+        self.do("declaration", "sign", self.zone, draft, answers=(PASSPHRASE,))
+        return body
+
+    def test_a_wrong_declaration_is_not_signed(self):
+        body = self.declared_zone()
+        draft = self.home / "draft.json"
+        words = ("declaration", "sign", self.zone, draft)
         before = (self.zone / "declaration.json").read_bytes()
         for change, text in (
             ({}, "version"),

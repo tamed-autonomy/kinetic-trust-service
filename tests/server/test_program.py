@@ -26,7 +26,7 @@ from kinetic_trust_service.server.common.store import StoreRefused
 from kinetic_trust_service.server.common.web import Route, json_response
 
 from .test_web import client_for
-from .zone import PASSPHRASE, Zone
+from .zone import PASSPHRASE, Zone, zone_rules
 
 MODULE = "kinetic_trust_service.server.common.program"
 NOTES = (("CREATE TABLE note (text TEXT)",),)
@@ -119,6 +119,24 @@ class Starting(ProgramCase):
             self.open()
         self.zone.declare(version=2, limits={"connections": 1, "requests": 1})
         with self.assertRaisesRegex(DeclarationRefused, "another content"):
+            self.open()
+
+    def test_changed_rules_need_a_new_version(self):
+        """Otherwise a readiness test could count for rules that nobody tested."""
+        rules = zone_rules()
+        self.open().close()
+        rules["mass_ceiling"] = 90
+        self.zone.declare(version=2, rules=rules)
+        with self.assertRaisesRegex(DeclarationRefused, "^rules: .*another content"):
+            self.open()
+        self.zone.declare(version=2, rules={**rules, "version": 2})
+        self.open()
+
+    def test_a_program_runs_only_as_the_software_that_is_declared(self):
+        rules = zone_rules()
+        rules["software"]["library"] = "9.9.9"
+        self.zone.declare(version=2, rules=rules)
+        with self.assertRaisesRegex(DeclarationRefused, "software"):
             self.open()
 
     def test_only_the_program_that_the_declaration_names_can_start(self):

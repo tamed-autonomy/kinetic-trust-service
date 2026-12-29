@@ -62,6 +62,7 @@ __all__ = [
     "lineage_of",
     "measure",
     "proof_verifier",
+    "sensor_configuration",
 ]
 
 # An answer must outlast any proof that relies on it, which lasts 10 seconds at most.
@@ -149,9 +150,48 @@ def lineage_of(agent):
 
 
 def feeds_of(signal, deployment):
-    """Name the feeds of a signal. The first is the main one, the others back it up."""
+    """Name the feeds of a signal, in no particular order."""
     feeds = deployment.get("feeds", {}).items()
     return [name for name, feed in feeds if signal in feed["populates"]]
+
+
+def sensor_configuration(name, factor, feeds):
+    """Return the configuration of the Risk Factor ``name``, as KTP-SENSORS 2.2 has it.
+
+    ``factor`` is its part of the deployment. ``feeds`` holds the configured feeds of
+    each signal: the main one first, and then those that back it up.
+    """
+    aggregation, signals = factor["aggregation"], factor["signals"]
+    weights = aggregation.get("parameters", {}).get("weights")
+    configuration = {
+        "dimension": name,
+        "feeds": [feed for signal in signals for feed in feeds[signal]],
+        "aggregation": aggregation["method"],
+    }
+    # Slots give the order of backups. They cannot name a signal without a feed.
+    if any(len(feeds[signal]) > 1 for signal in signals):
+        configuration["aggregation_slots"] = [
+            {
+                "id": signal,
+                "weight": 1 if weights is None else weights[index],
+                "alternatives": [feed["id"] for feed in feeds[signal]],
+            }
+            for index, signal in enumerate(signals)
+        ]
+    return rfc8785.dumps(configuration)
+
+
+def _ordered_feeds(deployment, configurations):
+    """Name the feeds of each signal by Risk Factor. The first is the main one."""
+    ordered = {
+        name: {signal: feeds_of(signal, deployment) for signal in factor["signals"]}
+        for name, factor in deployment["risk_factors"].items()
+    }
+    for raw in configurations:
+        configuration = read_object(raw)
+        for slot in configuration.get("aggregation_slots", ()):
+            ordered[configuration["dimension"]][slot["id"]] = slot["alternatives"]
+    return ordered
 
 
 class Pressure:
@@ -194,8 +234,10 @@ class Scope:
 
 
 class _Boundary:
-    def __init__(self, scope, affected_outside):
+    def __init__(self, scope, resources, affected_outside):
         self._scope = scope
+        # Each declared name stands for itself, because there are no patterns.
+        self._resources = {name: [name] for name in resources}
         self._affected_outside = affected_outside
 
     def resolve(self, *, evaluated_at, **scope):
@@ -207,7 +249,7 @@ class _Boundary:
             subject=operation["actor"],
             subject_class=lineage_of(operation["actor"]),
             resource=operation["resource"],
-            resolved_resources={operation["resource"]: [operation["resource"]]},
+            resolved_resources=self._resources,
             affected_outside_classes=list(self._affected_outside),
             # The operator declared exactly this action for the zone.
             authority_within_limits=True,
@@ -341,16 +383,15 @@ class _Demand:
         return self._action.demand
 
 
-def environment_evidence(deployment, readings):
+def environment_evidence(deployment, configurations, readings):
     """Give Library each reading in the place where the deployment wants it.
 
     A feed without a reading stays out, and Library treats it as silent.
     """
     factors = {}
-    for factor, declared in deployment["risk_factors"].items():
+    for factor, declared in _ordered_feeds(deployment, configurations).items():
         signals = {}
-        for signal in declared["signals"]:
-            feeds = feeds_of(signal, deployment)
+        for signal, feeds in declared.items():
             signals[signal] = {
                 "coverage_complete": True,
                 "denominator": 1,
@@ -376,11 +417,14 @@ def environment_evidence(deployment, readings):
 
 
 class _Sensors:
-    def __init__(self, deployment, read):
+    def __init__(self, deployment, configurations, read):
         self._deployment, self._read = deployment, read
+        self._configurations = configurations
 
     def verify(self, evidence, *, evaluated_at, **scope):
-        return environment_evidence(self._deployment, self._read(evaluated_at).readings)
+        return environment_evidence(
+            self._deployment, self._configurations, self._read(evaluated_at).readings
+        )
 
 
 class Sources:
@@ -406,7 +450,11 @@ class Sources:
         )
         self.boundary = InstalledBoundaryVerifier(
             policy.deployment,
-            _Boundary(scope, self._action.affected_outside),
+            _Boundary(
+                scope,
+                self._deployment["boundary"]["resources"],
+                self._action.affected_outside,
+            ),
             policy.algorithm,
         )
         self.repair, self.ambient = breach_checks(
@@ -518,7 +566,7 @@ class Sources:
         moment = max(self._read(evaluated_at).taken_at, evaluated_at * 1000)
         return InstalledEnvironmentVerifier(
             policy.deployment,
-            _Sensors(self._deployment, self._read),
+            _Sensors(self._deployment, policy.sensors, self._read),
             policy.algorithm,
             policy.sensors,
             ambient_verifier=self.ambient,

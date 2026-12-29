@@ -1,0 +1,598 @@
+"""The rules of a zone, as the operator writes them.
+
+This module reads and checks them. ``profiles`` turns them into what Library needs.
+"""
+
+import re
+from dataclasses import dataclass
+
+import rfc8785
+from kinetic_trust_library.v3._jws_keys import public_key
+from kinetic_trust_library.v3.api import HARD_ENTRIES, KTPError, ValidationError
+from kinetic_trust_library.v3.trust_tier import tier_allows_action
+
+from .certificates import NAME, component_id
+from .forms import (
+    WORDS,
+    DeclarationRefused,
+    check_amount,
+    check_number,
+    check_object,
+    check_text,
+)
+from .records import read_time
+from .sources import digest_of
+from .versions import SOFTWARE
+
+__all__ = [
+    "ALGORITHM",
+    "RULES",
+    "DeclaredAction",
+    "Feed",
+    "Rules",
+    "Signal",
+    "digest",
+    "read_rules",
+]
+
+# KTP-CONFORMANCE has stronger ones for higher levels. These programs have Level 1.
+ALGORITHM = "sha256"
+_KEYS = {"EdDSA": ("OKP", "Ed25519", ("x",)), "ES256": ("EC", "P-256", ("x", "y"))}
+
+_FACTORS = (
+    "evidence_density",
+    "trust_trend",
+    "adversarial_pressure",
+    "update_resistance",
+    "attestation_coverage",
+)
+_CLASSES = ("sponsored", "independent", "guarantor")
+_DAY = 86_400
+_YEAR = 366 * _DAY
+_LARGEST = 2**53 - 1
+
+# KTP compares these names letter by letter, and has no wildcards.
+_LITERAL = re.compile(r"[^\s*?\[\]{}]{1,200}")
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+# These carry content, and the content says what the action does.
+_METHODS = re.compile("PATCH|POST|PUT")
+# Every path has one spelling. The programs use /v1/ and /.well-known/ themselves.
+_PATH = re.compile(r"(?!/v1(/|\Z))(/[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,99}){1,10}")
+
+
+def _sensor(calm, alarm, feed):
+    return {
+        "calm": calm,
+        "alarm": alarm,
+        "feeds": [{"feed": feed, "sensor": "monitor", "interval_ms": 1000}],
+    }
+
+
+def _factor(signal, weight):
+    aggregation = {"method": "weighted_average"}
+    return {"signals": [signal], "aggregation": aggregation, "weight": weight}
+
+
+# What a first draft proposes: one action, and one signal for each Risk Factor. The
+# empty places are decisions that nobody can propose.
+RULES = {
+    "version": 1,
+    # A readiness test counts only for the software that it tested.
+    "software": SOFTWARE,
+    "risk_factors": {
+        "evidence_density": _factor("soul.temporal.action_rate", 0.29),
+        "trust_trend": _factor("soul.temporal.pattern_stability", 0.18),
+        "adversarial_pressure": _factor("world.security.anomaly_score", 0.24),
+        "update_resistance": _factor("soul.consistency.behavioral_drift_rate", 0.12),
+        "attestation_coverage": _factor("body.hardware.bmc_reachable", 0.17),
+    },
+    "aliases": {},
+    "sensors": {
+        "soul.temporal.action_rate": _sensor(0, 10, "actions"),
+        "soul.temporal.pattern_stability": _sensor(1, 0, "stability"),
+        "world.security.anomaly_score": _sensor(0, 100, "anomaly"),
+        "soul.consistency.behavioral_drift_rate": _sensor(0, 1, "drift"),
+        "body.hardware.bmc_reachable": {
+            "labels": {"reachable": 0, "unreachable": 1},
+            "feeds": [{"feed": "controller", "sensor": "monitor", "interval_ms": 1000}],
+        },
+    },
+    "soul_veto": {"frameworks": []},
+    "external_root": {"hop_bound": 3, "adjudicator": ""},
+    "boundary": {
+        "resources": ["urn:ktp:resource:reports"],
+        "entitled_subjects": ["guarantor"],
+        "affected_outside": None,
+        "jurisdictions": [],
+        "authority_limits": [],
+    },
+    "mass_ceiling": 95,
+    "margins": {"veto": 0, "assisted": 0.05, "metacognitive": 0.1, "allow": 0.2},
+    "repair": {
+        "route": "",
+        "window_seconds": _DAY,
+        "windows": 7,
+        "capacity": 4,
+        "criticality": 2,
+        "lineage_share": 1,
+        "rest_seconds": 0,
+        "classes": {
+            name: {"delta": 0.25, "unrepaired_raise": 0.15}
+            for name in sorted(HARD_ENTRIES)
+        },
+    },
+    "assessors": {},
+    "actions": {
+        "urn:ktp:operation:write-report": {
+            "method": "PUT",
+            "path": "/reports/2026",
+            "resource": "urn:ktp:resource:reports",
+            "parameters": {"text": "All programs are running."},
+            "class": "Write (logs)",
+            "demand": 20,
+            "limits": {"max_bytes": 1000},
+            "affected_outside": None,
+            "assessment": {
+                "specification": "",
+                "max_age_seconds": _DAY,
+                "checks": ["rollback", "permissions"],
+                "assessors": ["assessor-1"],
+            },
+        }
+    },
+}
+
+
+@dataclass(frozen=True)
+class Feed:
+    """One source of a signal: who may report it, and how often."""
+
+    name: str
+    sensor: str
+    interval_ms: int
+    # The group and the evidence of a feed that can stand in for another, or nothing.
+    independence: dict
+
+
+@dataclass(frozen=True)
+class Signal:
+    """One Context Signal: its feeds, and what their answers mean.
+
+    ``feeds`` has the main one first. The others back it up, in this order.
+    """
+
+    feeds: tuple[Feed, ...]
+    calm: int | float | str
+    # What means the highest stress, or the stress of each answer in words.
+    alarm: int | float | None
+    labels: dict | None
+
+    def reading(self, value):
+        """Return what a feed said as Library reads it, or raise ValueError."""
+        if self.labels is not None:
+            if type(value) is not str or value not in self.labels:
+                raise ValueError(f"the answer is one of {', '.join(self.labels)}")
+            return {"normalized": self.labels[value]}
+        if type(value) not in (int, float) or not abs(value) <= _LARGEST:
+            raise ValueError("the answer is a number")
+        return {"raw": value}
+
+    @property
+    def _downwards(self):
+        """A scale can end with the lower number, for example with no trust at all."""
+        return {"invert": True} if self.calm > self.alarm else {}
+
+    def normalization(self):
+        """Return the method for the deployment profile, so that others can repeat it."""
+        if self.labels is not None:
+            return {
+                "method": "declared-stress-of-each-label",
+                "parameters": {"stress": self.labels},
+            }
+        ends = sorted((self.calm, self.alarm))
+        return {
+            "method": "min-max",
+            "parameters": {"source_range": ends, **self._downwards},
+        }
+
+    def configured(self, feed, zone):
+        """Return one feed as KTP-SENSORS 2.2 configures it."""
+        found = {
+            "id": feed.name,
+            "source": component_id("sensor", zone, feed.sensor),
+            "enabled": True,
+            "refresh_interval_ms": feed.interval_ms,
+            **feed.independence,
+        }
+        if self.labels is None:
+            low, high = sorted((self.calm, self.alarm))
+            found["normalization"] = {"min": low, "max": high, **self._downwards}
+        return found
+
+
+@dataclass(frozen=True)
+class DeclaredAction:
+    """One action that the zone knows. Anything else is refused."""
+
+    operation: str
+    method: str
+    path: str
+    resource: str
+    # Canonical JSON, so that nobody can change it and equal means equal.
+    parameters: bytes
+    action_class: str
+    demand: int | float
+    limits: dict
+    affected_outside: tuple[str, ...]
+    # Exactly what a readiness test has to be about.
+    scope: dict
+    required_checks: tuple[str, ...]
+    assessors: tuple[str, ...]
+    max_age_seconds: int
+    # The digest of the document that says how it is tested.
+    specification: str
+
+
+def _check_list(value, where, what, form=WORDS, *, empty=False):
+    if type(value) is not list or not (value or empty):
+        raise DeclarationRefused(f"{where}: list {what}")
+    for entry in value:
+        check_text(entry, form, where)
+    if len(set(value)) != len(value):
+        raise DeclarationRefused(f"{where}: something is listed twice")
+
+
+def _filled(value, where, what):
+    """Refuse the empty text of a draft with a question that helps."""
+    if type(value) is not str or not WORDS.fullmatch(value):
+        raise DeclarationRefused(f"{where}: say {what}")
+
+
+def _read_feed(body, where):
+    check_object(
+        body, where, "feed", "sensor", "interval_ms", optional=("independence",)
+    )
+    check_text(body["feed"], NAME, f"{where}.feed")
+    check_text(body["sensor"], NAME, f"{where}.sensor")
+    check_number(body["interval_ms"], _DAY * 1000, f"{where}.interval_ms", lowest=100)
+    independence = {}
+    if "independence" in body:
+        check_object(body["independence"], f"{where}.independence", "group", "evidence")
+        for name, text in body["independence"].items():
+            check_text(text, _LITERAL, f"{where}.independence.{name}")
+            independence[f"independence_{name}"] = text
+    return Feed(body["feed"], body["sensor"], body["interval_ms"], independence)
+
+
+def _read_feeds(body, where):
+    if type(body) is not list or not body:
+        raise DeclarationRefused(f"{where}: list the sensors that report this signal")
+    feeds = tuple(
+        _read_feed(feed, f"{where}.{index}") for index, feed in enumerate(body)
+    )
+    if len(feeds) > 1:
+        groups = {feed.independence.get("independence_group") for feed in feeds}
+        groups.discard(None)
+        sensors = {feed.sensor for feed in feeds}
+        if len(groups) != len(feeds) or len(sensors) != len(feeds):
+            raise DeclarationRefused(
+                f"{where}: a backup has to be independent of the others: another "
+                "sensor, another group, and evidence for that"
+            )
+    return feeds
+
+
+def _read_signal(body, where):
+    if type(body) is dict and "labels" in body:
+        check_object(body, where, "labels", "feeds")
+        labels = body["labels"]
+        if type(labels) is not dict:
+            raise DeclarationRefused(f"{where}.labels: needs an object")
+        for label, stress in labels.items():
+            check_text(label, WORDS, f"{where}.labels")
+            check_amount(stress, 1, f"{where}.labels.{label}")
+        if not {0, 1} <= set(labels.values()):
+            raise DeclarationRefused(
+                f"{where}.labels: one has to mean no stress, which is 0, and one the "
+                "highest, which is 1"
+            )
+        calm = next(label for label, stress in labels.items() if stress == 0)
+        return Signal(_read_feeds(body["feeds"], f"{where}.feeds"), calm, None, labels)
+    check_object(body, where, "calm", "alarm", "feeds")
+    for name in ("calm", "alarm"):
+        check_amount(body[name], _LARGEST, f"{where}.{name}", lowest=-_LARGEST)
+    if body["calm"] == body["alarm"]:
+        raise DeclarationRefused(f"{where}: calm and alarm are the same")
+    feeds = _read_feeds(body["feeds"], f"{where}.feeds")
+    return Signal(feeds, body["calm"], body["alarm"], None)
+
+
+def _read_signals(rules):
+    factors = rules["risk_factors"]
+    check_object(factors, "rules.risk_factors", *_FACTORS)
+    used = {}
+    for name, factor in factors.items():
+        where = f"rules.risk_factors.{name}"
+        check_object(factor, where, "signals", "aggregation", "weight")
+        _check_list(factor["signals"], f"{where}.signals", "the signals that count")
+        used.update(dict.fromkeys(factor["signals"]))
+    check_object(rules["sensors"], "rules.sensors", *used)
+    signals = {
+        name: _read_signal(rules["sensors"][name], f"rules.sensors.{name}")
+        for name in used
+    }
+    names = [feed.name for signal in signals.values() for feed in signal.feeds]
+    for name in names:
+        if names.count(name) > 1:
+            raise DeclarationRefused(f"rules.sensors: two feeds have the name {name}")
+    return signals
+
+
+def _check_boundary(boundary):
+    where = "rules.boundary"
+    check_object(
+        boundary,
+        where,
+        "resources",
+        "entitled_subjects",
+        "affected_outside",
+        "jurisdictions",
+        "authority_limits",
+    )
+    _check_list(
+        boundary["resources"], f"{where}.resources", "what the zone covers", _LITERAL
+    )
+    _check_list(
+        boundary["entitled_subjects"],
+        f"{where}.entitled_subjects",
+        "the classes of agents that may act",
+        re.compile("|".join(_CLASSES)),
+    )
+    _check_list(
+        boundary["jurisdictions"], f"{where}.jurisdictions", "whose law applies"
+    )
+    _check_list(
+        boundary["authority_limits"],
+        f"{where}.authority_limits",
+        "what the zone may not do",
+    )
+    outside = boundary["affected_outside"]
+    if type(outside) is not list:
+        raise DeclarationRefused(
+            f"{where}.affected_outside: list who outside the zone can be affected. An "
+            "empty list says that nobody can"
+        )
+    for party in outside:
+        check_object(party, f"{where}.affected_outside", "class", "review_route")
+        for name, text in party.items():
+            check_text(text, WORDS, f"{where}.affected_outside.{name}")
+    if len({party["class"] for party in outside}) != len(outside):
+        raise DeclarationRefused(f"{where}.affected_outside: a class is listed twice")
+
+
+def _check_margins(margins):
+    where = "rules.margins"
+    names = ("veto", "assisted", "metacognitive", "allow")
+    check_object(margins, where, *names)
+    for name in names:
+        check_amount(margins[name], 1, f"{where}.{name}")
+    values = [margins[name] for name in names]
+    if sorted(set(values)) != values:
+        raise DeclarationRefused(f"{where}: each has to be higher than the one before")
+
+
+def _check_repair(repair):
+    where = "rules.repair"
+    check_object(repair, where, *RULES["repair"])
+    _filled(repair["route"], f"{where}.route", "where a breach is reconciled")
+    check_number(repair["window_seconds"], _YEAR, f"{where}.window_seconds", lowest=60)
+    check_number(repair["windows"], 366, f"{where}.windows")
+    check_number(repair["capacity"], 1_000_000, f"{where}.capacity")
+    check_number(repair["rest_seconds"], _YEAR, f"{where}.rest_seconds", lowest=0)
+    check_amount(repair["criticality"], 1000, f"{where}.criticality", lowest=1)
+    check_amount(repair["lineage_share"], 1, f"{where}.lineage_share")
+    for name, limit in (("criticality", 1), ("lineage_share", 0)):
+        if repair[name] == limit:
+            raise DeclarationRefused(f"{where}.{name}: has to be above {limit}")
+    check_object(repair["classes"], f"{where}.classes", *sorted(HARD_ENTRIES))
+    for name, entry in repair["classes"].items():
+        place = f"{where}.classes.{name}"
+        check_object(entry, place, "delta", "unrepaired_raise")
+        check_amount(entry["delta"], 1, f"{place}.delta", lowest=0.1)
+        check_amount(entry["unrepaired_raise"], 1, f"{place}.unrepaired_raise")
+        if not entry["unrepaired_raise"]:
+            raise DeclarationRefused(f"{place}.unrepaired_raise: has to be above 0")
+
+
+def _read_seconds(text, where):
+    try:
+        return read_time(text) // 1000
+    except (TypeError, ValueError):
+        raise DeclarationRefused(
+            f"{where}: a time looks like 2027-01-15T08:00:00Z"
+        ) from None
+
+
+def _read_assessors(assessors, zone):
+    """Return the public keys of the assessors, as Library's readiness check wants."""
+    where = "rules.assessors"
+    if type(assessors) is not dict or not assessors:
+        raise DeclarationRefused(
+            f"{where}: add the public key of somebody who tests the agents"
+        )
+    keys = {}
+    for kid, body in assessors.items():
+        check_text(kid, _LITERAL, where)
+        place = f"{where}.{kid}"
+        algorithm = body.get("alg") if type(body) is dict else None
+        if type(algorithm) is not str or algorithm not in _KEYS:
+            raise DeclarationRefused(f"{place}.alg: has to be EdDSA or ES256")
+        kind, curve, coordinates = _KEYS[algorithm]
+        check_object(
+            body,
+            place,
+            *("assessor", "alg", "kty", "crv", *coordinates),
+            *("not_before", "not_after"),
+        )
+        check_text(body["assessor"], _LITERAL, f"{place}.assessor")
+        try:
+            if (body["kty"], body["crv"]) != (kind, curve):
+                raise ValueError("another kind of key")
+            public_key(body)
+        except (KTPError, TypeError, ValueError):
+            raise DeclarationRefused(f"{place}: this is no {algorithm} key") from None
+        start, end = (
+            _read_seconds(body[name], f"{place}.{name}")
+            for name in ("not_before", "not_after")
+        )
+        if start >= end:
+            raise DeclarationRefused(f"{place}: it ends before it starts")
+        keys[kid] = {
+            **{name: body[name] for name in ("alg", "kty", "crv", *coordinates)},
+            "kid": kid,
+            "subject": body["assessor"],
+            "zone_id": zone,
+            "purpose": "ktp-readiness-attestation-v1",
+            "revoked": False,
+            "not_before": start,
+            "not_after": end,
+        }
+    return keys
+
+
+def digest(value):
+    return digest_of(rfc8785.dumps(value), ALGORITHM)
+
+
+def _read_action(name, body, where, *, zone, software, boundary, assessors):
+    check_object(
+        body,
+        where,
+        *("method", "path", "resource", "parameters", "class", "demand", "limits"),
+        *("affected_outside", "assessment"),
+    )
+    check_text(body["method"], _METHODS, f"{where}.method")
+    check_text(body["path"], _PATH, f"{where}.path")
+    if body["resource"] not in boundary["resources"]:
+        raise DeclarationRefused(
+            f"{where}.resource: has to be in rules.boundary.resources"
+        )
+    if type(body["parameters"]) is not dict:
+        raise DeclarationRefused(f"{where}.parameters: needs an object")
+    try:
+        tier_allows_action("admin", body["class"])
+    except ValidationError:
+        raise DeclarationRefused(f"{where}.class: KTP has no such class") from None
+    check_amount(body["demand"], 100, f"{where}.demand")
+    if not body["demand"]:
+        raise DeclarationRefused(f"{where}.demand: has to be above 0")
+    check_object(body["limits"], f"{where}.limits", "max_bytes")
+    check_number(body["limits"]["max_bytes"], _LARGEST, f"{where}.limits.max_bytes")
+    outside = {party["class"] for party in boundary["affected_outside"]}
+    _check_list(
+        body["affected_outside"],
+        f"{where}.affected_outside",
+        "whom this can affect. An empty list says nobody",
+        empty=True,
+    )
+    if not outside.issuperset(body["affected_outside"]):
+        raise DeclarationRefused(
+            f"{where}.affected_outside: rules.boundary.affected_outside has the classes"
+        )
+    where, test = f"{where}.assessment", body["assessment"]
+    check_object(test, where, "specification", "max_age_seconds", "checks", "assessors")
+    if type(test["specification"]) is not str or not _DIGEST.fullmatch(
+        test["specification"]
+    ):
+        raise DeclarationRefused(
+            f"{where}.specification: needs the sha256 digest of the document that says "
+            "how this action is tested"
+        )
+    check_number(test["max_age_seconds"], _YEAR, f"{where}.max_age_seconds")
+    _check_list(test["checks"], f"{where}.checks", "what is tested", _LITERAL)
+    _check_list(test["assessors"], f"{where}.assessors", "who may test it", _LITERAL)
+    if not {key["subject"] for key in assessors.values()}.issuperset(test["assessors"]):
+        raise DeclarationRefused(f"{where}.assessors: rules.assessors has their keys")
+    return DeclaredAction(
+        operation=name,
+        method=body["method"],
+        path=body["path"],
+        resource=body["resource"],
+        parameters=rfc8785.dumps(body["parameters"]),
+        action_class=body["class"],
+        demand=body["demand"],
+        limits=body["limits"],
+        affected_outside=tuple(body["affected_outside"]),
+        scope={
+            "zone_id": zone,
+            "resource_id": body["resource"],
+            # What runs the action, and where it lands. A test holds for nothing else.
+            "environment_digest": digest(
+                {
+                    "software": software,
+                    "method": body["method"],
+                    "path": body["path"],
+                }
+            ),
+            "parameters_digest": digest(body["parameters"]),
+        },
+        required_checks=tuple(test["checks"]),
+        assessors=tuple(test["assessors"]),
+        max_age_seconds=test["max_age_seconds"],
+        specification=test["specification"],
+    )
+
+
+@dataclass(frozen=True)
+class Rules:
+    """The checked rules. What Library can check itself, it has not checked yet."""
+
+    body: dict
+    signals: dict[str, Signal]
+    # The public keys of the assessors by name.
+    assessors: dict[str, dict]
+    actions: dict[str, DeclaredAction]
+
+
+def read_rules(body, zone):
+    """Return the rules in ``body``, or raise DeclarationRefused with the place."""
+    check_object(body, "rules", *RULES)
+    check_number(body["version"], _LARGEST, "rules.version")
+    check_object(body["software"], "rules.software", *SOFTWARE)
+    for name, number in body["software"].items():
+        check_text(number, _LITERAL, f"rules.software.{name}")
+    signals = _read_signals(body)
+    check_object(body["soul_veto"], "rules.soul_veto", "frameworks")
+    _check_list(
+        body["soul_veto"]["frameworks"],
+        "rules.soul_veto.frameworks",
+        "whom to ask before every action",
+    )
+    root = body["external_root"]
+    check_object(root, "rules.external_root", "hop_bound", "adjudicator")
+    check_number(root["hop_bound"], 12, "rules.external_root.hop_bound")
+    _filled(
+        root["adjudicator"],
+        "rules.external_root.adjudicator",
+        "who decides whether somebody attested something false",
+    )
+    _check_boundary(body["boundary"])
+    check_amount(body["mass_ceiling"], 100, "rules.mass_ceiling")
+    _check_margins(body["margins"])
+    _check_repair(body["repair"])
+    assessors = _read_assessors(body["assessors"], zone)
+    if type(body["actions"]) is not dict or not body["actions"]:
+        raise DeclarationRefused("rules.actions: declare what agents can do")
+    actions = {}
+    for name, action in body["actions"].items():
+        check_text(name, _LITERAL, "rules.actions")
+        actions[name] = _read_action(
+            name,
+            action,
+            f"rules.actions.{name}",
+            zone=zone,
+            software=body["software"],
+            boundary=body["boundary"],
+            assessors=assessors,
+        )
+    return Rules(body, signals, assessors, actions)

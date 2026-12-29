@@ -1,0 +1,319 @@
+"""The rules of a zone in the form that Library needs.
+
+The operator writes each decision once. This module makes every profile from that,
+and the digests that tie them together, so that nobody has to calculate one. Rules
+that Library would refuse later are refused here, before anybody signs them.
+"""
+
+import json
+import re
+
+import rfc8785
+from kinetic_trust_library.v3.api import (
+    InstalledReadinessVerifier,
+    InstalledZoneMassCeiling,
+    KTPError,
+    validate_deployment_declaration,
+)
+from kinetic_trust_library.v3.sensor_config import installed_signal_slots
+
+from .forms import DeclarationRefused
+from .rules import ALGORITHM, digest, read_rules
+from .sources import Action, Policy, Pressure, Sources, digest_of, sensor_configuration
+
+__all__ = ["ZoneRules"]
+
+# KTP-CONFORMANCE. Library knows higher levels, but these programs do not.
+_LEVEL = 1
+# What the operator writes in the words of KTP's deployment profile.
+_AS_WRITTEN = (
+    "risk_factors",
+    "aliases",
+    "soul_veto",
+    "external_root",
+    "boundary",
+)
+
+
+def _address(program):
+    return f"https://{program['host']}:{program['port']}"
+
+
+class ZoneRules:
+    """The rules in one declaration, checked and ready for Library.
+
+    ``declaration`` is the content that the operator signs. ``signals`` says who
+    reports what, and ``actions`` what an agent can ask for.
+    """
+
+    def __init__(self, declaration):
+        self.zone = declaration["zone"]
+        rules = read_rules(declaration["rules"], self.zone)
+        self.version = rules.body["version"]
+        self.digest = digest(rules.body)
+        self.software = rules.body["software"]
+        self.issuer = _address(declaration["programs"]["oracle"])
+        self.audience = _address(declaration["programs"]["pep"])
+        self.replay_domain = (
+            f"urn:ktp:replay:{self.zone}:{declaration['replay_domain']}"
+        )
+        self.signals = rules.signals
+        self.assessors = rules.assessors
+        self.actions = rules.actions
+        self.breach_classes = tuple(sorted(rules.body["repair"]["classes"]))
+        self._window = rules.body["repair"]["window_seconds"]
+        self._windows = rules.body["repair"]["windows"]
+        self._requests = {
+            (action.method, action.path, action.parameters): action
+            for action in self.actions.values()
+        }
+        if len(self._requests) != len(self.actions):
+            raise DeclarationRefused("rules.actions: two of them mean the same request")
+        try:
+            self._compose(rules.body)
+            self._try()
+        except KTPError as error:
+            raise DeclarationRefused(f"rules: {error}") from None
+
+    def _profile(self, kind, **members):
+        """Return a profile of this zone, as canonical JSON."""
+        name = f"urn:ktp:profile:{self.zone}:{kind}"
+        return rfc8785.dumps({"id": name, "version": self.version, **members})
+
+    def _compose(self, rules):
+        """Make every profile. Each one names the digests of those it depends on."""
+        self.readiness = self._readiness()
+        self.readiness_digest = digest_of(self.readiness, ALGORITHM)
+        deployment = self._deployment(rules)
+        self.deployment_digest = digest_of(deployment, ALGORITHM)
+        repair, ambient, normalizer = self._breach_profiles(rules["repair"])
+        self.policy = Policy(
+            zone=self.zone,
+            algorithm=ALGORITHM,
+            deployment=deployment,
+            sensors=tuple(self._sensors(rules["risk_factors"])),
+            classifier=self._classifier(),
+            repair=repair,
+            ambient=ambient,
+            normalizer=normalizer,
+            obligations=self._profile(
+                "sponsor-obligations",
+                zone=self.zone,
+                formula="severity-liable-amount-rate-v1",
+            ),
+            topology_epoch=self.version,
+            mass=InstalledZoneMassCeiling(self.zone, rules["mass_ceiling"]),
+            action=self._classify,
+        )
+        self.geometry = self._geometry(rules["margins"], ambient)
+
+    def _sensors(self, factors):
+        for name, factor in factors.items():
+            feeds = {}
+            for signal in factor["signals"]:
+                sensor = self.signals[signal]
+                feeds[signal] = [
+                    sensor.configured(feed, self.zone) for feed in sensor.feeds
+                ]
+            yield sensor_configuration(name, factor, feeds)
+
+    def _classify(self, operation):
+        action = self.actions[operation["operation"]]
+        return Action(action.action_class, action.demand, action.affected_outside)
+
+    def _name(self):
+        """KTP allows fewer characters in the name of a profile than in a zone's."""
+        return re.sub(r"[^a-z0-9._-]", "-", self.zone.lower())
+
+    def _readiness(self):
+        return rfc8785.dumps(
+            {
+                "profile_version": "ktp-readiness-profile-v1",
+                "profile_id": self._name(),
+                "version": self.version,
+                "conformance_level": _LEVEL,
+                "assessor_registry_digest": digest(self.assessors),
+                "operations": [
+                    {
+                        "operation_id": action.operation,
+                        "scope": action.scope,
+                        "assessment_spec_digest": action.specification,
+                        "max_age_seconds": action.max_age_seconds,
+                        "required_checks": list(action.required_checks),
+                        "assessor_ids": list(action.assessors),
+                    }
+                    for action in self.actions.values()
+                ],
+            }
+        )
+
+    def _deployment(self, rules):
+        margins, name = rules["margins"], self._name()
+        return rfc8785.dumps(
+            {
+                **{name: rules[name] for name in _AS_WRITTEN},
+                "profile_id": name,
+                "version": self.version,
+                "feeds": {
+                    feed.name: {"populates": [signal], **feed.independence}
+                    for signal, sensor in self.signals.items()
+                    for feed in sensor.feeds
+                },
+                "normalization": {
+                    name: signal.normalization()
+                    for name, signal in self.signals.items()
+                },
+                "label_sets": {
+                    name: {"labels": list(signal.labels)}
+                    for name, signal in self.signals.items()
+                    if signal.labels is not None
+                },
+                # Agents of these programs do not vouch for each other's behavior.
+                "peer_share": 0,
+                "envelope_thresholds": {
+                    "m_veto": margins["veto"],
+                    "m_allow": margins["allow"],
+                },
+                "standing_policy": {
+                    "mode": "history-with-scoped-readiness-v1",
+                    "profile_id": name,
+                    "version": self.version,
+                    "digest": self.readiness_digest,
+                },
+            }
+        )
+
+    def _breach_profiles(self, repair):
+        """Return the profiles for one agent, for the zone, and for its pressure."""
+        classes = repair["classes"].items()
+        normalizer = {
+            "unit": "normalized-adversarial-pressure",
+            "formula": Pressure.formula,
+        }
+        normalizer = self._profile("breach-pressure", **normalizer)
+        return (
+            self._profile(
+                "repair",
+                formula="fractional-reentry-with-additive-unrepaired-raise-v1",
+                route=repair["route"],
+                entry_classes={
+                    name: {"hard": True, "act_of": "actor", **entry}
+                    for name, entry in classes
+                },
+            ),
+            self._profile(
+                "ambient-repair",
+                zone_id=self.zone,
+                formula="pooled-and-class-pressure-with-anchored-retirement-v1",
+                criticality_model="idle-reproduction-reference-v1",
+                window_seconds=repair["window_seconds"],
+                recovery_windows=repair["windows"],
+                declared_capacity=repair["capacity"],
+                criticality=repair["criticality"],
+                single_lineage_share=repair["lineage_share"],
+                repairer_interval=repair["rest_seconds"],
+                retirement_credit_per_weight=1,
+                source_signals=[
+                    "relational.obligation.breach_count",
+                    "relational.repair.unresolved_count",
+                ],
+                entry_classes={
+                    name: {
+                        "hard": True,
+                        "act_of": "actor",
+                        "weight": 1,
+                        "declared_capacity": repair["capacity"],
+                    }
+                    for name, _ in classes
+                },
+                normalizer={
+                    "id": json.loads(normalizer)["id"],
+                    "version": self.version,
+                    "digest": digest_of(normalizer, ALGORITHM),
+                },
+            ),
+            normalizer,
+        )
+
+    def _classifier(self):
+        return rfc8785.dumps(
+            {
+                "id": f"urn:ktp:profile:{self.zone}:classifier",
+                "version": str(self.version),
+                "unit": "urn:ktp:unit:action-risk-points",
+                "formula": "constant for each declared operation",
+                "operations": {
+                    name: {"class": action.action_class, "demand": action.demand}
+                    for name, action in self.actions.items()
+                },
+            }
+        )
+
+    def _geometry(self, margins, ambient):
+        """Return the profile for decision records. The enforcement point writes them."""
+        sources = ("soul", "core", "environment", "demand", "authority")
+        return rfc8785.dumps(
+            {
+                "id": f"urn:ktp:profile:{self.zone}:geometry",
+                "release": "v3.0.0",
+                "evaluator": self.audience,
+                "core_deployment_digest": self.deployment_digest,
+                "ambient_repair_profile_digest": digest_of(ambient, ALGORITHM),
+                "input_order": "layer-then-name-v1",
+                "sources": {
+                    name: f"urn:ktp:source:{self.zone}:{name}" for name in sources
+                },
+                "magnitudes": {"max_bytes": {"unit": "bytes", "direction": "maximum"}},
+                "thresholds": {
+                    "veto": margins["veto"],
+                    "assisted_floor": margins["assisted"],
+                    "metacognitive_floor": margins["metacognitive"],
+                    "allow": margins["allow"],
+                },
+                "numeric_convention": "exact-decimal-boundaries-binary64-margin-v1",
+                "constraint_policy": "retain-grant-and-prior-v1",
+            }
+        )
+
+    def _try(self):
+        """Let Library check what it can check without any evidence."""
+        deployment = validate_deployment_declaration(self.policy.deployment)
+        installed_signal_slots(self.policy.sensors, deployment)
+        for name in self.actions:
+            operation = self.operation(name, agent="agent:any", request_id="any")
+            Sources(self.policy, operation, read=None)
+
+    def readiness_verifier(self, source):
+        """Return Library's check of readiness tests, which asks ``source`` for facts."""
+        return InstalledReadinessVerifier(
+            self.policy.deployment, self.readiness, source, _LEVEL, self.zone
+        )
+
+    def operation(self, name, *, agent, request_id):
+        """Describe one declared action of ``agent``, which acts for itself."""
+        action = self.actions[name]
+        return {
+            "subject": agent,
+            "actor": agent,
+            "audience": self.audience,
+            "operation": action.operation,
+            "resource": action.resource,
+            "parameters": json.loads(action.parameters),
+            "request_id": request_id,
+            "replay_domain": self.replay_domain,
+        }
+
+    def find(self, method, path, parameters):
+        """Return the action that a request means, or None if nobody declared it."""
+        return self._requests.get((method, path, rfc8785.dumps(parameters)))
+
+    def windows(self, now):
+        """Return the start and the end of each past window that counts, oldest first.
+
+        They end at fixed times, so that every program counts the same ones.
+        """
+        end = now - now % self._window
+        return [
+            (end - (index + 1) * self._window, end - index * self._window)
+            for index in reversed(range(self._windows))
+        ]
