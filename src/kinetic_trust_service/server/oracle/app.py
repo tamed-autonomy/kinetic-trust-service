@@ -12,6 +12,7 @@ from functools import partial
 from cryptography.hazmat.primitives import serialization
 from kinetic_trust_library.v3._jws_keys import public_key
 
+from ..common.client import Link
 from ..common.forms import check_number, check_object
 from ..common.program import SIGNING_TABLES, Program
 from ..common.proof_check import DECISION, PROOF
@@ -65,11 +66,12 @@ class Oracle:
             rules, program.store, measuring, keys=program.keys, **tools
         )
         self.facts = Facts(rules, measuring, self.proofs, keys=program.keys)
-        self.stops = Stops(partial(program.client, "pep"), program.store, **tools)
+        self.pep = Link(partial(program.client, "pep"))
+        self.stops = Stops(self.pep, program.store, **tools)
         self._turns = Turns(
             2 * len(rules.actions) + _MORE_PROOFS, seconds=_LONGEST_WISH
         )
-        program.tasks.append(self.stops.hold)
+        program.tasks.append(self.pep.hold)
         program.advice.append(self.knowledge.warnings)
         program.jobs += [self.proofs.forget, self.knowledge.soul.forget]
         program.tell_revocation = partial(self.stops.tell, "key_revoked")

@@ -23,26 +23,13 @@ _LOG = logging.getLogger(__name__)
 
 
 class Stops:
-    """``connect`` makes a client for the enforcement point.
+    """``pep`` is the link to the enforcement point. Many stops can come at once."""
 
-    One is enough for all stops. The enforcement point allows each program only a few
-    connections, and many stops can come at once.
-    """
-
-    def __init__(self, connect, store, *, put, now):
-        self._connect = connect
+    def __init__(self, pep, store, *, put, now):
+        self._pep = pep
         self._store = store
         self._put = put
         self._now = now
-        self._client = None
-
-    async def hold(self):
-        """Run as long as the program does, and end the connection then."""
-        try:
-            await asyncio.Event().wait()
-        finally:
-            if self._client is not None:
-                await self._client.close()
 
     async def tell(self, event, agent=None):
         """Send a stop for one agent, or for all. Return the header that says how it
@@ -63,17 +50,12 @@ class Stops:
     async def _send(self, stop):
         """Return why nobody confirmed the stop, or None."""
         try:
-            if self._client is None:
-                self._client = self._connect()
             # Hearing of a stop twice changes nothing.
-            reply = await self._client.ask(
+            reply = await self._pep.ask(
                 "POST", _PATH, stop, seconds=_LONGEST_WAIT, again=True
             )
         except CallFailed as error:
             return str(error)
-        except Exception as error:
-            _LOG.exception("a stop could not be sent")
-            return type(error).__name__
         return None if reply.status == 204 else f"it answers {reply.status}"
 
     def _note(self, stop, why):

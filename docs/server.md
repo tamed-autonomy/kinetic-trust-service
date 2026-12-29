@@ -1,12 +1,12 @@
 # The KTP server
 
-This is a guide to `kinetic_trust_service.server`. It will become three programs
-on one computer: the Oracle, the enforcement point and the Flight Recorder. Each
-will have its own files and its own system user.
+This is a guide to `kinetic_trust_service.server`. It is three programs on one
+computer: the Oracle, the enforcement point and the Flight Recorder. Each has its own
+files and its own system user.
 
-**So far** there are the Flight Recorder, the Oracle, and what all three programs
-share. The enforcement point does not exist yet, so nothing here protects anything:
-nobody checks the proofs that the Oracle signs. Do not use it in production.
+**What it protects so far** is a small store of reports, to show the whole path from a
+proof to an action. There is no program for the agent's side yet, and nothing here was
+tested against the official cases of KTP. Do not use it in production.
 
 It runs on Linux and macOS. Install it with its extra packages:
 
@@ -205,7 +205,7 @@ restart all of them. Operators, auditors, agents and sensors are not refused.
 ## Signing keys
 
 The Oracle has one key for Trust Proofs and one for readiness decisions, and the
-enforcement point will have one for its decision records. All of them are P-256 keys and
+enforcement point has one for its decision records, which it does not use yet. All of them are P-256 keys and
 sign with ES256, which KTP-CRYPTO requires at Level 1. A program makes its keys
 itself when it first runs with a trusted clock.
 
@@ -664,6 +664,103 @@ Neither stops work that has already begun. Changing or removing an agent also re
 its proofs. If an agent revokes its own proof again, nothing changes, so there is no
 stop and no header.
 
+## The enforcement point
+
+It holds what agents want to change, and is the only way to it. Make it as its own
+system user, get its certificate, and run it:
+
+```bash
+ktp-enforce create /srv/ktp/pep --zone /srv/ktp/zone
+ktp-enforce run /srv/ktp/pep --zone /srv/ktp/zone
+```
+
+It has two pages of its own. `POST /v1/stops` is for the Oracle. Everything else is a
+request for an action, whatever its method and its path. An action that the operator
+[declared](#the-rules) can be done, and any other is refused and recorded.
+
+### A request for an action
+
+```http
+PUT /reports/2026
+X-Trust-Proof: eyJhbGciOi…
+X-KTP-Request-ID: report-2026-0117
+Content-Type: application/json
+
+{"text": "All programs are running."}
+```
+
+KTP leaves open how an HTTP request becomes the canonical request that a decision is
+bound to. Here it is so:
+
+| Canonical request | Where it comes from |
+|---|---|
+| `actor`, `subject` | The certificate of the caller, which has to be an agent |
+| `operation`, `resource`, `demand` | The declared action with this method, this path and this content |
+| `parameters` | The content |
+| `request_id` | `X-KTP-Request-ID`, from 1 to 255 letters, digits, `.`, `_`, `~`, `:` or `-` |
+| `audience`, `replay_domain`, `classification_profile` | The declaration |
+
+The proof travels as a compact JWS in `X-Trust-Proof`. The answer to an action that was
+done is 200 with JSON: `request_id`, `decision_id` and `outcome`, which is `written`.
+No other status and no other answer means that it was done.
+
+**A request ID counts once**, in the whole zone, for ever. Each new request needs a new
+one. If an answer got lost, the agent cannot learn yet what came of it: sending the
+same request again is refused, whether the first one was done or not. The Flight
+Recorder knows.
+
+### How it decides
+
+It decides one request after the other, and takes 200 in 10 seconds from one agent.
+
+1. The request itself: a proof, an agent, a declared action.
+2. The proof: signed by the Oracle for this agent, this zone and this action, in its
+   time and not revoked.
+3. The present: it asks the Oracle for [facts](#facts-for-the-enforcement-point), and
+   Library decides with them. Sovereignty comes first. After that, everything that
+   the proof said has to hold again, with the readings of now.
+4. The limits: the content is not larger than permitted.
+
+The facts count for a tenth of a second from the moment of the question, and the action
+has to begin in that time. If that fails three times, the answer is 503. A
+[stop](#when-something-is-taken-away) ends all facts at once. If the Oracle confirms
+`complete`, every action that was let through before is done, and later ones know.
+
+The report, the end of the request ID and the record of the decision are one
+transaction. If the program is killed, all three are there, or none.
+
+### What a refused agent hears
+
+These answers have the form of KTP-ENFORCE, with the header `X-KTP-Veto: true`. For a
+sovereignty constraint there is also `X-KTP-Veto-Type`.
+
+| Answer | Reason |
+|---|---|
+| 401 `MISSING_TRUST_PROOF` | There is no proof |
+| 401 `INVALID_TRUST_PROOF` | The proof is not right, has ended or is revoked |
+| 403 `SOVEREIGNTY_CONSTRAINT` | A framework forbids the action or has not answered |
+| 403 `TRUST_INSUFFICIENT` | The trust of now is too low for this risk |
+| 403 `TIER_RESTRICTION` | The agent hibernates, or its tier does not permit this |
+| 403 `POLICY_VIOLATION` | Anything else, such as an action that nobody declared, a breach, no readiness test, or a request ID that was used |
+| 503 `ORACLE_UNAVAILABLE` | The Oracle does not answer, or not soon enough |
+
+The agent does not hear the exact reason. The Flight Recorder has it, for every attempt
+that got this far, together with what the decision rests on: the geometry, the
+readings, the answers of the frameworks, the breaches, and the whole decision about the
+readiness test. The record of a refusal says which of these it did not get to.
+
+Some requests are turned away before there is an action to decide on: too many of them,
+a body that is no JSON, no request ID, or a problem of the program itself. These
+answers have the form of KTP-TRANSPORT, and no record.
+
+### What it cannot do yet
+
+- **Fast decisions.** KTP-ENFORCE names 15 milliseconds as a target. On one Mac, a
+  request takes about 100, of which the facts are 30. The history of an agent makes
+  most of that: the measured one has 500 acts.
+- **Stop work that has begun.** An action here is one short write.
+- **Supervision.** An action that needs a person is refused.
+
 ## Revoke and renew certificates
 
 ```bash
@@ -692,7 +789,8 @@ valid. Restart the programs after it.
    the request gets the same answer as any other, and the connection ends.
 4. The limits in the table below.
 5. The path in its one plain spelling. Encoded, doubled and dotted paths do not
-   exist. A header or a query parameter that occurs twice is refused.
+   exist. The enforcement point records them as actions that nobody declared. A header
+   or a query parameter that occurs twice is refused.
 6. The kind of caller, and the media types.
 
 All of that comes before the server keeps any of the body.

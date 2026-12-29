@@ -89,7 +89,8 @@ class KnowledgeCase(unittest.TestCase):
             self.store.close()
         self.store = Store(self.path, owner=self.owner, upgrades=self.UPGRADES)
         self.addCleanup(self.store.close)
-        self.rules = ZoneRules(body(rules))
+        self.rules_body = body(rules)
+        self.rules = ZoneRules(self.rules_body)
         self.knowledge = Knowledge(
             self.rules, self.store, put=self.put, now=lambda: self.now
         )

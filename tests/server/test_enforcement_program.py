@@ -1,0 +1,216 @@
+"""The enforcement point as a program, with a real Oracle and Flight Recorder."""
+
+import asyncio
+import unittest
+from unittest.mock import patch
+
+from kinetic_trust_service.server.common.client import CallFailed
+from kinetic_trust_service.server.enforcement import gate
+from kinetic_trust_service.server.enforcement.app import UPGRADES, Enforcer
+
+from .enforcing import TEXT
+from .test_oracle import BREACHES, KINDS, SOUL
+from .test_oracle_issuing import STOP, WorkingCase
+from .test_program import ProgramCase
+from .zone import AGENT, REPORT
+
+STOPS = "/v1/stops"
+REPORTS = "/reports/2026"
+
+
+class ActingCase(WorkingCase):
+    """Every program of a zone runs, and the agent can get a proof."""
+
+    def setUp(self):
+        super().setUp()
+        self.others["pep"] = self.zone.program("pep", upgrades=UPGRADES)
+        # A slow computer needs more time, and other tests are about this.
+        waiting = patch.object(gate, "_FRESH_SECONDS", 5)
+        waiting.start()
+        self.addCleanup(waiting.stop)
+
+    async def start_pep(self):
+        self.enforcer = Enforcer(self.others["pep"], self.zone.directory, ask=self.fail)
+        program = self.enforcer.program
+        self.addCleanup(program.close)
+        started = await ProgramCase.start(self, program, self.enforcer.routes)
+        port = self.body["programs"]["pep"]["port"]
+        self.pep_url = f"https://localhost:{port}"
+        return program, *started
+
+    async def begin(self, **more):
+        await super().begin(**more)
+        await self.prepare_agent()
+        await self.until(lambda: not self.enforcer.program.problems())
+
+    async def act(self, proof, name="request-1", *, method="PUT", path=REPORTS, **more):
+        headers = {"X-KTP-Request-ID": name, "X-Trust-Proof": proof["jws"]}
+        return await self.client("agent").request(
+            method, self.pep_url + path, **{"headers": headers, "json": TEXT, **more}
+        )
+
+    def written(self):
+        with self.enforcer.program.store.read() as db:
+            return db.execute("SELECT count(*) FROM reports").fetchone()[0]
+
+    async def recorded(self, count):
+        """Return the decisions that the Flight Recorder has, when there are enough."""
+        port = self.body["programs"]["recorder"]["port"]
+        found = []
+
+        async def look():
+            reply = await self.client("auditor").get(
+                f"https://localhost:{port}/v1/flight-recorder/records",
+                params={"record_type": "authorization_decision", "limit": 100},
+            )
+            self.assertEqual(reply.status_code, 200, reply.text)
+            return [entry["record"] for entry in reply.json()["records"]]
+
+        for _ in range(200):
+            found = await look()
+            if len(found) >= count:
+                break
+            await asyncio.sleep(0.05)
+        self.assertEqual(len(found), count)
+        return found
+
+
+class Acting(ActingCase):
+    async def test_from_a_proof_to_a_report_and_its_record(self):
+        await self.begin()
+        reply = await self.act(await self.issue())
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(reply.headers["x-ktp-request-id"], "request-1")
+        found = reply.json()
+        self.assertEqual(self.written(), 1)
+        (record,) = await self.recorded(1)
+        self.assertEqual(record["record_id"], found["decision_id"])
+        self.assertEqual(record["action"], REPORT)
+        self.assertEqual(record["content"]["outcome"], "written")
+
+    async def test_a_refusal_leaves_the_connection_open(self):
+        await self.begin()
+        proof = await self.issue()
+        no_proof = {"X-KTP-Request-ID": "request-1"}
+        reply = await self.act(proof, headers=no_proof)
+        self.assertEqual(reply.status_code, 401)
+        self.assertEqual(reply.json()["error"], "MISSING_TRUST_PROOF")
+        self.assertEqual(reply.headers["x-ktp-veto"], "true")
+        reply = await self.act(proof)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(len(self.client("agent")._transport._pool.connections), 1)
+        await self.recorded(2)
+
+    async def test_no_path_goes_around_the_gate(self):
+        """Whatever is not exactly the declared action is refused and recorded."""
+        await self.begin()
+        proof = await self.issue()
+        paths = (
+            "/reports/2026/",
+            "/reports//2026",
+            "/reports/%32026",
+            "/reports/2026?x=1",
+            "/Reports/2026",
+            "/v1/reports",
+        )
+        for number, path in enumerate(paths):
+            with self.subTest(path=path):
+                reply = await self.act(proof, f"request-{number}", path=path)
+                self.assertEqual(reply.status_code, 403, reply.text)
+        for method in ("POST", "PATCH", "GET", "DELETE"):
+            with self.subTest(method=method):
+                more = {"json": TEXT if method in ("POST", "PATCH") else None}
+                reply = await self.act(proof, f"r-{method}", method=method, **more)
+                self.assertEqual(reply.status_code, 403, reply.text)
+        self.assertEqual(self.written(), 0)
+        found = await self.recorded(len(paths) + 4)
+        self.assertEqual({r["reason"] for r in found}, {"ACTION_UNDECLARED"})
+
+    async def test_every_program_has_to_work(self):
+        """A program that cannot record anything does nothing."""
+        await self.begin()
+        proof = await self.issue()
+        self.enforcer.program.checks.append(lambda: "something is wrong")
+        reply = await self.act(proof)
+        self.assertEqual(reply.status_code, 503)
+        self.assertEqual(reply.json()["error"]["code"], "UNAVAILABLE")
+        self.assertEqual(self.written(), 0)
+
+    async def test_without_the_oracle_nothing_is_done(self):
+        await self.begin()
+        proof = await self.issue()
+        stop, task = self.stopping
+        stop.set()
+        await task
+        reply = await self.act(proof)
+        self.assertEqual(reply.status_code, 503)
+        self.assertEqual(reply.json()["error"], "ORACLE_UNAVAILABLE")
+        self.assertEqual(self.written(), 0)
+
+    async def test_the_connection_to_the_oracle_ends_with_the_program(self):
+        await self.begin()
+        await self.act(await self.issue())
+        client = self.enforcer.oracle._client
+        _, stop, task = self.pep
+        stop.set()
+        await task
+        with self.assertRaisesRegex(CallFailed, "closed"):
+            await client.ask("GET", "/v1/health")
+
+
+class Stopping(ActingCase):
+    async def test_only_the_oracle_sends_stops(self):
+        await self.begin()
+        body = {"event": "proof_revoked", "agent_id": AGENT}
+        for kind in (*KINDS, "oracle"):
+            if kind == "pep":
+                continue
+            with self.subTest(kind=kind):
+                reply = await self.client(kind).post(self.pep_url + STOPS, json=body)
+                expected = 204 if kind == "oracle" else 403
+                self.assertEqual(reply.status_code, expected, reply.text)
+
+    async def test_the_form_of_a_stop(self):
+        await self.begin()
+        for body in (
+            {},
+            {"event": "proof_revoked"},
+            {"event": 5, "agent_id": None},
+            {"event": "proof_revoked", "agent_id": 5},
+            {"event": "proof_revoked", "agent_id": None, "more": 1},
+        ):
+            with self.subTest(body=body):
+                reply = await self.client("oracle").post(
+                    self.pep_url + STOPS, json=body
+                )
+                self.assertEqual(reply.status_code, 400, reply.text)
+
+    async def test_the_oracle_hears_that_it_was_confirmed(self):
+        await self.begin()
+        before = self.enforcer.gate._stops_for(AGENT)
+        reply = await self.ask("POST", SOUL, self.soul("veto"))
+        self.assertEqual(reply.headers[STOP], "complete")
+        self.assertNotEqual(self.enforcer.gate._stops_for(AGENT), before)
+
+    async def test_what_the_operator_takes_away_ends_at_once(self):
+        await self.begin()
+        proof = await self.issue()
+        self.assertEqual((await self.act(proof)).status_code, 200)
+        breach = {
+            "agent_id": AGENT,
+            "entry_class": "misattestation",
+            "breached_at": self.at(),
+            "affected": ["zone:test"],
+            "reason": "It said that it had asked",
+        }
+        reply = await self.ask("POST", BREACHES, breach)
+        self.assertEqual(reply.headers[STOP], "complete")
+        reply = await self.act(proof, "request-2")
+        self.assertEqual(reply.status_code, 403, reply.text)
+        self.assertEqual(self.written(), 1)
+        reasons = [r["reason"] for r in await self.recorded(2)]
+        self.assertIn("REPAIR_UNRECONCILED", reasons)
+
+
+if __name__ == "__main__":
+    unittest.main()

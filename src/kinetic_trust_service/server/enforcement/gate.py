@@ -13,6 +13,7 @@ from ..common.client import CallFailed
 from ..common.decision import VALID
 from ..common.documents import read_object
 from ..common.records import new_name, new_record, write_time
+from ..common.refusal import Refusal
 from ..common.reply import refusal_reply
 from ..common.reservations import RESERVATION_TABLES
 from ..common.rules import ALGORITHM
@@ -64,14 +65,29 @@ def _digest_of_proof(proof):
 
 
 class Gate:
-    """``oracle`` sends one question to the Oracle, as ``Client.ask`` does."""
+    """``oracle`` sends one question to the Oracle, as ``Client.ask`` does.
 
-    def __init__(self, rules, store, *, put, clock, oracle, steady=time.monotonic):
+    ``problems`` says what keeps this program from doing its work. With any, nothing
+    is decided, because the decision could not be recorded.
+    """
+
+    def __init__(
+        self,
+        rules,
+        store,
+        *,
+        put,
+        clock,
+        oracle,
+        problems=lambda: [],
+        steady=time.monotonic,
+    ):
         self._rules = rules
         self._store = store
         self._put = put
         self._clock = clock
         self._oracle = oracle
+        self._problems = problems
         self._steady = steady
         self._turns = Turns(_REQUESTS, seconds=_SECONDS)
         # What proofs rest on, until they end.
@@ -99,6 +115,8 @@ class Gate:
         attempt = read_attempt(self._rules, request)
         case = Case(self._rules, attempt, decision_id=new_name(_DECISION))
         async with self._turns.take(attempt.agent):
+            if await asyncio.to_thread(self._problems):
+                raise Refusal(503, "UNAVAILABLE", "No action can be decided now")
             decision = await self._decide(case)
         if decision.reason != VALID:
             status, headers, body = refusal_reply(decision, case.request_bytes)

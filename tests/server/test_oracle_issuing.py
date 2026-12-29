@@ -435,13 +435,13 @@ class Stopping(WorkingCase):
     async def test_all_stops_use_one_connection(self):
         """The enforcement point allows each program only a few."""
         await self.begin()
-        connect, clients = self.oracle.stops._connect, []
+        connect, clients = self.oracle.pep._connect, []
 
         def remember():
             clients.append(connect())
             return clients[-1]
 
-        self.oracle.stops._connect = remember
+        self.oracle.pep._connect = remember
         vetoes = (self.change("POST", SOUL, self.soul("veto")) for _ in range(20))
         self.assertEqual(set(await asyncio.gather(*vetoes)), {"complete"})
         (client,) = clients
@@ -464,7 +464,7 @@ class Stopping(WorkingCase):
     async def test_the_connection_ends_with_the_oracle(self):
         await self.begin()
         await self.change("POST", SOUL, self.soul("veto"))
-        client = self.oracle.stops._client
+        client = self.oracle.pep._client
         stop, task = self.stopping
         stop.set()
         await task
@@ -496,7 +496,7 @@ class Stopping(WorkingCase):
         def fail(*_, **__):
             raise OSError("tls.pem cannot be read")
 
-        self.oracle.stops._connect = fail
+        self.oracle.pep._connect = fail
         with self.assertLogs("kinetic_trust_service.server"):
             told = await self.change("POST", SOUL, self.soul("veto"))
         self.assertEqual(told, "unconfirmed")

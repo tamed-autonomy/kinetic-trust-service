@@ -3,9 +3,12 @@
 import asyncio
 import base64
 import json
+import subprocess
+import sys
 import threading
 import unittest
 import unittest.mock
+from pathlib import Path
 from types import SimpleNamespace
 
 import rfc8785
@@ -13,8 +16,9 @@ import rfc8785
 from kinetic_trust_service.server.common.refusal import Refusal
 from kinetic_trust_service.server.enforcement import gate
 
+from .crashing import ENDED, MOMENTS
 from .enforcing import EVIDENCE, FACTS, TEXT, EnforcingCase, silent
-from .oracle import OPERATOR, OTHER, crisis, registration
+from .oracle import OPERATOR, OTHER, crisis, digest, registration
 from .test_oracle_measuring import CRISIS
 from .test_rules import changed
 from .zone import AGENT, REPORT
@@ -181,6 +185,7 @@ class Asking(EnforcingCase):
             ("method", {"method": "POST"}, "POST /reports/2026"),
             ("nothing", {"method": "GET", "body": b""}, "GET /reports/2026"),
             ("odd", {"path": "/reports//2026"}, "PUT /reports//2026"),
+            ("up", {"path": "/x/../reports/2026"}, "PUT /x/../reports/2026"),
             ("encoded", {"path": "/reports/%32026"}, "PUT /reports/%32026"),
             ("query", {"query": {"to": "2027"}}, "PUT /reports/2026"),
             ("text", {"body": b'{"text":"x"}'}, "PUT /reports/2026"),
@@ -442,6 +447,21 @@ class Repeating(EnforcingCase):
         )
         self.assess(agent_id=OTHER)
 
+    def test_one_name_for_two_proofs(self):
+        """One of them is a forgery, and nobody can tell which."""
+        with self.pep_store.write() as db:
+            db.execute(
+                "INSERT INTO reservations VALUES (?, 'request-0', ?, ?, ?, ?)",
+                (
+                    self.rules.replay_domain,
+                    digest(1),
+                    digest(2),
+                    self.rules.issuer,
+                    self.proof["proof_id"],
+                ),
+            )
+        self.denied("RB_JTI_COLLISION", *POLICY)
+
     def test_the_answer_does_not_say_that_the_name_was_used(self):
         self.send()
         answer, _ = self.denied("RB_REPLAY", *POLICY)
@@ -664,6 +684,60 @@ class Limiting(EnforcingCase):
         self.pass_time(1)
         self.proof = self.issue()
         self.start()
+
+
+class Ending(EnforcingCase):
+    """The program ends in the middle of a request, as if somebody had killed it."""
+
+    def end_after(self, moment):
+        self.start()
+        path = f"/v1/trust-proofs/{self.proof['proof_id']}/evidence"
+        answers = {
+            "evidence": asyncio.run(self.oracle.ask("GET", path)).json(),
+            "facts": self.ask(self.proof),
+        }
+        request = self.request()
+        given = {
+            **answers,
+            "now": self.now // 1000,
+            "store": str(self.pep_path),
+            "owner": self.pep,
+            "rules": self.rules_body,
+            "request": {
+                "agent": AGENT,
+                "method": request.method,
+                "path": request.path,
+                "headers": request.headers,
+                "body": TEXT,
+            },
+        }
+        self.pep_store.close()
+        file = self.pep_path.with_name("given.json")
+        file.write_text(json.dumps(given))
+        done = subprocess.run(
+            [sys.executable, "-m", "tests.server.crashing", str(file), moment],
+            cwd=Path(__file__).parents[2],
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+        self.assertEqual(done.returncode, ENDED, done.stderr.decode())
+        self.start()
+
+    def test_all_that_belongs_together_is_there_or_nothing(self):
+        for moment, is_done in MOMENTS.items():
+            with self.subTest(moment=moment):
+                self.doCleanups()
+                self.setUp()
+                self.end_after(moment)
+                left = self.written(), self.reserved(), len(self.decisions())
+                if is_done:
+                    self.assertEqual(left, (["request-1"], ["request-1"], 1))
+                    self.denied("RB_REPLAY", *POLICY)
+                else:
+                    self.assertEqual(left, ([], [], 0))
+                    self.assertEqual(self.send().status, 200)
+                self.assertEqual(self.written(), ["request-1"])
 
 
 class Together(EnforcingCase):
