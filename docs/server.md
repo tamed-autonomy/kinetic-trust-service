@@ -566,8 +566,8 @@ ktp-admin soul answer /srv/ktp/zone --as ~/ktp-operator \
 ```
 
 An answer counts to the end of the day that you name, for 31 days at most, and only for
-the action as the rules describe it now. `veto` in place of `clear` forbids the action. It also needs `--type` and
-`--authority`.
+the action as the rules describe it now. `veto` in place of `clear` forbids the action. It also needs `--type`, and in
+`--authority` the web address of whoever forbids it.
 
 ### Breaches
 
@@ -706,9 +706,10 @@ ktp-enforce create /srv/ktp/pep --zone /srv/ktp/zone
 ktp-enforce run /srv/ktp/pep --zone /srv/ktp/zone
 ```
 
-It has two pages of its own. `POST /v1/stops` is for the Oracle. Everything else is a
-request for an action, whatever its method and its path. An action that the operator
-[declared](#the-rules) can be done, and any other is refused and
+It has two pages of its own. `POST /v1/stops` is for the Oracle, and `GET
+/v1/requests/{request_id}` tells an agent what came of an earlier request. Everything
+else is a request for an action, whatever its method and its path. An action that the
+operator [declared](#the-rules) can be done, and any other is refused and
 [recorded](#what-a-refused-agent-hears).
 
 ### A request for an action
@@ -742,9 +743,11 @@ one. It is used up as soon as Library has bound it to a good proof, also if the 
 then refused. A request that did not get so far, for example because the Oracle was
 silent, can come again with the same one.
 
-If an answer got lost, the agent cannot learn yet what came of its request. To send
-exactly the same request again never does the action twice. But a refusal does not tell
-whether the first one was done. The Flight Recorder knows.
+**When an answer got lost**, `GET /v1/requests/{request_id}` gives it again if this agent
+had something done under that ID. 404 means that it was not done so far. The agent can
+then send the same request again with the same ID. It is done once at most, even if the
+first one was only late. Ten seconds after the last try, a 404 is final, because no
+proof lasts longer.
 
 ### How it decides
 
@@ -847,6 +850,51 @@ answers 503 and records nothing, because then it cannot.
   day, and they stay as long as declared. A full disk stops the zone. So look at the free
   space, and revoke the certificate of such an agent. The request IDs that were used
   stay for ever.
+
+## The agent's side
+
+An agent needs its own directory with a certificate, as [any
+component](#give-a-component-its-certificate), and can read the zone's directory. Then
+it can ask for an action from a shell:
+
+```bash
+ktp-agent act /srv/ktp/zone --as ~/ktp-writer PUT /reports/2026 report.json
+ktp-agent result /srv/ktp/zone --as ~/ktp-writer request-…
+```
+
+`report.json` holds the content. Everything has to be exactly what the
+[rules](#the-rules) declare, or the command does not even ask. If the action is
+refused, it says who refused it, the code, and what to do about it if that is known.
+
+The same in Python:
+
+```python
+from kinetic_trust_service.server.agent import Agent, Refused, Unknown
+
+async with Agent(identity, declaration) as agent:
+    done = await agent.act("PUT", "/reports/2026", {"text": "All programs are running."})
+```
+
+- It gets a Trust Proof for the action and uses it again until 2 seconds before its end.
+  After a refusal it gets a new one.
+- It does one thing at a time, because the enforcement point takes one request of an
+  agent at a time.
+- `Refused` means that nothing was done. `remedy` and `wait` say what to do, if that is
+  known.
+- After a lost answer it asks what came of the request, and sends it once more if
+  nothing did. If it is still not known, that is `Unknown`. Ask with
+  `agent.result(request_id)` ten seconds later.
+
+**Try it.** This sets up a whole zone in a temporary directory, with the commands of
+this guide and the real programs. An agent writes one report, a framework forbids the
+next one, and an auditor checks the records:
+
+```bash
+PYTHONPATH=src python examples/one_report.py
+```
+
+It is no example of a safe zone. One person plays every role, and the history of the
+agent is invented.
 
 ## Revoke and renew certificates
 
