@@ -18,12 +18,13 @@ from kinetic_trust_library.v3.api import (
 from ..common.documents import read_object
 from ..common.dormancy import is_behind
 from ..common.keys import KeyRefused
+from ..common.proof_check import PROOF, SIGNED_WITH
 from ..common.records import new_record, write_time
 from ..common.refusal import Refusal
-from ..common.rules import ALGORITHM, digest
+from ..common.rules import ALGORITHM
 from ..common.sources import claims_of, digest_of
 from .entries import bad, unknown, unknown_agent
-from .registry import PROOF, SIGNED_WITH, Registry
+from .registry import Registry
 from .tiers import required_tier
 
 __all__ = ["LONGEST_PROOF", "PROOF_TABLES", "Proof", "Proofs"]
@@ -109,9 +110,19 @@ class Proofs:
             return None
         return found
 
-    def basis(self, name):
-        """Return all that a proof rests on, for whoever has to calculate it again."""
-        return read_object(self.current(name).basis.encode())
+    def behind(self, name):
+        """Return what the enforcement point needs to check a proof by itself.
+
+        With the keys, it can say what is wrong with any proof. The basis is all that
+        a proof of this Oracle rests on, until the proof ends.
+        """
+        found = self._known(name)
+        counts = found is not None and self._now() // 1000 < found.expires_at
+        return {
+            "keys": self._registry.proof_keys(),
+            "revoked": found is not None and found.revoked,
+            "basis": read_object(found.basis.encode()) if counts else None,
+        }
 
     def issue(self, agent, action, *, seconds=LONGEST_PROOF):
         """Measure the agent now, and sign what was measured, or say why not."""
@@ -213,17 +224,11 @@ class Proofs:
             **details,
             **({} if why is None else {"why": why}),
             **({"undefined_inputs": unknown} if unknown else {}),
-            "evidence": self._evidence(measured),
+            "evidence": measured.evidence.shortened(ALGORITHM),
         }
         with self._store.write() as db:
             self._record(db, measured, content, reason=reason, kind=kind)
         return Refusal(status, code, message, details)
-
-    @staticmethod
-    def _evidence(measured):
-        """Shorten the evidence for a record. Another one has the registration."""
-        evidence = asdict(measured.evidence)
-        return {**evidence, "agent": digest(evidence["agent"])}
 
     def _record(self, db, measured, content, *, reason=None, kind="system_event"):
         action = self._action(measured)
@@ -311,7 +316,7 @@ class Proofs:
                 "proof_digest": found,
                 "key_id": kid,
                 "claims": claims,
-                "evidence": self._evidence(measured),
+                "evidence": measured.evidence.shortened(ALGORITHM),
             }
             self._record(db, measured, content)
         return {

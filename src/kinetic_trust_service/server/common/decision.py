@@ -8,7 +8,7 @@ from traceback import extract_tb
 
 from .account import Account
 
-__all__ = ["VALID", "Decision", "decide", "decide_error"]
+__all__ = ["VALID", "Decision", "decide", "decide_error", "refuse_early"]
 
 VALID = "NATIVE_PREREQUISITES_VALID"
 
@@ -82,7 +82,18 @@ def decide(result, account, *, proof_is_invalid):
     return decision.refuse(decision.reason)
 
 
-def decide_error(invocation, error, reason, account):
+def refuse_early(account, proof, reason, *, proof_reason=None, proof_is_invalid=False):
+    """Refuse an action that Library did not evaluate."""
+    return Decision(
+        reason,
+        "silent_veto",
+        _Presented(proof, proof_reason=proof_reason),
+        account,
+        proof_is_invalid=proof_is_invalid,
+    )
+
+
+def decide_error(proof, error, reason, account):
     """Refuse an action that an error stopped, and log where that happened.
 
     The message stays out of the log because it can quote private evidence.
@@ -92,5 +103,4 @@ def decide_error(invocation, error, reason, account):
         for frame in extract_tb(error.__traceback__)
     )
     _LOG.error("%s: %s at %s", reason, type(error).__name__, trace)
-    presented = _Presented(invocation.compact_proof)
-    return Decision(reason, "silent_veto", presented, account)
+    return refuse_early(account, proof, reason)

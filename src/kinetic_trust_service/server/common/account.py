@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 from kinetic_trust_library.v3.wire_precision import wire_bound, wire_number
 
-from kinetic_trust_service.server.common.sources import measure
+from .sources import measure
 
 __all__ = ["Account", "Accounts", "classified_risk", "known"]
 

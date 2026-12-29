@@ -5,6 +5,7 @@ enough: programs on one computer share it. The check comes before the request.
 """
 
 import asyncio
+import logging
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -22,7 +23,9 @@ except ImportError as error:
 from .certificates import CertificateRefused, RevocationsUnavailable, read_caller
 from .documents import read_object
 
-__all__ = ["CallFailed", "Client", "Reply"]
+__all__ = ["CallFailed", "Client", "Link", "Reply"]
+
+_LOG = logging.getLogger(__name__)
 
 # Shorter than the server's own idle time, so that the client closes first.
 _IDLE_SECONDS = 15
@@ -255,3 +258,35 @@ class Client:
         self._line = None
         while self._lines:
             await self._lines.pop().pool.aclose()
+
+
+class Link:
+    """One client for everything that this program asks another one.
+
+    ``connect`` makes it when it is needed first. One is enough, and a program takes
+    only a few connections from each other program.
+    """
+
+    def __init__(self, connect):
+        self._connect = connect
+        self._client = None
+
+    async def ask(self, *question, **more):
+        """Do what ``Client.ask`` does. Whatever goes wrong is a CallFailed."""
+        try:
+            if self._client is None:
+                self._client = self._connect()
+            return await self._client.ask(*question, **more)
+        except CallFailed:
+            raise
+        except Exception as error:
+            _LOG.exception("another program could not be asked")
+            raise CallFailed(type(error).__name__) from None
+
+    async def hold(self):
+        """Run as long as the program does, and end the connection then."""
+        try:
+            await asyncio.Event().wait()
+        finally:
+            if self._client is not None:
+                await self._client.close()

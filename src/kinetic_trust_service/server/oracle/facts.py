@@ -15,10 +15,11 @@ from ..common.dormancy import is_behind
 from ..common.forms import WORDS, check_object, check_text
 from ..common.jws import sign_over
 from ..common.keys import KeyRefused
+from ..common.proof_check import DECISION, PROOF, SIGNED_WITH
 from ..common.records import write_time
 from ..common.refusal import Refusal
 from .entries import checked, unknown, unknown_agent
-from .registry import DECISION, PROOF, SIGNED_WITH, Registry
+from .registry import Registry
 
 __all__ = ["Facts"]
 

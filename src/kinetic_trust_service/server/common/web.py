@@ -118,7 +118,11 @@ def json_response(value, status=200, headers=None):
 
 @dataclass(frozen=True)
 class Route:
-    """One method on one path. A part in braces fits any single part."""
+    """One method on one path. A part in braces fits any single part.
+
+    One route can have ``*`` as method and path. It takes every request whose path
+    fits no other route, however that path is written.
+    """
 
     method: str
     path: str
@@ -258,6 +262,7 @@ class Server:
             if any(_overlap(route, other) for other in self._routes):
                 raise ValueError(f"two routes fit {route.method} {route.path}")
             self._routes.append(route)
+        self._otherwise = next((r for r in self._routes if r.path == "*"), None)
         if any((r.body or limits.body) > limits.data for r in self._routes):
             raise ValueError("a route takes more than a caller may send in a second")
         self._limits = limits
@@ -442,6 +447,9 @@ class Server:
             answer = self._refuse(refusal, request_id)
             if (b":method", b"HEAD") in pairs:
                 answer = replace(answer, body=b"")
+            if refusal.status == 401:
+                # Whoever has no standing also has no use for the connection.
+                answer = replace(answer, last=True)
 
             async def refuse(body):
                 return answer
@@ -476,10 +484,9 @@ class Server:
 
     def _find(self, method, path):
         parts = path.split("/")[1:]
-        if not path.startswith("/") or not all(map(_PART.fullmatch, parts)):
-            raise Refusal(404, "NOT_FOUND", "There is no such resource")
+        plain = path.startswith("/") and all(map(_PART.fullmatch, parts))
         allowed = set()
-        for route in self._routes:
+        for route in self._routes if plain else ():
             found = route.fits(parts)
             if found is not None:
                 if route.method == method:
@@ -492,6 +499,8 @@ class Server:
                 "This resource has other methods",
                 headers={"Allow": ", ".join(sorted(allowed))},
             )
+        if self._otherwise is not None:
+            return replace(self._otherwise, method=method), {}
         raise Refusal(404, "NOT_FOUND", "There is no such resource")
 
     def _read(self, caller, pairs, request_id, received_at):
@@ -606,8 +615,6 @@ class Server:
             response.status,
             tuple((name.lower(), value) for name, value in headers.items()),
             response.body,
-            # Whoever has no standing also has no use for the connection.
-            last=response.status == 401,
         )
 
     @staticmethod

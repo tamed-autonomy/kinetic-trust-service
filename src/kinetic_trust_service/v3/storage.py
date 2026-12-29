@@ -5,47 +5,21 @@ import logging
 import sqlite3
 from contextlib import closing, nullcontext
 
+from kinetic_trust_service.server.common.decision import VALID
+from kinetic_trust_service.server.common.reservations import (
+    CONFLICT,
+    GUARD,
+    PROOF_INDEX,
+    RESERVATIONS,
+    reserve,
+)
+
 from .clock import ClockReading
-from .decision import VALID
 from .flight_recorder import REPORT_TABLE, WAIT, find_issuance, ledger_file
 
 __all__ = ["ReplayLedger", "ReportTarget"]
 
 _LOG = logging.getLogger("kinetic_trust_service.v3")
-_RESERVATIONS = """
-    CREATE TABLE IF NOT EXISTS reservations (
-        domain TEXT NOT NULL,
-        request_id TEXT NOT NULL,
-        request_digest TEXT NOT NULL,
-        proof_digest TEXT NOT NULL,
-        issuer TEXT NOT NULL,
-        jti TEXT NOT NULL,
-        PRIMARY KEY (domain, request_id)
-    )
-"""
-_PROOF_INDEX = """
-    CREATE INDEX IF NOT EXISTS reserved_proofs
-    ON reservations (issuer, jti, proof_digest)
-"""
-_CONFLICT = """
-    SELECT 1 FROM reservations
-    GROUP BY issuer, jti HAVING COUNT(DISTINCT proof_digest) > 1
-"""
-# Two ranges, because != would read every reservation that shares the proof.
-_OTHER_PROOF = """
-    SELECT EXISTS (SELECT 1 FROM reservations
-                   WHERE issuer={issuer} AND jti={jti} AND proof_digest<{proof})
-        OR EXISTS (SELECT 1 FROM reservations
-                   WHERE issuer={issuer} AND jti={jti} AND proof_digest>{proof})
-"""
-_OTHER_PROOF_QUERY = _OTHER_PROOF.format(issuer="?1", jti="?2", proof="?3")
-# An earlier release looks for another proof in one domain only. Once the file is
-# upgraded, this holds its insertions to the same rule.
-_GUARD = f"""
-    CREATE TRIGGER one_proof_per_id BEFORE INSERT ON reservations
-    WHEN ({_OTHER_PROOF.format(issuer="NEW.issuer", jti="NEW.jti", proof="NEW.proof_digest")})
-    BEGIN SELECT RAISE(ABORT, 'one proof ID names two proofs'); END
-"""
 
 
 class _UnusableLedger(Exception):
@@ -90,32 +64,16 @@ class ReplayLedger:
                     record = find_issuance(db, issuer, proof_jti)
                     if record is None or record["reservation_digest"] != proof_digest:
                         raise _UnusableLedger("the proof was not issued with this file")
-                previous = db.execute(
-                    "SELECT request_digest, proof_digest FROM reservations WHERE domain=? AND request_id=?",
-                    (replay_domain, request_id),
-                ).fetchone()
-                if previous is not None:
-                    return (
-                        "RB_REPLAY"
-                        if previous == (request_digest, proof_digest)
-                        else "RB_COLLISION"
-                    )
-                if db.execute(
-                    _OTHER_PROOF_QUERY, (issuer, proof_jti, proof_digest)
-                ).fetchone()[0]:
-                    return "RB_JTI_COLLISION"
-                db.execute(
-                    "INSERT INTO reservations VALUES (?, ?, ?, ?, ?, ?)",
-                    (
-                        replay_domain,
-                        request_id,
-                        request_digest,
-                        proof_digest,
-                        issuer,
-                        proof_jti,
-                    ),
+                reason = reserve(
+                    db,
+                    replay_domain=replay_domain,
+                    request_id=request_id,
+                    request_digest=request_digest,
+                    proof_digest=proof_digest,
+                    issuer=issuer,
+                    proof_jti=proof_jti,
                 )
-            return "RB_BOUND"
+            return reason
         except _UnusableLedger as error:
             _LOG.error("replay ledger is unusable: %s", error)
             return "RB_REPLAY_STATE"
@@ -128,20 +86,20 @@ class ReplayLedger:
         """Create the table, or upgrade it, inside the caller's transaction."""
         names = {name for (name,) in db.execute("SELECT name FROM sqlite_master")}
         guarded = "one_proof_per_id" in names
-        if "reservations" in names and not guarded and db.execute(_CONFLICT).fetchone():
+        if "reservations" in names and not guarded and db.execute(CONFLICT).fetchone():
             raise _UnusableLedger("one proof ID names two proofs")
         indexes = db.execute("PRAGMA index_list(reservations)").fetchall()
         # Earlier releases allowed one request for each proof ID in a domain.
         earlier = any(origin == "u" for _, _, _, origin, _ in indexes)
         if earlier:
             db.execute("ALTER TABLE reservations RENAME TO earlier_reservations")
-        db.execute(_RESERVATIONS)
+        db.execute(RESERVATIONS)
         if earlier:
             db.execute("INSERT INTO reservations SELECT * FROM earlier_reservations")
             db.execute("DROP TABLE earlier_reservations")
-        db.execute(_PROOF_INDEX)
+        db.execute(PROOF_INDEX)
         if not guarded:
-            db.execute(_GUARD)
+            db.execute(GUARD)
 
 
 def _is_current(result, now):

@@ -90,7 +90,15 @@ _POLICY = _Kind(
     "The action does not meet this zone's requirements",
     "Check the request and its evidence, then request a new evaluation.",
 )
+_NO_ORACLE = _Kind(
+    503,
+    "ORACLE_UNAVAILABLE",
+    "The zone's Oracle gives no current answer",
+    "Send the action again later, with a new request ID.",
+)
 _KINDS = {
+    "ORACLE_UNAVAILABLE": _NO_ORACLE,
+    "FACTS_TOO_OLD": _NO_ORACLE,
     "RB_GATE": _SOVEREIGNTY,
     "SOVEREIGNTY_CONSTRAINT": _SOVEREIGNTY,
     "SOVEREIGNTY_UNDETERMINED": _SOVEREIGNTY,

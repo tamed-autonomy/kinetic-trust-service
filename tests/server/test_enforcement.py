@@ -1,0 +1,884 @@
+"""The enforcement point: one write for each permitted request, and no other."""
+
+import asyncio
+import base64
+import hashlib
+import json
+import subprocess
+import sys
+import threading
+import unittest
+import unittest.mock
+from pathlib import Path
+from types import SimpleNamespace
+
+import rfc8785
+
+from kinetic_trust_service.server.common.refusal import Refusal
+from kinetic_trust_service.server.enforcement import gate
+from kinetic_trust_service.server.enforcement.attempt import read_attempt
+from kinetic_trust_service.server.enforcement.case import Case
+
+from .crashing import ENDED, MOMENTS
+from .enforcing import EVIDENCE, FACTS, TEXT, EnforcingCase, silent
+from .oracle import OPERATOR, OTHER, crisis, digest, registration
+from .test_oracle_measuring import CRISIS
+from .test_rules import changed
+from .zone import AGENT, REPORT, zone_rules
+
+INVALID = 401, "INVALID_TRUST_PROOF"
+POLICY = 403, "POLICY_VIOLATION"
+SILENT = 503, "ORACLE_UNAVAILABLE"
+
+
+def claimed(proof):
+    """Return what a proof says about its agent."""
+    body = proof["jws"].split(".")[1]
+    raw = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
+    return json.loads(raw)["ktp"]
+
+
+class Permitting(EnforcingCase):
+    def test_it_writes_once_and_says_so(self):
+        answer = self.send()
+        (record,) = self.decisions()
+        self.assertEqual(answer.status, 200)
+        self.assertEqual(
+            answer.found,
+            {
+                "request_id": "request-1",
+                "decision_id": record["record_id"],
+                "outcome": "written",
+            },
+        )
+        rows = self.select("SELECT * FROM reports")
+        text = '{"text":"All programs are running."}'
+        self.assertEqual(
+            rows,
+            [
+                (
+                    1,
+                    self.rules.replay_domain,
+                    "request-1",
+                    AGENT,
+                    "urn:ktp:resource:reports",
+                    text,
+                    self.now // 1000,
+                    record["record_id"],
+                )
+            ],
+        )
+
+    def test_the_record_says_what_the_decision_rests_on(self):
+        self.pass_time(1, anomaly=33)
+        self.send()
+        (record,) = self.decisions()
+        self.assertEqual(record["agent_id"], AGENT)
+        self.assertEqual(record["action"], REPORT)
+        self.assertEqual(record["resource"], "urn:ktp:resource:reports")
+        self.assertEqual(record["reason"], "NATIVE_PREREQUISITES_VALID")
+        self.assertEqual(record["supervision"], "stable")
+        self.assertEqual(record["timestamp"], self.at())
+        content = record["content"]
+        self.assertEqual(content["outcome"], "written")
+        self.assertEqual(content["request_id"], "request-1")
+        self.assertEqual(content["replay_domain"], self.rules.replay_domain)
+        self.assertEqual(content["proof_id"], self.proof["proof_id"])
+        self.assertIsNone(content["proof_reason"])
+        self.assertEqual(content["action_risk"], 20)
+        self.assertEqual(content["e_trust"], claimed(self.proof)["e_trust"])
+        self.assertLess(content["live_e_trust"], content["e_trust"])
+        self.assertIs(content["hibernating"], False)
+        self.assertEqual(content["facts_taken_at"], self.at())
+        reading = content["evidence"]["readings"]["anomaly"]
+        self.assertEqual(reading["world.security.anomaly_score"]["raw"], 33)
+        geometry = content["geometry"]
+        self.assertEqual(geometry["decision_id"], record["record_id"])
+        self.assertEqual(geometry["result"]["supervision"], "stable")
+        ceilings = [{"magnitude": "max_bytes", "max": 1000}]
+        self.assertEqual(content["constraints"]["ceilings"], ceilings)
+        # KTP-AUDIT wants the whole decision about readiness, and what it rests on.
+        self.assertEqual(
+            set(content["readiness"]), {"request", "state", "attestation", "decision"}
+        )
+
+    def test_the_record_names_what_was_shown_and_what_was_not_checked(self):
+        self.send()
+        (record,) = self.decisions()
+        content = record["content"]
+        proof = hashlib.sha256(self.proof["jws"].encode()).hexdigest()
+        self.assertEqual(content["proof_digest"], f"sha256:{proof}")
+        said = content["readiness"]["decision"]
+        self.assertEqual(said["proof_digest"], content["proof_digest"])
+        # The guide says from where each member comes.
+        classifier = hashlib.sha256(self.rules.policy.classifier).hexdigest()
+        asked = rfc8785.dumps(
+            {
+                "version": "request-binding-v1",
+                "actor": AGENT,
+                "subject": AGENT,
+                "operation": REPORT,
+                "resource": "urn:ktp:resource:reports",
+                "demand": {"unit": "urn:ktp:unit:action-risk-points", "value": 20},
+                "parameters": TEXT,
+                "request_id": "request-1",
+                "audience": self.rules.audience,
+                "replay_domain": self.rules.replay_domain,
+                "classification_profile": {
+                    "id": "urn:ktp:profile:zone:test:classifier",
+                    "digest": f"sha256:{classifier}",
+                },
+            }
+        )
+        request = hashlib.sha256(asked).hexdigest()
+        self.assertEqual(content["request_digest"], f"sha256:{request}")
+        self.assertEqual(content["expires_at"], self.proof["expires_at"][:19] + ".000Z")
+        reading = content["live_reading"]["capacity"]
+        self.assertEqual((reading["A"], reading["E"]), (20, content["live_e_trust"]))
+        self.assertEqual(content["settings_missing"], [])
+        self.assertIn("supervision", content["checks_not_installed"])
+        # Only somebody whom a refusal affects needs to know whom to ask.
+        self.assertEqual(content["review_routes"], [])
+
+    def test_the_history_of_the_agent_is_named_by_its_digest(self):
+        """The Oracle recorded it once. It can have hundreds of acts."""
+        self.send()
+        (record,) = self.decisions()
+        agent = record["content"]["evidence"]["agent"]
+        self.assertRegex(agent, "^sha256:[0-9a-f]{64}$")
+
+    def test_a_request_uses_its_name_up(self):
+        self.send()
+        self.assertEqual(self.reserved(), ["request-1"])
+
+    def test_a_proof_serves_several_requests(self):
+        for number in range(3):
+            answer = self.send(request_id=f"request-{number}")
+            self.assertEqual(answer.status, 200)
+        self.assertEqual(len(self.written()), 3)
+        # What a proof rests on does not change. The facts do.
+        self.assertEqual(self.oracle.asked, [EVIDENCE, FACTS, FACTS, FACTS])
+
+    def test_nothing_is_kept_about_a_proof_that_has_ended(self):
+        self.send()
+        self.assertEqual(len(self.gate._behind), 1)
+        self.pass_time(9)
+        self.proof = self.issue()
+        self.send(request_id="request-2")
+        self.assertEqual(len(self.gate._behind), 1)
+
+    def test_all_is_stored_or_nothing(self):
+        def fail(db, record):
+            raise OSError("the disk is full")
+
+        self.start(put=fail)
+        with self.assertRaises(OSError):
+            self.send()
+        self.assertEqual((self.written(), self.reserved()), ([], []))
+        self.start()
+        self.assertEqual(self.send().status, 200)
+
+
+class Asking(EnforcingCase):
+    """What the request itself says."""
+
+    def test_no_proof(self):
+        for name, request in (
+            ("none", self.without("x-trust-proof")),
+            ("empty", self.request(headers={"x-trust-proof": ""})),
+        ):
+            with self.subTest(name=name):
+                answer, record = self.denied(
+                    "PROOF_MISSING", 401, "MISSING_TRUST_PROOF", request
+                )
+                self.assertEqual(answer.headers["X-KTP-Veto"], "true")
+                self.assertEqual(answer.found["request_id"], "request-1")
+                self.assertEqual(record["agent_id"], AGENT)
+                self.assertEqual(record["action"], REPORT)
+        self.assertEqual(self.oracle.asked, [])
+
+    def test_no_proof_comes_first(self):
+        """Whoever has none hears that, whatever else is wrong."""
+        for changes in (
+            {"path": "/none"},
+            {"method": "DELETE", "body": b""},
+            {"body": b"[]"},
+            {"caller": SimpleNamespace(kind="operator", ktp_id=OPERATOR)},
+        ):
+            with self.subTest(changes=changes):
+                request = self.without("x-trust-proof", **changes)
+                self.denied("PROOF_MISSING", 401, "MISSING_TRUST_PROOF", request)
+        request = self.request(headers={})
+        self.denied("PROOF_MISSING", 401, "MISSING_TRUST_PROOF", request)
+
+    def test_only_an_agent_can_act(self):
+        for kind in ("operator", "auditor", "sensor", "oracle", "recorder", "pep"):
+            with self.subTest(kind=kind):
+                name = f"{kind}:zone:test:somebody"
+                caller = SimpleNamespace(kind=kind, ktp_id=name)
+                _, record = self.denied("CALLER_NOT_AGENT", *POLICY, caller=caller)
+                self.assertEqual(record["agent_id"], name)
+        self.assertEqual(self.oracle.asked, [])
+
+    def test_what_nobody_declared(self):
+        for name, changes, action in (
+            ("path", {"path": "/reports/2025"}, "PUT /reports/2025"),
+            ("method", {"method": "POST"}, "POST /reports/2026"),
+            ("nothing", {"method": "GET", "body": b""}, "GET /reports/2026"),
+            ("odd", {"path": "/reports//2026"}, "PUT /reports//2026"),
+            ("up", {"path": "/x/../reports/2026"}, "PUT /x/../reports/2026"),
+            ("encoded", {"path": "/reports/%32026"}, "PUT /reports/%32026"),
+            ("query", {"query": {"to": "2027"}}, "PUT /reports/2026"),
+            ("text", {"body": b'{"text":"x"}'}, "PUT /reports/2026"),
+            ("more", {"body": b'{"text":"x","y":1}'}, "PUT /reports/2026"),
+            ("letters", {"path": "/\xe9\n\x7f"}, "PUT /%E9%0A%7F"),
+            ("long", {"path": "/" + "a" * 5000}, "PUT /" + "a" * 195),
+        ):
+            with self.subTest(name=name):
+                answer, record = self.denied("ACTION_UNDECLARED", *POLICY, **changes)
+                self.assertEqual(record["action"], action)
+                self.assertIsNone(record["resource"])
+                self.assertEqual(answer.found["request_id"], "request-1")
+        self.assertEqual(self.oracle.asked, [])
+
+    def test_a_request_needs_a_name_of_its_own(self):
+        """Otherwise nobody could tell a repetition from a second request."""
+        for name, request in (
+            ("none", self.without("x-ktp-request-id")),
+            # The web server gives a new name to a request without a harmless one.
+            ("odd", self.request(request_id="other", headers=self.odd("a b"))),
+            ("empty", self.request(request_id="other", headers=self.odd(""))),
+        ):
+            with self.subTest(name=name):
+                with self.assertRaises(Refusal) as caught:
+                    self.send(request)
+                refusal = caught.exception
+                self.assertEqual((refusal.status, refusal.code), (400, "BAD_REQUEST"))
+                self.assertIn("X-KTP-Request-ID", refusal.message)
+        self.assertEqual((self.decisions(), self.oracle.asked), ([], []))
+
+    def odd(self, name):
+        return {"x-trust-proof": self.proof["jws"], "x-ktp-request-id": name}
+
+    def test_a_body_that_cannot_be_read(self):
+        for body in (b"[]", b"{", b'{"text":"a","text":"b"}'):
+            with self.subTest(body=body), self.assertRaises(Refusal) as caught:
+                self.send(body=body)
+            self.assertEqual(caught.exception.status, 400)
+        self.assertEqual((self.decisions(), self.oracle.asked), ([], []))
+
+    def test_every_attempt_is_recorded_with_what_is_known(self):
+        _, record = self.denied("ACTION_UNDECLARED", *POLICY, path="/none")
+        content = record["content"]
+        for name in ("e_trust", "live_e_trust", "hibernating", "geometry", "evidence"):
+            self.assertIsNone(content[name])
+        self.assertEqual(content["proof_id"], self.proof["proof_id"])
+
+
+class Proving(EnforcingCase):
+    """What is wrong with a proof. The caller hears only that it is invalid."""
+
+    def with_proof(self, proof):
+        headers = {"x-trust-proof": proof, "x-ktp-request-id": "request-1"}
+        return self.request(headers=headers)
+
+    @staticmethod
+    def claims(jws, **changes):
+        """Return a proof with other claims and the old signature."""
+        head, body, signature = jws.split(".")
+        found = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        raw = base64.urlsafe_b64encode(rfc8785.dumps({**found, **changes}))
+        return ".".join((head, raw.rstrip(b"=").decode(), signature))
+
+    def test_a_proof_that_cannot_be_read(self):
+        good = self.proof["jws"]
+        for name, proof in (
+            ("words", "no proof"),
+            ("two", ".".join(good.split(".")[:2])),
+            ("four", good + ".x"),
+            ("letters", "a.%.b"),
+            ("letters too many", good.replace(".", ".%%%%", 1)),
+            ("list", "a." + base64.urlsafe_b64encode(b"[1]").decode() + ".b"),
+            ("no name", self.claims(good, jti=5)),
+            ("a path", self.claims(good, jti="../facts")),
+            ("a query", self.claims(good, jti="a?b=c")),
+            ("dots", self.claims(good, jti="..")),
+        ):
+            with self.subTest(name=name):
+                _, record = self.denied(
+                    "PROOF_UNREADABLE", *INVALID, self.with_proof(proof)
+                )
+                self.assertIsNone(record["content"]["proof_id"])
+        self.assertEqual(self.oracle.asked, [])
+
+    def refused_proof(self, reason, request=None):
+        """The proof itself is wrong, so the request keeps its name for a good one."""
+        _, record = self.denied("RB_PROOF", *INVALID, request)
+        self.assertEqual(record["content"]["proof_reason"], reason)
+        self.assertEqual(self.reserved(), [])
+        self.assertNotIn(FACTS, self.oracle.asked)
+
+    def test_nothing_is_kept_about_a_wrong_proof(self):
+        """Or anybody could fill the memory."""
+        wrong = self.claims(self.proof["jws"], sub=OTHER)
+        for _ in range(2):
+            self.refused_proof("TP_SIGNATURE", self.with_proof(wrong))
+        self.assertEqual(self.oracle.asked, [EVIDENCE, EVIDENCE])
+
+    def test_a_changed_proof(self):
+        proof = self.claims(self.proof["jws"], sub=OTHER)
+        self.refused_proof("TP_SIGNATURE", self.with_proof(proof))
+
+    def test_the_proof_of_another_agent(self):
+        caller = SimpleNamespace(kind="agent", ktp_id=OTHER)
+        self.refused_proof("TP_INVARIANT", self.request(caller=caller))
+
+    def test_a_proof_that_has_ended(self):
+        self.pass_time(8)
+        self.refused_proof("TP_TIME")
+
+    def test_a_revoked_proof(self):
+        self.proofs.revoke(self.proof["proof_id"], by=OPERATOR)
+        self.refused_proof("TP_PROOF_REVOKED")
+
+    def test_a_revoked_key(self):
+        kid = self.keys.current("trust-proof").kid
+        self.keys.revoke(kid, "key_compromise", by=OPERATOR)
+        self.refused_proof("TP_KEY_REVOKED")
+
+    def test_a_proof_that_the_oracle_does_not_know(self):
+        """Its key is right. So the Oracle lost its database, or worse."""
+        with self.store.write() as db:
+            db.execute("DELETE FROM proofs")
+        self.denied("PROOF_UNKNOWN", *INVALID)
+        self.assertEqual(self.reserved(), [])
+
+
+class Living(EnforcingCase):
+    """What changed since the proof was issued counts, whatever the proof says."""
+
+    def test_a_veto(self):
+        self.answer("veto")
+        answer, record = self.denied(
+            "SOVEREIGNTY_CONSTRAINT", 403, "SOVEREIGNTY_CONSTRAINT"
+        )
+        self.assertEqual(answer.headers["X-KTP-Veto-Type"], "sovereignty")
+        content = record["content"]
+        self.assertIs(content["soul_clear"], False)
+        (constraint,) = content["soul_constraints"]
+        self.assertEqual(
+            [constraint[name] for name in ("framework", "state")],
+            ["example-registry", "veto"],
+        )
+        self.assertEqual([r["class"] for r in content["review_routes"]], ["customer"])
+        self.assertIs(answer.found["details"]["soul_clear"], False)
+
+    def test_a_veto_comes_before_everything_else(self):
+        """Even if the test of the action ended and the agent sleeps."""
+        self.suspend_test()
+        self.enter_breach(AGENT)
+        self.pass_time(1, **CRISIS)
+        self.answer("veto")
+        self.denied("SOVEREIGNTY_CONSTRAINT", 403, "SOVEREIGNTY_CONSTRAINT")
+
+    def test_a_breach(self):
+        self.enter_breach(AGENT)
+        _, record = self.denied("REPAIR_UNRECONCILED", *POLICY)
+        self.assertEqual(len(record["content"]["evidence"]["breaches"]), 1)
+
+    def test_a_low_score(self):
+        self.pass_time(1, **CRISIS)
+        # KTP-CORE 6.7 asks for enough trust first, and for the tier after that.
+        _, record = self.denied("TRUST_INSUFFICIENT", 403, "TRUST_INSUFFICIENT")
+        content = record["content"]
+        self.assertIs(content["hibernating"], True)
+        self.assertLess(content["live_e_trust"], 22)
+
+    def test_an_agent_that_is_still_asleep(self):
+        self.pass_time(1, **CRISIS)
+        self.denied("TRUST_INSUFFICIENT", 403, "TRUST_INSUFFICIENT")
+        self.pass_time(1)
+        _, record = self.denied(
+            "SOFTWARE_HIBERNATING", 403, "TIER_RESTRICTION", request_id="request-2"
+        )
+        self.assertGreater(record["content"]["live_e_trust"], 24)
+
+    def test_no_test_of_the_action_counts_any_more(self):
+        self.suspend_test()
+        _, record = self.denied("READINESS_UNAVAILABLE", *POLICY)
+        # KTP-AUDIT: the absence of a readiness decision is recorded, with a reason.
+        self.assertIsNone(record["content"]["readiness"])
+
+    def test_a_proof_that_is_revoked_later(self):
+        self.send()
+        self.proofs.revoke(self.proof["proof_id"], by=OPERATOR)
+        _, record = self.denied("RB_PROOF", *INVALID, request_id="request-2")
+        self.assertEqual(record["content"]["proof_reason"], "TP_PROOF_REVOKED")
+        self.assertEqual(self.reserved(), ["request-1"])
+
+    def test_a_key_that_is_revoked_later(self):
+        self.send()
+        kid = self.keys.current("trust-proof").kid
+        self.keys.revoke(kid, "key_compromise", by=OPERATOR)
+        _, record = self.denied("RB_PROOF", *INVALID, request_id="request-2")
+        self.assertEqual(record["content"]["proof_reason"], "TP_KEY_REVOKED")
+
+    def test_the_agent_is_gone(self):
+        self.send()
+        self.knowledge.agents.remove(AGENT, by=OPERATOR)
+        self.denied("PROOF_UNKNOWN", *INVALID, request_id="request-2")
+
+    def test_nobody_trusts_the_clock(self):
+        self.send()
+        self.clock.healthy = False
+        self.denied("RB_PROOF", *INVALID, request_id="request-2")
+
+    # It reads the clock before each of its two steps, and before it acts.
+    LAST = (4,)
+
+    def change_clock(self, *numbers, later=0, healthy=True):
+        """Change these readings of the enforcement point's clock."""
+        usual, readings = self.clock, []
+
+        def read():
+            readings.append(1)
+            found = usual.read()
+            if len(readings) not in numbers:
+                return found
+            return SimpleNamespace(time=found.time + later, healthy=healthy)
+
+        self.start(clock=SimpleNamespace(read=read, milliseconds=usual.milliseconds))
+        return readings
+
+    def test_the_clock_fails_at_any_step(self):
+        for number, asked in ((2, [EVIDENCE]), (3, [EVIDENCE, FACTS])):
+            with self.subTest(reading=number):
+                self.change_clock(number, healthy=False)
+                name = f"request-{number}"
+                _, record = self.denied("RB_PROOF", *INVALID, request_id=name)
+                self.assertEqual(record["content"]["proof_reason"], "TP_TIME")
+                self.assertEqual(self.oracle.asked, asked)
+
+    def test_the_clock_fails_in_the_last_moment(self):
+        for last in self.LAST:
+            with self.subTest(reading=last):
+                readings = self.change_clock(last, healthy=False)
+                name = f"request-{last}"
+                _, record = self.denied("CLOCK_UNTRUSTED", *POLICY, request_id=name)
+                self.assertEqual(len(readings), max(self.LAST))
+                self.assertGreater(record["content"]["live_e_trust"], 22)
+
+    def test_the_decision_ends_in_the_last_moment(self):
+        for last in self.LAST:
+            with self.subTest(reading=last):
+                self.change_clock(last, later=7)
+                self.assertEqual(self.send(request_id=f"in-time-{last}").status, 200)
+                self.change_clock(last, later=8)
+                name = f"too-late-{last}"
+                self.denied("NATIVE_EVALUATION_EXPIRED", *POLICY, request_id=name)
+
+    def test_every_refusal_by_the_facts_uses_the_request_up(self):
+        self.suspend_test()
+        self.denied("READINESS_UNAVAILABLE", *POLICY)
+        self.assertEqual(self.reserved(), ["request-1"])
+        self.assess()
+        self.denied("RB_REPLAY", *POLICY)
+
+
+class Repeating(EnforcingCase):
+    def test_the_same_request(self):
+        self.send()
+        self.denied("RB_REPLAY", *POLICY)
+
+    def test_the_same_request_after_a_restart(self):
+        self.send()
+        self.start()
+        self.denied("RB_REPLAY", *POLICY)
+
+    def test_the_same_name_with_another_proof(self):
+        self.send()
+        self.pass_time(1)
+        self.proof = self.issue()
+        self.denied("RB_COLLISION", *POLICY)
+
+    def test_the_same_name_from_another_agent(self):
+        """A name counts in the whole zone, so nobody can take that of another."""
+        self.register_other()
+        self.send()
+        self.proof = self.issue(OTHER)
+        caller = SimpleNamespace(kind="agent", ktp_id=OTHER)
+        self.denied("RB_COLLISION", *POLICY, caller=caller)
+
+    def register_other(self):
+        history = [crisis(number) for number in range(500)]
+        self.knowledge.agents.register(
+            registration(
+                agent_id=OTHER, lineage_id="lineage-2", resilience_history=history
+            ),
+            by=OPERATOR,
+        )
+        self.assess(agent_id=OTHER)
+
+    def test_one_name_for_two_proofs(self):
+        """One of them is a forgery, and nobody can tell which."""
+        with self.pep_store.write() as db:
+            db.execute(
+                "INSERT INTO reservations VALUES (?, 'request-0', ?, ?, ?, ?)",
+                (
+                    self.rules.replay_domain,
+                    digest(1),
+                    digest(2),
+                    self.rules.issuer,
+                    self.proof["proof_id"],
+                ),
+            )
+        self.denied("RB_JTI_COLLISION", *POLICY)
+
+    def test_the_answer_does_not_say_that_the_name_was_used(self):
+        self.send()
+        answer, _ = self.denied("RB_REPLAY", *POLICY)
+        self.assertNotIn("replay", json.dumps(answer.found).lower())
+
+
+class Waiting(EnforcingCase):
+    """Facts count for a tenth of a second, from the moment of the question."""
+
+    def later(self, seconds, what=FACTS, times=99):
+        def wait(asked):
+            if asked == what and self.oracle.asked.count(what) <= times:
+                self.steady += seconds
+
+        return wait
+
+    def test_facts_of_a_tenth_of_a_second(self):
+        self.oracle.after = self.later(0.1)
+        self.assertEqual(self.send().status, 200)
+
+    def test_older_facts_are_asked_for_again(self):
+        self.oracle.after = self.later(0.101, times=2)
+        self.assertEqual(self.send().status, 200)
+        self.assertEqual(self.oracle.asked, [EVIDENCE, FACTS, FACTS, FACTS])
+        # Only the last try left anything behind.
+        self.assertEqual(self.written(), ["request-1"])
+        self.assertEqual(len(self.decisions()), 1)
+
+    def test_facts_that_are_always_too_old(self):
+        self.oracle.after = self.later(0.101)
+        answer, _ = self.denied("FACTS_TOO_OLD", *SILENT)
+        self.assertEqual(self.oracle.asked, [EVIDENCE, FACTS, FACTS, FACTS])
+        # Nothing was decided about this request.
+        self.assertEqual(self.reserved(), [])
+
+    def test_a_question_that_took_too_long(self):
+        """The Oracle can have read its facts at the start of that time."""
+        self.oracle.before = self.later(0.101)
+        self.denied("FACTS_TOO_OLD", *SILENT)
+
+    def test_the_wait_for_what_a_proof_rests_on_does_not_count(self):
+        self.oracle.after = self.later(0.5, what=EVIDENCE)
+        self.assertEqual(self.send().status, 200)
+
+    def test_a_decision_that_took_too_long(self):
+        """The first two looks at the clock come before the question."""
+
+        def read():
+            self.steady += 0.06
+            return self.clock.read()
+
+        milliseconds = self.clock.milliseconds
+        self.start(clock=SimpleNamespace(read=read, milliseconds=milliseconds))
+        self.denied("FACTS_TOO_OLD", *SILENT)
+
+    def test_a_refusal_needs_no_new_facts(self):
+        self.suspend_test()
+        self.oracle.after = self.later(0.101)
+        self.denied("READINESS_UNAVAILABLE", *POLICY)
+        self.assertEqual(self.oracle.asked, [EVIDENCE, FACTS])
+
+
+class Stopping(EnforcingCase):
+    """The Oracle takes something back while a request is on its way."""
+
+    def stop(self, *who, times=99):
+        """Stop when the Oracle has given its facts, but nothing was done yet."""
+
+        def act(what):
+            if what == FACTS and self.oracle.asked.count(FACTS) <= times:
+                self.gate._count_stop(*who)
+
+        return act
+
+    def test_facts_from_before_a_stop_do_not_count(self):
+        for who in ((None,), (AGENT,)):
+            with self.subTest(who=who):
+                self.start()
+                name = f"request-{who[0]}".replace(":", "-")
+                self.oracle.after = self.stop(*who, times=1)
+                self.assertEqual(self.send(request_id=name).status, 200)
+                self.assertEqual(self.oracle.asked, [EVIDENCE, FACTS, FACTS])
+
+    def test_a_stop_for_another_agent(self):
+        self.oracle.after = self.stop(OTHER)
+        self.assertEqual(self.send().status, 200)
+        self.assertEqual(self.oracle.asked, [EVIDENCE, FACTS])
+
+    def test_stops_without_end(self):
+        self.oracle.after = self.stop(None)
+        self.denied("FACTS_TOO_OLD", *SILENT)
+
+    def test_what_is_taken_back_after_the_facts(self):
+        """The change comes first, then its stop, as the Oracle does it."""
+        for name, change, reason, error in (
+            (
+                "proof",
+                lambda: self.proofs.revoke(self.proof["proof_id"], by=OPERATOR),
+                "RB_PROOF",
+                INVALID,
+            ),
+            (
+                "veto",
+                lambda: self.answer("veto"),
+                "SOVEREIGNTY_CONSTRAINT",
+                (403, "SOVEREIGNTY_CONSTRAINT"),
+            ),
+            (
+                "breach",
+                lambda: self.enter_breach(AGENT),
+                "REPAIR_UNRECONCILED",
+                POLICY,
+            ),
+        ):
+            with self.subTest(name=name):
+                self.setUp()
+
+                def act(what, change=change):
+                    if what == FACTS and self.oracle.asked.count(FACTS) == 1:
+                        change()
+                        self.gate._count_stop(None)
+
+                self.oracle.after = act
+                self.denied(reason, *error)
+
+    def test_a_stop_waits_for_the_action_that_is_being_done(self):
+        """After the answer to a stop, nothing is done with facts from before."""
+        events, inside, go_on = [], threading.Event(), threading.Event()
+
+        def put(db, record):
+            inside.set()
+            go_on.wait(5)
+            events.append("done")
+            self.put(db, record)
+
+        self.start(put=put)
+
+        async def both():
+            acting = asyncio.create_task(self.gate.enforce(self.request()))
+            await asyncio.to_thread(inside.wait, 5)
+            stopping = asyncio.create_task(self.gate.stop(AGENT))
+            stopping.add_done_callback(lambda _: events.append("stopped"))
+            await asyncio.sleep(0.05)
+            self.assertEqual(events, [])
+            go_on.set()
+            await asyncio.gather(acting, stopping)
+
+        asyncio.run(both())
+        self.assertEqual(events, ["done", "stopped"])
+
+
+class Silent(EnforcingCase):
+    """Without the Oracle nothing is permitted."""
+
+    def test_no_answer(self):
+        for what in (EVIDENCE, FACTS):
+            with self.subTest(what=what):
+                self.start()
+
+                def before(asked, what=what):
+                    if asked == what:
+                        silent(what)
+
+                self.oracle.before = before
+                answer, _ = self.denied("ORACLE_UNAVAILABLE", *SILENT)
+                self.assertEqual(self.reserved(), [])
+
+    def test_an_answer_that_is_an_error(self):
+        for what in (EVIDENCE, FACTS):
+            for status in (400, 401, 403, 429, 500, 503):
+                with self.subTest(what=what, status=status):
+                    self.start()
+
+                    def before(asked, what=what, status=status):
+                        if asked == what:
+                            raise Refusal(status, "SOMETHING", "Something")
+
+                    self.oracle.before = before
+                    self.denied("ORACLE_UNAVAILABLE", *SILENT)
+
+    def test_an_answer_that_nobody_expects(self):
+        """It has an error in it. The action is refused, and that is recorded."""
+        for what, answer in (
+            (EVIDENCE, {}),
+            (FACTS, {}),
+            (FACTS, {"keys": {}, "proof": {"revoked": False}}),
+        ):
+            with self.subTest(what=what, answer=answer), self.assertLogs(level="ERROR"):
+                self.start()
+                self.oracle.change = lambda asked, usual, what=what, answer=answer: (
+                    answer if asked == what else usual
+                )
+                self.denied("EVALUATION_ERROR", *POLICY)
+
+    def test_it_comes_back(self):
+        self.oracle.before = silent
+        self.denied("ORACLE_UNAVAILABLE", *SILENT)
+        self.oracle.before = lambda what: None
+        self.assertEqual(self.send().status, 200)
+
+
+class Declaring(EnforcingCase):
+    """The operator declares other actions, or the same one with other numbers."""
+
+    def declare(self, rules, *actions):
+        """Start everything again with other rules."""
+        self.open(rules)
+        for action in actions or (REPORT,):
+            self.answer(operation=action)
+            self.assess(operation=action)
+        self.pass_time(1)
+        self.proof = self.issue()
+        self.start()
+
+    def test_the_proof_of_another_action(self):
+        other = {**zone_rules()["actions"][REPORT], "path": "/reports/2027"}
+        self.declare(changed("actions/urn:ktp:operation:next", other), REPORT)
+        self.denied("PROOF_FOR_ANOTHER_ACTION", *POLICY, path="/reports/2027")
+        self.assertEqual(self.send().status, 200)
+
+    def test_an_action_that_needs_a_person(self):
+        """Nobody can supervise anything here, so it is refused."""
+        self.declare(changed(f"actions/{REPORT}/demand", 33))
+        _, record = self.denied("SUPERVISION_POLICY_REQUIRED", *POLICY)
+        self.assertNotEqual(
+            record["content"]["geometry"]["result"]["supervision"], "stable"
+        )
+
+    def test_a_text_that_is_longer_than_permitted(self):
+        size = len(rfc8785.dumps(TEXT))
+        limit = f"actions/{REPORT}/limits/max_bytes"
+        self.declare(changed(limit, size))
+        self.assertEqual(self.send().status, 200)
+        self.declare(changed(limit, size - 1))
+        self.denied("CONSTRAINTS_EXCEEDED", *POLICY, request_id="request-2")
+
+    def test_what_a_permission_requires(self):
+        """Library permits it, and this program could not keep to the limits."""
+        found = Case(
+            self.rules, read_attempt(self.rules, self.request()), decision_id=""
+        )
+        known = {"magnitude": "max_bytes", "max": 1000}
+        for supervision, ceilings, reason in (
+            ("stable", [known], None),
+            ("assisted", [known], "SUPERVISION_UNAVAILABLE"),
+            ("stable", [], "CONSTRAINTS_UNSUPPORTED"),
+            (
+                "stable",
+                [known, {"magnitude": "rate", "max": 1}],
+                "CONSTRAINTS_UNSUPPORTED",
+            ),
+            ("stable", [{**known, "max": 1}], "CONSTRAINTS_EXCEEDED"),
+        ):
+            with self.subTest(supervision=supervision, ceilings=ceilings):
+                decision = SimpleNamespace(
+                    supervision=supervision,
+                    tightened_constraints_bytes=rfc8785.dumps({"ceilings": ceilings}),
+                )
+                self.assertEqual(found._unmet(decision), reason)
+
+
+class Ending(EnforcingCase):
+    """The program ends in the middle of a request, as if somebody had killed it."""
+
+    def end_after(self, moment):
+        self.start()
+        path = f"/v1/trust-proofs/{self.proof['proof_id']}/evidence"
+        answers = {
+            "evidence": asyncio.run(self.oracle.ask("GET", path)).json(),
+            "facts": self.ask(self.proof),
+        }
+        request = self.request()
+        given = {
+            **answers,
+            "now": self.now // 1000,
+            "store": str(self.pep_path),
+            "owner": self.pep,
+            "rules": self.rules_body,
+            "request": {
+                "agent": AGENT,
+                "method": request.method,
+                "path": request.path,
+                "headers": request.headers,
+                "body": TEXT,
+            },
+        }
+        self.pep_store.close()
+        file = self.pep_path.with_name("given.json")
+        file.write_text(json.dumps(given))
+        done = subprocess.run(
+            [sys.executable, "-m", "tests.server.crashing", str(file), moment],
+            cwd=Path(__file__).parents[2],
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+        self.assertEqual(done.returncode, ENDED, done.stderr.decode())
+        self.start()
+
+    def test_all_that_belongs_together_is_there_or_nothing(self):
+        for moment, is_done in MOMENTS.items():
+            with self.subTest(moment=moment):
+                self.doCleanups()
+                self.setUp()
+                self.end_after(moment)
+                left = self.written(), self.reserved(), len(self.decisions())
+                if is_done:
+                    self.assertEqual(left, (["request-1"], ["request-1"], 1))
+                    self.denied("RB_REPLAY", *POLICY)
+                else:
+                    self.assertEqual(left, ([], [], 0))
+                    self.assertEqual(self.send().status, 200)
+                self.assertEqual(self.written(), ["request-1"])
+
+
+class Together(EnforcingCase):
+    def at_once(self, *requests):
+        async def all_of_them():
+            return await asyncio.gather(
+                *(self.gate.enforce(request) for request in requests),
+                return_exceptions=True,
+            )
+
+        return asyncio.run(all_of_them())
+
+    def test_one_agent_has_one_request_at_a_time(self):
+        first, second = self.at_once(
+            self.request(), self.request(request_id="request-2")
+        )
+        self.assertEqual(first.status, 200)
+        self.assertIsInstance(second, Refusal)
+        self.assertEqual(second.status, 429)
+        self.assertEqual(self.written(), ["request-1"])
+
+    def test_an_agent_can_not_come_without_end(self):
+        with unittest.mock.patch.object(gate, "_REQUESTS", 3):
+            self.start()
+        request = self.without("x-trust-proof")
+        for _ in range(3):
+            self.assertEqual(self.send(request).status, 401)
+        with self.assertRaises(Refusal) as caught:
+            self.send(request)
+        self.assertEqual(caught.exception.status, 429)
+        self.assertEqual(len(self.decisions()), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

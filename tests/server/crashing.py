@@ -1,0 +1,99 @@
+"""An enforcement point that ends without any goodbye, at a moment that a test names.
+
+    python -m tests.server.crashing FILE MOMENT
+
+``FILE`` holds the request, the Oracle's answers and the time.
+"""
+
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import rfc8785
+
+from kinetic_trust_service.server.common.client import Reply
+from kinetic_trust_service.server.common.outbox import OUTBOX_TABLES
+from kinetic_trust_service.server.common.profiles import ZoneRules
+from kinetic_trust_service.server.common.records import pack_record
+from kinetic_trust_service.server.common.store import Store
+from kinetic_trust_service.server.common.web import Request
+from kinetic_trust_service.server.enforcement import case, gate
+
+__all__ = ["ENDED", "MOMENTS"]
+
+ENDED = 42
+# Whether the action is done if the program ends just after this.
+MOMENTS = {
+    "evidence": False,
+    "facts": False,
+    "reservation": False,
+    "effect": False,
+    "record": False,
+    "commit": True,
+}
+
+
+def _end_after(moment, wanted, function):
+    """Return ``function``, or one after which the program is gone."""
+    if moment != wanted:
+        return function
+
+    def last(*arguments, **more):
+        function(*arguments, **more)
+        os._exit(ENDED)
+
+    return last
+
+
+def _main(file, wanted):
+    given = json.loads(Path(file).read_text())
+    now = given["now"]
+
+    def put(db, record):
+        raw = pack_record(record)[1]
+        db.execute("INSERT INTO outbox (at, raw) VALUES (0, ?)", (raw,))
+
+    async def ask(method, path, value=None, **more):
+        what = "facts" if path == "/v1/facts" else "evidence"
+        reply = Reply(200, {}, rfc8785.dumps(given[what]))
+        if wanted == what:
+            os._exit(ENDED)
+        return reply
+
+    case.reserve = _end_after("reservation", wanted, case.reserve)
+    gate.write_report = _end_after("effect", wanted, gate.write_report)
+    # A slow computer must not change what this is about.
+    gate._FRESH_SECONDS = 60
+    upgrades = (OUTBOX_TABLES, gate.ENFORCEMENT_TABLES)
+    store = Store(Path(given["store"]), owner=given["owner"], upgrades=upgrades)
+    found = gate.Gate(
+        ZoneRules(given["rules"]),
+        store,
+        put=_end_after("record", wanted, put),
+        clock=SimpleNamespace(
+            read=lambda: SimpleNamespace(time=now, healthy=True),
+            milliseconds=lambda: now * 1000,
+        ),
+        oracle=ask,
+    )
+    found._settle = _end_after("commit", wanted, found._settle)
+    asked = given["request"]
+    request = Request(
+        caller=SimpleNamespace(kind="agent", ktp_id=asked["agent"]),
+        method=asked["method"],
+        path=asked["path"],
+        parts={},
+        query={},
+        headers=asked["headers"],
+        body=rfc8785.dumps(asked["body"]),
+        request_id=asked["headers"]["x-ktp-request-id"],
+        received_at=0,
+    )
+    asyncio.run(found.enforce(request))
+
+
+if __name__ == "__main__":
+    _main(*sys.argv[1:])

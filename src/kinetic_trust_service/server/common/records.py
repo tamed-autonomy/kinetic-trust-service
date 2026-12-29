@@ -18,6 +18,7 @@ __all__ = [
     "RECORD_TYPES",
     "SUPERVISION",
     "check_record",
+    "new_name",
     "new_record",
     "pack_record",
     "read_time",
@@ -72,9 +73,15 @@ def _prefix(record_type):
     return "dr-" if record_type == "authorization_decision" else "fr-"
 
 
+def new_name(record_type):
+    """Return a name that no other record has."""
+    return _prefix(record_type) + str(uuid.uuid4())
+
+
 def new_record(
     record_type,
     *,
+    name=None,
     at,
     content,
     agent_id=None,
@@ -84,9 +91,12 @@ def new_record(
     reason=None,
     carrier=None,
 ):
-    """Return a record with a new name. ``at`` counts milliseconds since 1970."""
+    """Return a record. ``at`` counts milliseconds since 1970.
+
+    Without a ``name``, it gets a new one.
+    """
     return {
-        "record_id": _prefix(record_type) + str(uuid.uuid4()),
+        "record_id": name or new_name(record_type),
         "record_type": record_type,
         "timestamp": write_time(at),
         "agent_id": agent_id,

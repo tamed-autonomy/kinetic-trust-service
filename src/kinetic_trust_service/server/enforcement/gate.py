@@ -1,0 +1,293 @@
+"""The gate that every request for an action has to pass.
+
+One request is decided after the other. The facts for it may be a moment old at most
+when the action is done, so nothing waits between them. A stop that this program has
+confirmed is known to every action that is done later.
+"""
+
+import asyncio
+import logging
+import time
+
+from ..common.client import CallFailed
+from ..common.decision import VALID
+from ..common.documents import read_object
+from ..common.records import new_name, new_record, write_time
+from ..common.refusal import Refusal
+from ..common.reply import refusal_reply
+from ..common.reservations import RESERVATION_TABLES
+from ..common.rules import ALGORITHM
+from ..common.sources import Evidence, digest_of
+from ..common.turns import Turns
+from ..common.web import Response, json_response
+from .attempt import read_attempt
+from .case import Case
+from .target import REPORT_TABLES, write_report
+
+__all__ = ["ENFORCEMENT_TABLES", "Gate"]
+
+ENFORCEMENT_TABLES = (*RESERVATION_TABLES, *REPORT_TABLES)
+
+_LOG = logging.getLogger(__name__)
+_DECISION = "authorization_decision"
+# KTP-ENFORCE: what a decision uses may be cached for so many seconds.
+_FRESH_SECONDS = 0.1
+_TRIES = 3
+# Facts that come later are too old in any case. A new connection needs longer.
+_LONGEST_WAIT = 1
+# This package's choice: how many requests of one agent are decided in ten seconds.
+_REQUESTS, _SECONDS = 200, 10
+
+
+class _TooOld(Exception):
+    """The facts are from too long ago, or something was taken away since then."""
+
+
+class _NoAnswer(Exception):
+    """The Oracle does not say what this program has to know."""
+
+
+def _end(behind):
+    return behind["basis"]["metadata"]["exp"]
+
+
+def _listed(names):
+    return None if names is None else list(names)
+
+
+def _read_or_none(raw):
+    return None if raw is None else read_object(raw)
+
+
+def _digest_of_proof(proof):
+    """Return a digest of what came as a proof, or None if there was none."""
+    return digest_of(proof.encode("ascii"), ALGORITHM) if proof else None
+
+
+class Gate:
+    """``oracle`` sends one question to the Oracle, as ``Client.ask`` does.
+
+    ``problems`` says what keeps this program from doing its work. With any, nothing
+    is decided, because the decision could not be recorded.
+    """
+
+    def __init__(
+        self,
+        rules,
+        store,
+        *,
+        put,
+        clock,
+        oracle,
+        problems=lambda: [],
+        steady=time.monotonic,
+    ):
+        self._rules = rules
+        self._store = store
+        self._put = put
+        self._clock = clock
+        self._oracle = oracle
+        self._problems = problems
+        self._steady = steady
+        self._turns = Turns(_REQUESTS, seconds=_SECONDS)
+        # What proofs rest on, until they end.
+        self._behind = {}
+        # How many stops there were for everybody, and for each agent.
+        self._stops = {None: 0}
+
+    async def stop(self, agent=None):
+        """Let no action be done with facts that this program has or waits for.
+
+        An action that is being done now is finished before this returns.
+        """
+        await asyncio.to_thread(self._count_stop, agent)
+
+    def _count_stop(self, agent):
+        # Actions are done under the same lock.
+        with self._store.write():
+            self._stops[agent] = self._stops.get(agent, 0) + 1
+
+    def _stops_for(self, agent):
+        return self._stops[None], self._stops.get(agent, 0)
+
+    async def enforce(self, request):
+        """Answer a request for an action. Do the action only if it is permitted."""
+        attempt = read_attempt(self._rules, request)
+        case = Case(self._rules, attempt, decision_id=new_name(_DECISION))
+        async with self._turns.take(attempt.agent):
+            if await asyncio.to_thread(self._problems):
+                raise Refusal(503, "UNAVAILABLE", "No action can be decided now")
+            decision = await self._decide(case)
+        if decision.reason != VALID:
+            status, headers, body = refusal_reply(decision, case.request_bytes)
+            return Response(status, body, headers=headers)
+        return json_response(
+            {
+                "request_id": attempt.request_id,
+                "decision_id": case.decision_id,
+                "outcome": "written",
+            }
+        )
+
+    async def _decide(self, case):
+        """Return the decision, which is recorded, and done if it permits that."""
+        if (reason := case.attempt.reason) is not None:
+            invalid = reason == "PROOF_UNREADABLE"
+            decision = case.refuse(reason, proof_is_invalid=invalid)
+            return await self._refuse(case, decision)
+        try:
+            behind = await self._ask_behind(case.attempt.proof_id)
+            refused = await asyncio.to_thread(self._prepare, case, behind)
+            if refused is not None:
+                return await self._refuse(case, refused)
+            for _ in range(_TRIES):
+                stops = self._stops_for(case.attempt.agent)
+                asked_at = self._steady()
+                facts = await self._ask_facts(case.attempt)
+                if facts is None:
+                    refused = case.refuse("PROOF_UNKNOWN", proof_is_invalid=True)
+                    return await self._refuse(case, refused)
+                try:
+                    return await asyncio.to_thread(
+                        self._settle, case, facts, stops, asked_at
+                    )
+                except _TooOld:
+                    continue
+        except _NoAnswer as error:
+            _LOG.warning("the Oracle does not answer: %s", error)
+            return await self._refuse(case, case.refuse("ORACLE_UNAVAILABLE"))
+        return await self._refuse(case, case.refuse("FACTS_TOO_OLD"))
+
+    async def _ask(self, *question, **more):
+        try:
+            return await self._oracle(*question, seconds=_LONGEST_WAIT, **more)
+        except CallFailed as error:
+            raise _NoAnswer(error) from None
+
+    def _read(self, reply):
+        if reply.status != 200:
+            raise _NoAnswer(f"it answers {reply.status}")
+        try:
+            return reply.json()
+        except CallFailed as error:
+            raise _NoAnswer(error) from None
+
+    async def _ask_behind(self, proof_id):
+        """Return what a proof rests on, which stays the same until it ends."""
+        now = self._clock.read().time
+        for name in [n for n, found in self._behind.items() if _end(found) <= now]:
+            del self._behind[name]
+        if proof_id in self._behind:
+            return self._behind[proof_id]
+        return self._read(
+            await self._ask("GET", f"/v1/trust-proofs/{proof_id}/evidence")
+        )
+
+    async def _ask_facts(self, attempt):
+        """Return the facts for one request, or None if its proof does not count."""
+        question = {
+            "agent_id": attempt.agent,
+            "operation": attempt.action.operation,
+            "request_id": attempt.request_id,
+            "proof_id": attempt.proof_id,
+        }
+        # To ask twice after a lost connection changes nothing.
+        reply = await self._ask("POST", "/v1/facts", question, again=True)
+        return None if reply.status == 404 else self._read(reply)
+
+    def _prepare(self, case, behind):
+        reading = self._clock.read()
+        refused = case.prepare(behind, now=reading.time, clock_healthy=reading.healthy)
+        if refused is None:
+            # Only of a proof that is right, or anybody could fill the memory.
+            self._behind[case.attempt.proof_id] = behind
+        return refused
+
+    def _settle(self, case, facts, stops, asked_at):
+        """Decide, do the action if that is permitted, and record it, all at once.
+
+        A refusal counts even if the facts for it are older. It permits nothing.
+        """
+        attempt = case.attempt
+        with self._store.write() as db:
+            if stops != self._stops_for(attempt.agent):
+                raise _TooOld
+            reading = self._clock.read()
+            decision = case.decide(
+                db, facts, now=reading.time, clock_healthy=reading.healthy
+            )
+            reading = self._clock.read()
+            if decision.reason == VALID:
+                if not reading.healthy:
+                    decision = decision.refuse("CLOCK_UNTRUSTED")
+                elif reading.time >= decision.expires_at:
+                    decision = decision.refuse("NATIVE_EVALUATION_EXPIRED")
+            if decision.reason == VALID:
+                if self._steady() - asked_at > _FRESH_SECONDS:
+                    raise _TooOld
+                write_report(
+                    db,
+                    attempt,
+                    replay_domain=self._rules.replay_domain,
+                    at=reading.time,
+                    decision_id=case.decision_id,
+                )
+            self._record(db, case, decision)
+        return decision
+
+    async def _refuse(self, case, decision):
+        """Record a refusal that no facts are needed for."""
+        await asyncio.to_thread(self._note, case, decision)
+        return decision
+
+    def _note(self, case, decision):
+        with self._store.write() as db:
+            self._record(db, case, decision)
+
+    def _record(self, db, case, decision):
+        account, action = decision.account, case.attempt.action
+        record = new_record(
+            _DECISION,
+            name=case.decision_id,
+            at=self._clock.milliseconds(),
+            agent_id=case.attempt.agent,
+            action=case.attempt.name,
+            resource=None if action is None else action.resource,
+            supervision=decision.supervision,
+            reason=decision.reason,
+            content=self._content(case, decision, account),
+        )
+        self._put(db, record)
+
+    def _content(self, case, decision, account):
+        """Say what the decision rests on. What was not established is null."""
+        association, facts = decision.association, case.facts
+        denied = decision.reason != VALID
+        request, proof = association.canonical_request_bytes, association.compact_proof
+        evidence = facts and Evidence(**facts["evidence"]).shortened(ALGORITHM)
+        return {
+            "outcome": "denied" if denied else "written",
+            "request_id": case.attempt.request_id,
+            "replay_domain": self._rules.replay_domain,
+            "proof_id": case.attempt.proof_id,
+            "proof_reason": association.proof_reason,
+            "expires_at": decision.expires_at
+            and write_time(decision.expires_at * 1000),
+            "request_digest": request and digest_of(request, ALGORITHM),
+            "proof_digest": _digest_of_proof(proof),
+            "action_risk": account.action_risk,
+            "e_trust": account.e_trust,
+            "live_e_trust": account.live_e_trust,
+            "hibernating": account.hibernating,
+            "soul_clear": account.soul_clear,
+            "soul_constraints": account.soul_constraints,
+            "review_routes": account.review_routes if denied else [],
+            "checks_not_installed": _listed(decision.checks_not_installed),
+            "settings_missing": _listed(decision.settings_missing),
+            "geometry": _read_or_none(decision.canonical_geometry_bytes),
+            "constraints": _read_or_none(decision.tightened_constraints_bytes),
+            "live_reading": _read_or_none(decision.live_reading_bytes),
+            "facts_taken_at": facts and facts["taken_at"],
+            "evidence": evidence,
+            "readiness": facts and facts["readiness"],
+        }

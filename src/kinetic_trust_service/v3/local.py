@@ -41,15 +41,21 @@ from kinetic_trust_library.v3.request_binding import digest_complete_proof
 from kinetic_trust_library.v3.soul import SoulGateState
 
 from kinetic_trust_service import Invocation, evaluate_invocation
+from kinetic_trust_service.server.common.account import (
+    Accounts,
+    classified_risk,
+    known,
+)
+from kinetic_trust_service.server.common.decision import VALID, decide, decide_error
+from kinetic_trust_service.server.common.proof_check import FULLY_VERIFIED
 from kinetic_trust_service.server.common.sources import (
     BreachUnknown,
+    LiveSources,
     ObligationsUnknown,
 )
 
-from .account import Accounts, classified_risk, known
 from .agents import AgentMemory, is_behind
 from .clock import Clock, SimulatedClock, SystemClock
-from .decision import VALID, decide, decide_error
 from .flight_recorder import FlightRecorder, IssuanceJournal, ProofIdReused
 from .oracle import LocalOracle
 from .providers import AFFECTED_OUTSIDE, install_sources
@@ -91,11 +97,6 @@ _SOUL_STOPS = {
 _PROOF_SECONDS = 8
 _EVALUATION_SECONDS = 6
 _PARTICIPATION_SECONDS = 5
-
-# Library's last stage of proof verification. A proof that reaches it passed every
-# check: signature, issuer, audience, time, schema and root. After that, only the
-# Soul gate that it carries can still refuse the action.
-_FULLY_VERIFIED = 8
 
 
 class IssuanceFailure(ValueError):
@@ -233,19 +234,6 @@ class PendingAction:
         )
 
 
-class _LiveSoftware:
-    """Keep the live reading of one evaluation. Library's result omits it."""
-
-    def __init__(self, software):
-        self._software = software
-        self.core = None
-
-    def assess(self, operation_bytes, *, evaluated_at):
-        reading = self._software.assess(operation_bytes, evaluated_at=evaluated_at)
-        self.core = reading[0]
-        return reading
-
-
 def _verified_claims(association, issued):
     """Return the proof's KTP claims, if this evaluation verified who signed them.
 
@@ -255,7 +243,7 @@ def _verified_claims(association, issued):
     verified = association.proof_verification
     if verified is None:
         return None
-    if verified.stage == _FULLY_VERIFIED:
+    if verified.stage == FULLY_VERIFIED:
         return json.loads(verified.authenticated_payload_bytes)["ktp"]
     if verified.reason == "TP_TIME" and association.compact_proof == issued.compact:
         return json.loads(issued.payload_bytes)["ktp"]
@@ -796,7 +784,7 @@ def _issue(
         except Exception:
             # The live reading can be the very thing that failed. It stays unknown.
             facts = account()
-        return decide_error(received, error, reason, facts)
+        return decide_error(received.compact_proof, error, reason, facts)
 
     def proof_is_invalid(association, reading):
         """Judge the proof itself, even if something else was refused before it."""
@@ -807,7 +795,7 @@ def _issue(
                 now=reading.time,
                 clock_healthy=reading.healthy,
             )
-        return verified is not None and verified.stage != _FULLY_VERIFIED
+        return verified is not None and verified.stage != FULLY_VERIFIED
 
     def hibernates(live, reading, *, accepted):
         """Count this reading, and tell whether the agent hibernates, if known."""
@@ -825,7 +813,7 @@ def _issue(
     def receive(received, signed_carrier=None, *, reserved=False):
         substituted = received != invocation or signed_carrier != carrier
         reserve = not substituted and not reserved
-        live = _LiveSoftware(software)
+        live = LiveSources(software)
         try:
             reading = clock.read()
             try:
