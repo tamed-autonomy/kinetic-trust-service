@@ -166,10 +166,21 @@ class Store:
                 self._db.execute(f"PRAGMA user_version = {number}")
 
     @contextmanager
-    def write(self):
-        """Lend the only connection that can write. All of it counts, or nothing."""
-        with self._lock, _transaction(self._db, "BEGIN IMMEDIATE") as db:
-            yield db
+    def write(self, *, wait=True):
+        """Lend the only connection that can write. All of it counts, or nothing.
+
+        Without ``wait``, this returns before the disk has it. Every reader sees it,
+        and it survives the end of the program. If the power fails, it can be gone.
+        """
+        with self._lock:
+            if not wait:
+                self._db.execute("PRAGMA synchronous = NORMAL")
+            try:
+                with _transaction(self._db, "BEGIN IMMEDIATE") as db:
+                    yield db
+            finally:
+                if not wait:
+                    self._db.execute("PRAGMA synchronous = FULL")
 
     @contextmanager
     def read(self):
