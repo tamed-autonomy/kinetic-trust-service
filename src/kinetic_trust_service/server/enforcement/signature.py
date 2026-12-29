@@ -31,7 +31,7 @@ class KeyInside:
         self.key = keys.current(GEOMETRY)
 
     def check(self):
-        """Raise if the key does not sign any more."""
+        """Raise if the key was revoked. Its dates are not looked at here."""
         self._keys.check_inside(self._db, self.key.kid)
 
     def sign(self, signing_input, **more):

@@ -7,7 +7,6 @@ facts that are only a moment old, inside of the transaction that does the action
 
 import json
 import logging
-from contextlib import suppress
 from types import SimpleNamespace
 
 import rfc8785
@@ -163,15 +162,13 @@ class Case:
         """Sign what the proof rests on, before the facts are asked for.
 
         This takes long, and facts count only for a moment. The signature is of use
-        if the decision lasts as long as the proof. If it cannot be made, ``sign``
-        tries again and says why.
+        if the decision lasts as long as the proof.
         """
         raw, ends = self._geometry.body_bytes, self.proof_ends
-        with suppress(Exception):
-            compact = self._sign(
-                raw, signer, ends=ends, now=now, clock_healthy=clock_healthy
-            )
-            self._ahead = (raw, signer.key.kid, ends), compact
+        compact = self._sign(
+            raw, signer, ends=ends, now=now, clock_healthy=clock_healthy
+        )
+        self._ahead = (raw, signer.key.kid, ends), compact
 
     def _sign(self, raw, signer, *, ends, now, clock_healthy):
         return sign_geometry(
@@ -194,9 +191,11 @@ class Case:
         if decision.expires_at is not None:
             ends = min(ends, decision.expires_at)
         try:
-            if self._ahead is not None:
+            if self._ahead is not None and clock_healthy:
                 signed, compact = self._ahead
-                if signed == (raw, signer.key.kid, ends):
+                key = signer.key
+                # Time has passed since then. What is over now is refused below.
+                if signed == (raw, key.kid, ends) and now < min(ends, key.not_after):
                     signer.check()
                     return compact
             return self._sign(
