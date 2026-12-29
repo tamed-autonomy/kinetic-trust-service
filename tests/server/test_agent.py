@@ -631,9 +631,13 @@ class Commanding(AgentCase):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
-            await arrived.wait()
-            process.send_signal(signal.SIGINT)
-            printed, said = await process.communicate()
+            ended = asyncio.create_task(process.communicate())
+            sent = asyncio.create_task(arrived.wait())
+            await asyncio.wait({ended, sent}, return_when=asyncio.FIRST_COMPLETED)
+            sent.cancel()
+            if process.returncode is None:
+                process.send_signal(signal.SIGINT)
+            printed, said = await ended
         self.assertEqual((process.returncode, printed), (3, b""), said)
         self.assertNotIn(b"Traceback", said)
         name = said.decode().split()[3]
