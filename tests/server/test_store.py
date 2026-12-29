@@ -237,6 +237,24 @@ class Transactions(StoreCase):
             self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone(), (1,))
             self.assertEqual(db.execute("PRAGMA secure_delete").fetchone(), (1,))
 
+    def test_a_write_that_does_not_wait_for_the_disk(self):
+        """Only this one. The next write waits again, whatever happened."""
+        for error in (None, ValueError):
+            with self.subTest(error=error):
+                try:
+                    with self.store.write(wait=False) as db:
+                        found = db.execute("PRAGMA synchronous").fetchone()
+                        db.execute("INSERT INTO note VALUES ('quick')")
+                        if error:
+                            raise error
+                except ValueError:
+                    pass
+                self.assertEqual(found, (1,))
+                self.test_every_write_reaches_the_disk()
+        with self.store.read() as db:
+            count = "SELECT count(*) FROM note WHERE text = 'quick'"
+            self.assertEqual(db.execute(count).fetchone(), (1,))
+
     def test_deleted_content_leaves_the_disk(self):
         """The log beside the file would keep it until somebody writes much more."""
         secret = "deleted content " * 20
