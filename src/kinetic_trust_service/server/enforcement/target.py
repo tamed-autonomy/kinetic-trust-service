@@ -4,7 +4,7 @@ It lies in the enforcement point's own database. So an effect, the end of the
 request's name and the record of the decision are stored together, or none of them.
 """
 
-__all__ = ["REPORT_TABLES", "size_of", "write_report"]
+__all__ = ["REPORT_TABLES", "find_report", "size_of", "write_report"]
 
 REPORT_TABLES = (
     """
@@ -20,6 +20,7 @@ REPORT_TABLES = (
         UNIQUE (replay_domain, request_id)
     )
     """,
+    "CREATE INDEX by_request ON reports (agent_id, request_id)",
 )
 
 
@@ -45,3 +46,16 @@ def write_report(db, attempt, *, replay_domain, at, decision_id):
             decision_id,
         ),
     )
+
+
+def find_report(db, *, agent, request_id):
+    """Return the decision by which this request was done, or None if it was not.
+
+    A new replay domain lets an agent use a name again. Then the last one counts.
+    """
+    found = db.execute(
+        """SELECT decision_id FROM reports WHERE agent_id = ? AND request_id = ?
+           ORDER BY number DESC LIMIT 1""",
+        (agent, request_id),
+    ).fetchone()
+    return found and found[0]

@@ -1,7 +1,8 @@
-"""How a command asks a program that runs, with the operator's own certificate."""
+"""How a command asks a program that runs, with the certificate of its user."""
 
 import asyncio
 import sys
+from pathlib import Path
 
 from .certificates import Identity, Revocations, component_id, read_authority
 from .command import Mistake, ask_passphrase
@@ -9,7 +10,7 @@ from .declaration import load_declaration, read_operator_key
 from .files import read_public
 from .sealed import load_secret
 
-__all__ = ["ask_program", "current_declaration", "day"]
+__all__ = ["ask_program", "asking_options", "current_declaration", "day", "join_zone"]
 
 _NOT_CONFIRMED = (
     "Warning: this counts, but the enforcement point has not confirmed it. "
@@ -30,11 +31,20 @@ def day(text, moment="00:00:00.000"):
     return text if "T" in text else f"{text}T{moment}Z"
 
 
-def ask_program(options, method, path, body=None):
-    """Return the answer of ``options.program``, or None if it has no content."""
-    # Only these commands need the server's extra packages.
-    from .client import CallFailed, Client
+def asking_options(command):
+    """Let a command say in which zone it asks, and as whom."""
+    command.add_argument("directory", type=Path, help="the zone's directory")
+    command.add_argument(
+        "--as",
+        dest="identity",
+        type=Path,
+        required=True,
+        help="your directory with secret, tls.key and tls.pem",
+    )
 
+
+def join_zone(options):
+    """Return the declaration of the zone, and the identity of who asks."""
     directory = options.identity
     declaration = current_declaration(options.directory)
     if declaration is None:
@@ -49,6 +59,15 @@ def ask_program(options, method, path, body=None):
         authority=read_authority(options.directory / "authority.pem"),
         revoked=options.directory / "revoked.pem",
     )
+    return declaration, identity
+
+
+def ask_program(options, method, path, body=None):
+    """Return the answer of ``options.program``, or None if it has no content."""
+    # Only these commands need the server's extra packages.
+    from .client import CallFailed, Client
+
+    declaration, identity = join_zone(options)
     address = declaration.program(options.program)
     server = component_id(options.program, declaration.zone, address["name"])
 
