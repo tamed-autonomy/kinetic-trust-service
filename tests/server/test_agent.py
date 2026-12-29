@@ -354,6 +354,19 @@ class Repeating(AgentCase):
         refused = await self.refused(*WRITE, request_id="report-2")
         self.assertEqual(refused.code, "AUTHZ_SOUL_VETO")
 
+    async def test_the_same_again_while_the_oracle_is_away(self):
+        """No proof is needed to learn that it was done before."""
+        await self.begin()
+        stop, task = self.stopping
+        stop.set()
+        await task
+        self.agent._proofs.clear()
+        again = await self.agent.act(*WRITE, request_id="report-1")
+        self.assertEqual((again, self.written()), (self.done, 1))
+        with self.assertRaises(CallFailed) as caught:
+            await self.agent.act(*WRITE, request_id="report-2")
+        self.assertNotIsInstance(caught.exception, Unknown)
+
     async def test_nobody_says_whether_it_was_done_before(self):
         await self.begin()
         await self.do("POST", SOUL, self.soul("veto"), status=201)

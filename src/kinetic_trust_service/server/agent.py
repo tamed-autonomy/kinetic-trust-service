@@ -166,12 +166,12 @@ class Agent:
             except Unknown as error:
                 reason, lost = error.reason, True
             except (CallFailed, Refused) as error:
-                reason, refused = error, isinstance(error, Refused)
+                reason = error
                 if not lost:
                     # The name is still free, unless the proof ended at the last moment.
-                    if refused and error.status == 401 and not last:
+                    if getattr(error, "status", None) == 401 and not last:
                         continue
-                    if new or not refused:
+                    if new:
                         raise
             done = await self._look(name, what)
             if done is not None:
