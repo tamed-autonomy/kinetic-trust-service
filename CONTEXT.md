@@ -28,6 +28,11 @@ host" or "the caller". See [who owns each duty](https://github.com/tamed-autonom
 **Invocation**: One v3 request with its proof, readiness and geometry artifacts
 and the trusted invocation evidence that the product supplies.
 
+**Server programs**: `kinetic_trust_service.server`, in progress. An Oracle, an
+enforcement point and a Flight Recorder as separate programs on one computer. They
+are a product in the sense above, built on the same Library. See the
+[server guide](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/server.md).
+
 **Local adapters**: `kinetic_trust_service.v3.local`, an offline simulation of a
 product's sources, Oracle, replay ledger, target and Flight Recorder for
 integration tests. It is not a product.

@@ -1,0 +1,105 @@
+"""Read and write the files that a server program depends on."""
+
+import os
+import stat
+import tempfile
+from pathlib import Path
+
+__all__ = [
+    "FileRefused",
+    "read_private",
+    "read_public",
+    "write_private",
+    "write_public",
+]
+
+_LIMIT = 2**20
+_OTHERS = stat.S_IRWXG | stat.S_IRWXO
+_OTHERS_WRITE = stat.S_IWGRP | stat.S_IWOTH
+
+
+class FileRefused(Exception):
+    """The file is missing, unsafe or too large. The text names no content."""
+
+
+def _check_directory(path):
+    """Whoever can write the directory can exchange the file."""
+    try:
+        mode = path.parent.stat().st_mode
+    except OSError as error:
+        raise FileRefused(f"{path}: {error.strerror}") from None
+    if mode & _OTHERS_WRITE and not mode & stat.S_ISVTX:
+        raise FileRefused(f"{path.parent}: other users can write this directory")
+
+
+def _read(path, limit, forbidden, *, own):
+    path = Path(path)
+    _check_directory(path)
+    try:
+        # Without O_NONBLOCK, opening a pipe would wait for a writer.
+        handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        raise FileRefused(f"{path}: {error.strerror}") from None
+    try:
+        found = os.fstat(handle)
+        if not stat.S_ISREG(found.st_mode):
+            raise FileRefused(f"{path}: not a plain file")
+        if found.st_mode & forbidden:
+            raise FileRefused(f"{path}: other users have access to this file")
+        if own and found.st_uid != os.geteuid():
+            raise FileRefused(f"{path}: this file belongs to another user")
+        with open(handle, "rb", closefd=False) as stream:
+            raw = stream.read(limit + 1)
+    finally:
+        os.close(handle)
+    if len(raw) > limit:
+        raise FileRefused(f"{path}: too large")
+    return raw
+
+
+def read_private(path, *, limit=_LIMIT):
+    """Return the content of a file that only this user can open."""
+    return _read(path, limit, _OTHERS, own=True)
+
+
+def read_public(path, *, limit=_LIMIT):
+    """Return the content of a file that no other user can change."""
+    return _read(path, limit, _OTHERS_WRITE, own=False)
+
+
+def _write(path, content, mode, replace):
+    path = Path(path)
+    _check_directory(path)
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=".new-")
+    try:
+        with open(handle, "wb") as stream:
+            os.fchmod(handle, mode)
+            stream.write(content)
+            stream.flush()
+            os.fsync(handle)
+        if replace:
+            os.replace(name, path)
+        else:
+            # Unlike a rename, a link never replaces a file that exists.
+            os.link(name, path)
+            os.unlink(name)
+    except BaseException as error:
+        os.unlink(name)
+        if isinstance(error, FileExistsError):
+            raise FileRefused(f"{path}: this file exists already") from None
+        raise
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def write_private(path, content, *, replace=False):
+    """Write a file that only this user can open. It is complete or not there."""
+    _write(path, content, 0o600, replace)
+
+
+def write_public(path, content, *, replace=False):
+    """Write a file that every user can read. It is complete or not there."""
+    _write(path, content, 0o644, replace)

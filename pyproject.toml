@@ -22,6 +22,13 @@ classifiers = [
   "Topic :: Security",
 ]
 
+[project.optional-dependencies]
+# The server uses parts of Hypercorn that are not documented, so the version is exact.
+server = ["hypercorn==0.18.0", "httpx[http2]>=0.28,<0.30"]
+
+[project.scripts]
+ktp-admin = "kinetic_trust_service.server.admin:main"
+
 [project.urls]
 Repository = "https://github.com/tamed-autonomy/kinetic-trust-service"
 Issues = "https://github.com/tamed-autonomy/kinetic-trust-service/issues"

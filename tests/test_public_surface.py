@@ -69,7 +69,13 @@ class PublicSurfaceTests(unittest.TestCase):
                 project["dependencies"],
                 ["kinetic-trust-library[v3-proofs]==3.0.0.dev0"],
             )
-        self.assertEqual(project.get("optional-dependencies", {}), {})
+        self.assertEqual(
+            project["optional-dependencies"],
+            {"server": ["hypercorn==0.18.0", "httpx[http2]>=0.28,<0.30"]},
+        )
+        self.assertEqual(
+            project["scripts"], {"ktp-admin": "kinetic_trust_service.server.admin:main"}
+        )
         self.assertEqual(project["license"], "Apache-2.0")
         self.assertEqual(project.get("license-files"), ["LICENSE", "NOTICE"])
         self.assertIn(
@@ -160,6 +166,24 @@ class PublicSurfaceTests(unittest.TestCase):
         self.assertFalse(hasattr(kinetic_trust_service, "SensorPluginError"))
         for removed in ("plugins", "evidence", "issuance"):
             self.assertIsNone(find_spec("kinetic_trust_service." + removed))
+
+    def test_the_package_works_without_the_packages_of_the_server(self):
+        script = """
+import sys
+sys.modules["hypercorn"] = sys.modules["httpx"] = None
+import kinetic_trust_service, kinetic_trust_service.v3.local
+import kinetic_trust_service.server.admin
+try:
+    import kinetic_trust_service.server.common.web
+except ImportError as error:
+    assert "kinetic-trust-service[server]" in str(error), error
+else:
+    raise AssertionError("hypercorn was found")
+"""
+        attempt = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True
+        )
+        self.assertEqual(attempt.returncode, 0, attempt.stderr)
 
     def test_a_library_build_that_is_too_old_is_named_at_import(self):
         """Both builds declare the same prerelease version.

@@ -9,15 +9,16 @@ before the release declares that version, so install the commit that Service's
 [CI workflow](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/.github/workflows/ci.yml)
 names. The local example refuses to import with an older one.
 
-Despite its name, Service is not a server or daemon. Library owns the KTP
-semantics, and you can call it directly without losing any. This is an
-independently maintained package. It is not an official KTP SDK and is not
-certified, maintained, or endorsed by NMCITRA.
+Service is not a complete server yet. Its first parts are in
+`kinetic_trust_service.server`. Library owns the KTP semantics, and you can call
+it directly without losing any. This is an independently maintained package. It is
+not an official KTP SDK and is not certified, maintained, or endorsed by NMCITRA.
 
 | Module | Use it for |
 |---|---|
 | `kinetic_trust_service` | `Invocation`, `evaluate_invocation` and `revalidate_invocation`: evaluate one v3 request with your installed Library policy. See the [native wiring guide](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/native-v3.md). |
 | `kinetic_trust_service.v3.local` | Offline adapters for integration tests, used by the separate `kinetic-trust-reference` project. Evidence and credentials are simulated. The clock is real unless a test installs its own. Do not use them in production. |
+| `kinetic_trust_service.server` | The first real server, in progress. So far it has the zone's certificates, the `ktp-admin` command and the HTTPS server that all programs will share. No program protects anything yet. See the [server guide](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/server.md). |
 
 The version 2.1 modules `evidence` and `issuance` are gone, because Library 3.0.0
 has no version 2.1 code to compose. For KTP v2.1.0, stay on the published 2.1
@@ -26,7 +27,8 @@ packages.
 ## Who does what
 
 Library decides. Your application supplies the evidence and acts on the
-decision. Service only joins the two. It provides no network server, background
+decision. Service only joins the two. Outside
+`kinetic_trust_service.server`, it provides no network server, background
 process, discovery, configuration system, persistence, retry loop or action
 execution. The offline adapters use local SQLite files to show what a real
 application must provide.
@@ -61,6 +63,9 @@ the Service checkout:
 python3 -m venv .venv
 .venv/bin/python -m pip install '../kinetic-trust-library[v3-proofs]' .
 ```
+
+The server needs more packages. For it, and to run all tests, install `'.[server]'`
+instead of `.`.
 
 Library and Service share a `major.minor` series that follows the KTP release
 they implement. Patch versions advance independently.
