@@ -195,6 +195,13 @@ class Issuing(WorkingCase):
         """The answer does not say whether the other agent exists."""
         await self.begin()
         proof = await self.issue()
+        self.client("agent", "other", identifier=OTHER)
+        wish = self.wish(agent_id=OTHER)
+        # A certificate alone is no registration.
+        await self.refused(
+            404, "TRUST_AGENT_UNKNOWN", "POST", PROOFS, wish, kind="agent", name="other"
+        )
+        await self.do("POST", AGENTS, registration(agent_id=OTHER), status=201)
         answers = [
             await self.refused(
                 404, "TRUST_AGENT_UNKNOWN", "POST", PROOFS, body, kind="agent"
@@ -205,7 +212,6 @@ class Issuing(WorkingCase):
             )
         ]
         self.assertEqual(len(set(answers)), 1)
-        self.client("agent", "other", identifier=OTHER)
         page = f"{PROOFS}/{proof['proof_id']}"
         for method, path, body in (
             ("POST", f"{page}/refresh", {}),
@@ -214,12 +220,6 @@ class Issuing(WorkingCase):
             await self.refused(
                 404, "NOT_FOUND", method, path, body, kind="agent", name="other"
             )
-        await self.refused(
-            *(404, "TRUST_AGENT_UNKNOWN", "POST", PROOFS),
-            self.wish(agent_id=OTHER),
-            kind="agent",
-            name="other",
-        )
 
     async def test_the_form_of_the_wish(self):
         await self.begin()
@@ -381,6 +381,20 @@ class Stopping(WorkingCase):
         )
         self.assertEqual(reply.status_code, 200, reply.text)
         return [found["record"]["content"] for found in reply.json()["records"]]
+
+    async def test_a_stop_leaves_no_connection_open(self):
+        await self.begin()
+        proof = await self.issue()
+        connect, clients = self.oracle.stops._connect, []
+
+        def remember():
+            clients.append(connect())
+            return clients[-1]
+
+        self.oracle.stops._connect = remember
+        await self.change("DELETE", f"{PROOFS}/{proof['proof_id']}")
+        (client,) = clients
+        self.assertFalse(client._lines)
 
     async def test_a_refused_stop_is_not_confirmed(self):
         await self.begin()

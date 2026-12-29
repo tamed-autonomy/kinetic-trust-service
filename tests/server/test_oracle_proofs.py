@@ -61,10 +61,11 @@ class Issuing(ProofCase):
         )
 
     def test_the_next_one_says_how_fast_the_score_changed(self):
-        self.issue()
+        first = parts(self.issue()["jws"])[1]["ktp"]["e_trust"]
         self.pass_time(2, anomaly=40)
-        _, claims = parts(self.issue()["jws"])
-        self.assertLess(claims["ktp"]["de_dt"], 0)
+        claims = parts(self.issue()["jws"])[1]["ktp"]
+        self.assertLess(claims["de_dt"], 0)
+        self.assertAlmostEqual(claims["de_dt"], (claims["e_trust"] - first) / 2, 6)
 
     def test_an_agent_can_ask_for_less_time(self):
         found = self.issue(seconds=3)
