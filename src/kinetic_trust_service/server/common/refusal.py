@@ -1,6 +1,6 @@
 """How a rule of the server says no, without a need for the web server."""
 
-__all__ = ["Refusal"]
+__all__ = ["Refusal", "too_much"]
 
 
 class Refusal(Exception):
@@ -13,3 +13,9 @@ class Refusal(Exception):
         self.message = message
         self.details = details or {}
         self.headers = headers or {}
+
+
+def too_much():
+    return Refusal(
+        429, "RATE_LIMITED", "Too many requests", headers={"Retry-After": "1"}
+    )

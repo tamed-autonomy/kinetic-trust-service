@@ -89,6 +89,24 @@ class Registering(KnowledgeCase):
             lineage={"type": "sponsored", "generation": 1},
         )
 
+    def test_an_agent_that_the_zone_does_not_entitle_is_refused(self):
+        """It could be tested, but it would never get a proof."""
+        self.refused(
+            400,
+            "only agents of: guarantor",
+            self.register,
+            agent_id="agent:independent:4gen:optimized:a1b2c3d4",
+            lineage={"type": "independent", "generation": 4},
+        )
+
+    def test_the_list_leaves_out_what_an_agent_has_done(self):
+        """With 500 acts of each agent, nobody could read the answer."""
+        self.register()
+        (found,) = self.knowledge.agents.listed()
+        self.assertNotIn("resilience_history", found)
+        self.assertEqual(found["metadata"]["owner"], "team-reports")
+        self.assertIn("resilience_history", self.knowledge.agents.shown(AGENT))
+
     def test_an_agent_can_be_new(self):
         self.register(transaction_count=0, resilience_history=[])
         self.assertEqual(self.knowledge.standing(AGENT), 0)

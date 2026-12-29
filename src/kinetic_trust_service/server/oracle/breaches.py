@@ -45,7 +45,8 @@ def wire_standing(standing):
 
 
 class Breaches:
-    """``agent_of`` finds a registered agent, and ``standing_of`` its standing."""
+    """``agent_of`` finds the registration of an agent at a moment, and
+    ``standing_of`` the standing that follows from it."""
 
     def __init__(self, rules, store, *, put, now, agent_of, standing_of):
         self._rules = rules
@@ -83,7 +84,7 @@ class Breaches:
         agent, entry_class = body["agent_id"], body["entry_class"]
         name = f"breach-{uuid.uuid4()}"
         with self._store.write() as db:
-            found = self._agent_of(db, agent)
+            found = self._agent_of(db, agent, breached_at)
             if found is None:
                 raise unknown_agent()
             standing, now = wire_standing(self._standing_of(found)), self._now()

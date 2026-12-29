@@ -15,6 +15,7 @@ from ..common.documents import read_object
 from ..common.forms import WORDS, check_number, check_object, check_text
 from ..common.records import new_record, write_time
 from ..common.refusal import Refusal
+from ..common.sources import lineage_of
 from .entries import bad, checked, unknown_agent
 
 __all__ = ["AGENT_TABLES", "Agents", "draft"]
@@ -23,7 +24,16 @@ AGENT_TABLES = (
     """CREATE TABLE agents (
         agent_id TEXT PRIMARY KEY,
         registered_at INTEGER NOT NULL,
+        owner TEXT NOT NULL,
         body TEXT NOT NULL
+    )""",
+    # A breach can show after the operator has removed the agent. It still belongs to
+    # the registration of its time.
+    """CREATE TABLE former_agents (
+        agent_id TEXT NOT NULL,
+        registered_at INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        PRIMARY KEY (agent_id, registered_at)
     )""",
 )
 
@@ -129,13 +139,16 @@ def draft(agent):
 
 
 class Agents:
-    """The registry. ``ended`` hears of each agent whose tests stop counting."""
+    """The registry. ``ended`` hears of each agent whose tests stop counting, and
+    each function in ``changed`` of one that is not what it was."""
 
-    def __init__(self, store, *, put, now, ended):
+    def __init__(self, store, *, put, now, ended, entitled):
         self._store = store
+        self._entitled = entitled
         self._put = put
         self._now = now
         self._ended = ended
+        self.changed = []
 
     @staticmethod
     def find(db, agent):
@@ -145,10 +158,35 @@ class Agents:
         return found and read_object(found[0].encode())
 
     @staticmethod
+    def find_then(db, agent, moment):
+        """Return the registration that an agent had at a moment, or the closest one.
+        The operator can have removed it since."""
+        found = db.execute(
+            """SELECT body FROM (
+                   SELECT agent_id, registered_at, body FROM agents
+                   UNION ALL SELECT agent_id, registered_at, body FROM former_agents
+               ) WHERE agent_id = ?1
+               ORDER BY registered_at <= ?2 DESC, abs(registered_at - ?2) LIMIT 1""",
+            (agent, moment),
+        ).fetchone()
+        return found and read_object(found[0].encode())
+
+    @staticmethod
     def owners(db):
         """Return everybody who answers for an agent."""
-        rows = db.execute("SELECT body FROM agents").fetchall()
-        return {read_object(raw.encode())["metadata"]["owner"] for (raw,) in rows}
+        return {owner for (owner,) in db.execute("SELECT DISTINCT owner FROM agents")}
+
+    @staticmethod
+    def raw(db):
+        """Return every registration as it is stored, by the name of the agent."""
+        query = "SELECT agent_id, body FROM agents ORDER BY agent_id"
+        return dict(db.execute(query).fetchall())
+
+    def not_entitled(self, agent):
+        """Say why the rules let an agent do nothing at all, or return None."""
+        if lineage_of(agent) in self._entitled:
+            return None
+        return f"only agents of: {', '.join(self._entitled)}"
 
     @staticmethod
     def _shown(raw, registered_at):
@@ -161,8 +199,10 @@ class Agents:
         return found and self._shown(*found)
 
     def listed(self):
+        """Return all agents, without what they have done. That can be a lot."""
         with self._store.read() as db:
-            query = "SELECT body, registered_at FROM agents ORDER BY agent_id"
+            query = """SELECT json_remove(body, '$.resilience_history'), registered_at
+                       FROM agents ORDER BY agent_id"""
             rows = db.execute(query).fetchall()
         return [self._shown(*row) for row in rows]
 
@@ -172,17 +212,27 @@ class Agents:
             new_record("system_event", at=self._now(), agent_id=agent, content=content),
         )
 
+    def _tell(self, db, agent):
+        for hear in self.changed:
+            hear(db, agent)
+
     def register(self, body, *, by):
         """Add an agent. One that is known already keeps what it has."""
         with checked():
             _check_registration(body)
         agent = body["agent_id"]
+        if (why := self.not_entitled(agent)) is not None:
+            raise bad(f"lineage: the rules entitle {why}")
         with self._store.write() as db:
             if self.find(db, agent) is not None:
                 raise Refusal(409, "CONFLICT", "This agent is registered already")
             db.execute(
-                "INSERT INTO agents VALUES (?, ?, ?)",
-                (agent, self._now(), rfc8785.dumps(body).decode()),
+                """INSERT INTO agents (agent_id, registered_at, owner, body)
+                   VALUES (?, ?, ?, ?)""",
+                (
+                    *(agent, self._now(), body["metadata"]["owner"]),
+                    rfc8785.dumps(body).decode(),
+                ),
             )
             self._record(db, agent, event="agent_registered", by=by, registration=body)
 
@@ -203,18 +253,27 @@ class Agents:
                 for name in changes:
                     _CHANGING[name](after[name])
             db.execute(
-                "UPDATE agents SET body = ? WHERE agent_id = ?",
-                (rfc8785.dumps(after).decode(), agent),
+                "UPDATE agents SET body = ?, owner = ? WHERE agent_id = ?",
+                (rfc8785.dumps(after).decode(), after["metadata"]["owner"], agent),
             )
             if after["software"] != before["software"]:
                 self._ended(db, agent)
+            self._tell(db, agent)
             self._record(db, agent, event="agent_changed", by=by, changes=changes)
 
     def remove(self, agent, *, by):
-        """Forget an agent. Its breaches stay, and hold for the same name later."""
+        """Let an agent do nothing any more. Its breaches stay, and hold for the same
+        name later. Its registration stays too, for a breach that shows later."""
         with self._store.write() as db:
             if self.find(db, agent) is None:
                 raise unknown_agent()
+            db.execute(
+                """INSERT OR REPLACE INTO former_agents
+                   SELECT agent_id, registered_at, body FROM agents
+                   WHERE agent_id = ?""",
+                (agent,),
+            )
             db.execute("DELETE FROM agents WHERE agent_id = ?", (agent,))
             self._ended(db, agent)
+            self._tell(db, agent)
             self._record(db, agent, event="agent_removed", by=by)

@@ -140,7 +140,8 @@ class RegisteringAgents(OracleCase):
         self.assertGreater(standing, 0)
         found = await self.do("GET", page)
         self.assertEqual(found.pop("current_e_base"), standing)
-        self.assertEqual((await self.do("GET", AGENTS))["agents"], [found])
+        short = {name: found[name] for name in found if name != "resilience_history"}
+        self.assertEqual((await self.do("GET", AGENTS))["agents"], [short])
         del found["registered_at"]
         self.assertEqual(found, registration())
         found = await self.do("PATCH", page, {"metadata": {"purpose": "Reads"}})

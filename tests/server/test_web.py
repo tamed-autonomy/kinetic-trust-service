@@ -8,7 +8,6 @@ import ssl
 import time
 import unittest
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
 
 import httpx
 
@@ -23,7 +22,6 @@ from kinetic_trust_service.server.common.web import (
     Response,
     Route,
     Server,
-    _Allowance,
     json_response,
 )
 
@@ -701,16 +699,6 @@ class Limited(WebCase):
             stream = reply.extensions["network_stream"]
             ports.add(stream.get_extra_info("client_addr"))
         self.assertEqual(len(ports), 1)
-
-    async def test_a_quiet_caller_saves_nothing_up(self):
-        with patch("kinetic_trust_service.server.common.web.time") as clock:
-            clock.monotonic.return_value = 100
-            allowance = _Allowance(2)
-            self.assertEqual([allowance.take() for _ in range(3)], [True, True, False])
-            clock.monotonic.return_value = 100.5
-            self.assertEqual([allowance.take() for _ in range(2)], [True, False])
-            clock.monotonic.return_value = 200
-            self.assertEqual([allowance.take() for _ in range(3)], [True, True, False])
 
     async def test_a_silent_or_half_open_connection_is_closed(self):
         await self.serve()

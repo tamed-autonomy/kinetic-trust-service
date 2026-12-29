@@ -15,6 +15,7 @@ from kinetic_trust_library.v3._jws_keys import public_key
 from ..common.forms import check_number, check_object
 from ..common.program import SIGNING_TABLES, Program
 from ..common.start import start
+from ..common.turns import Turns
 from ..common.web import Refusal, Response, Route, json_response
 from .entries import bad, checked, unknown_agent
 from .evidence import KNOWLEDGE_TABLES, Knowledge
@@ -39,6 +40,9 @@ _ENFORCER = frozenset({"pep"})
 
 # KTP allows an agent to ask for up to ten seconds. It can get less.
 _LONGEST_WISH = 10
+# In as many seconds an agent needs one proof for each action. This is how many more it
+# can ask for, because refusals and lost answers count as well.
+_MORE_PROOFS = 10
 
 
 class Oracle:
@@ -62,8 +66,12 @@ class Oracle:
         )
         self.facts = Facts(rules, measuring, self.proofs, keys=program.keys)
         self.stops = Stops(partial(program.client, "pep"), program.store, **tools)
+        self._turns = Turns(
+            2 * len(rules.actions) + _MORE_PROOFS, seconds=_LONGEST_WISH
+        )
+        program.tasks.append(self.stops.hold)
         program.advice.append(self.knowledge.warnings)
-        program.jobs.append(self.proofs.forget)
+        program.jobs += [self.proofs.forget, self.knowledge.soul.forget]
         program.tell_revocation = partial(self.stops.tell, "key_revoked")
         self.routes = (
             *self._proof_routes(),
@@ -206,23 +214,27 @@ class Oracle:
         body, seconds = self._wish(request, "agent_id", "action")
         if body["agent_id"] != request.caller.ktp_id:
             raise unknown_agent()
-        proof = await self._work(
-            self.proofs.issue, body["agent_id"], body["action"], seconds=seconds
-        )
-        return json_response(proof, 201)
+        issue = partial(self.proofs.issue, body["agent_id"], body["action"])
+        return await self._measured(issue, request, seconds)
 
     async def _refresh(self, request):
         _, seconds = self._wish(request)
         agent, name = request.caller.ktp_id, request.parts["proof_id"]
-        return json_response(
-            await self._work(self.proofs.refresh, agent, name, seconds=seconds), 201
-        )
+        refresh = partial(self.proofs.refresh, agent, name)
+        return await self._measured(refresh, request, seconds)
+
+    async def _measured(self, issue, request, seconds):
+        """Give an agent a proof, one agent after the other."""
+        async with self._turns.take(request.caller.ktp_id):
+            return json_response(await self._work(issue, seconds=seconds), 201)
 
     async def _revoke(self, request):
         name, caller = request.parts["proof_id"], request.caller
         only = caller.ktp_id if caller.kind == "agent" else None
         revoke = partial(self.proofs.revoke, agent=only)
-        agent = await self._enter(revoke, name, request=request)
+        agent, changed = await self._enter(revoke, name, request=request)
+        if only is not None and not changed:
+            return Response(204)
         return await self._told(Response(204), "proof_revoked", agent)
 
     async def _show_basis(self, request):
@@ -265,8 +277,9 @@ class Oracle:
         await self._enter(
             self.knowledge.agents.change, agent, request.json(), request=request
         )
-        shown = json_response(await self._shown(agent))
-        return await self._told(shown, "agent_changed", agent)
+        # First, because the agent can be gone again before it is shown.
+        told = await self.stops.tell("agent_changed", agent)
+        return json_response(await self._shown(agent), headers=told)
 
     async def _remove_agent(self, request):
         agent = request.parts["agent_id"]

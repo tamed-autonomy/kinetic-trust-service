@@ -2,13 +2,14 @@
 
 import copy
 import unittest
+from unittest.mock import patch
 
 from kinetic_trust_library.v3.api import ValidationError
 
 from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.common.sources import Sources, measure
 
-from .oracle import AGENT, CALM, OTHER, KnowledgeCase, Voices, crisis
+from .oracle import AGENT, CALM, OPERATOR, OTHER, KnowledgeCase, Voices, crisis
 from .zone import REPORT, zone_rules
 
 
@@ -142,6 +143,37 @@ class Warning(KnowledgeCase):
         self.assertEqual(self.out_of_reach(), [])
         self.need("Write (logs)", 27)
         self.assertRegex(self.out_of_reach()[0], "observer and 27 points")
+
+    def test_the_margin_that_the_rules_declare(self):
+        """Library stops the action before the demand reaches the whole standing."""
+        self.register(resilience_history=[crisis(number) for number in range(50)])
+        rules = zone_rules()
+        rules["margins"].update(veto=0.3, assisted=0.4, metacognitive=0.5, allow=0.6)
+        self.open(rules)
+        self.assertRegex(self.out_of_reach()[0], "observer and 20 points")
+
+    def test_an_agent_that_the_rules_entitle_no_more(self):
+        self.register()
+        rules = zone_rules()
+        rules["boundary"]["entitled_subjects"] = ["independent"]
+        self.open(rules)
+        self.assertIn(
+            f"the rules do not entitle {AGENT}: only agents of: independent",
+            self.knowledge.warnings(),
+        )
+
+    def test_a_standing_is_calculated_once(self):
+        """The operator's page asks for that of every agent, again and again."""
+        self.register()
+        self.knowledge.warnings()
+        with patch.object(Sources, "standing", side_effect=AssertionError):
+            self.knowledge.warnings()
+            self.knowledge.shown(AGENT)
+        history = [crisis(number) for number in range(50)]
+        self.knowledge.agents.change(
+            AGENT, {"resilience_history": history}, by=OPERATOR
+        )
+        self.assertEqual(self.out_of_reach(), [])
 
     def test_the_class_of_the_action(self):
         self.register(resilience_history=[crisis(number) for number in range(500)])

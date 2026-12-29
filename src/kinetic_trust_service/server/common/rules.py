@@ -307,6 +307,25 @@ def _read_signal(body, where):
     return Signal(feeds, body["calm"], body["alarm"], None)
 
 
+def _check_aggregation(factor, where):
+    """Check what this package reads itself. Library checks the rest."""
+    aggregation = factor["aggregation"]
+    check_object(aggregation, where, "method", optional=("parameters",))
+    check_text(aggregation["method"], WORDS, f"{where}.method")
+    parameters = aggregation.get("parameters", {})
+    if type(parameters) is not dict:
+        raise DeclarationRefused(f"{where}.parameters: needs an object")
+    weights = parameters.get("weights")
+    if weights is None:
+        return
+    if type(weights) is not list or len(weights) != len(factor["signals"]):
+        raise DeclarationRefused(
+            f"{where}.parameters.weights: needs one for each signal"
+        )
+    for weight in weights:
+        check_amount(weight, 1, f"{where}.parameters.weights")
+
+
 def _read_signals(rules):
     factors = rules["risk_factors"]
     check_object(factors, "rules.risk_factors", *_FACTORS)
@@ -315,6 +334,7 @@ def _read_signals(rules):
         where = f"rules.risk_factors.{name}"
         check_object(factor, where, "signals", "aggregation", "weight")
         _check_list(factor["signals"], f"{where}.signals", "the signals that count")
+        _check_aggregation(factor, f"{where}.aggregation")
         used.update(dict.fromkeys(factor["signals"]))
     check_object(rules["sensors"], "rules.sensors", *used)
     signals = {
@@ -420,7 +440,7 @@ def _read_assessors(assessors, zone):
         raise DeclarationRefused(
             f"{where}: add the public key of somebody who tests the agents"
         )
-    keys = {}
+    keys, holders = {}, {}
     for kid, body in assessors.items():
         check_text(kid, _LITERAL, where)
         place = f"{where}.{kid}"
@@ -441,6 +461,11 @@ def _read_assessors(assessors, zone):
             public_key(body)
         except (KTPError, TypeError, ValueError):
             raise DeclarationRefused(f"{place}: this is no {algorithm} key") from None
+        holder = holders.setdefault(
+            tuple(body[name] for name in coordinates), body["assessor"]
+        )
+        if holder != body["assessor"]:
+            raise DeclarationRefused(f"{place}: this is the key of {holder} already")
         start, end = (
             _read_seconds(body[name], f"{place}.{name}")
             for name in ("not_before", "not_after")

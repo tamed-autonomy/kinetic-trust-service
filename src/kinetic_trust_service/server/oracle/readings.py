@@ -7,6 +7,8 @@ restart that moment is over. Until its next report a feed counts as silent.
 import uuid
 from threading import Lock
 
+from kinetic_trust_library.v3.sensor_config import effective_stale_threshold
+
 from ..common.certificates import component_id
 from ..common.forms import check_object
 from ..common.records import write_time
@@ -16,8 +18,6 @@ from .entries import bad, check_moment, checked, unknown
 __all__ = ["Readings"]
 
 _LONGEST_BATCH = 1000
-# KTP-SENSORS counts a feed as silent after so many reports that did not come.
-_MISSED = 5
 
 
 class Readings:
@@ -31,7 +31,9 @@ class Readings:
             for feed in signal.feeds:
                 sensor = component_id("sensor", rules.zone, feed.sensor)
                 self._feeds[feed.name] = name, signal, sensor
-                self._patience[feed.name] = _MISSED * feed.interval_ms
+                self._patience[feed.name] = effective_stale_threshold(
+                    {"refresh_interval_ms": feed.interval_ms}
+                )
 
     def newest(self):
         """Return the newest reading of each feed, in the form of ``Evidence``."""

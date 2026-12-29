@@ -154,7 +154,7 @@ class Voices:
         )
 
     def enter_breach(self, agent):
-        self.knowledge.breaches.enter(
+        return self.knowledge.breaches.enter(
             {
                 "agent_id": agent,
                 "entry_class": "act-outside-decision",

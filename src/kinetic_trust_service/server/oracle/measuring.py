@@ -53,6 +53,12 @@ class Measured:
     trust: int | float | None = None
     soul_clear: bool | None = None
 
+    @property
+    def unknown(self):
+        """Return what Library could not learn, in the form of a record."""
+        inputs = () if self.core is None else self.core.undefined_inputs
+        return [each.record() for each in inputs]
+
 
 class Measuring:
     """``put`` stores a record with a change, and ``now`` gives the milliseconds."""
@@ -118,20 +124,20 @@ class Measuring:
     def keep(self, measured, *, accepted=True, start=False):
         """Store a reading. Return the state of the agent after it.
 
-        A good score counts only if it was ``accepted``. Anything else counts always.
+        A good score counts only if it was ``accepted``. Anything else counts always,
+        and so does evidence that Library refused: that is no sustained recovery.
         With ``start``, this can be the first moment of the agent in the zone.
         """
         agent, at = measured.agent, measured.at
         waiting = self._unsaved.setdefault(agent, {})
-        if measured.core is not None:
-            reading = Reading(
-                effective_trust=measured.trust,
-                soul_clear=measured.soul_clear,
-                now=at,
-                start=start,
-            )
-            if accepted or not reading.good:
-                waiting[reading] = None
+        reading = Reading(
+            effective_trust=measured.trust,
+            soul_clear=measured.soul_clear is True,
+            now=at,
+            start=start,
+        )
+        if accepted or not reading.good:
+            waiting[reading] = None
         with self._store.write() as db:
             memory = self._memory(db, agent)
             before = memory.state()
@@ -160,6 +166,14 @@ class Measuring:
         since = at
         if known is not None:
             former, since, before = known
+            if tier == former and abs(trust - before) < _LARGE_CHANGE:
+                return
+            change = {
+                "e_trust_before": before,
+                "e_trust_after": trust,
+                "delta": round(trust - before, 6),
+            }
+            self._record(db, measured, "trust_score_change", {"change": change})
             if tier != former:
                 promoted = TIERS.index(tier) > TIERS.index(former)
                 content = {
@@ -173,15 +187,6 @@ class Measuring:
                 }
                 self._record(db, measured, "tier_transition", content)
                 since = at
-            elif abs(trust - before) >= _LARGE_CHANGE:
-                change = {
-                    "e_trust_before": before,
-                    "e_trust_after": trust,
-                    "delta": round(trust - before, 6),
-                }
-                self._record(db, measured, "trust_score_change", {"change": change})
-            else:
-                return
         db.execute(
             "INSERT OR REPLACE INTO noted_scores VALUES (?, ?, ?, ?)",
             (agent, tier, since, trust),

@@ -21,6 +21,8 @@ from .zone import ASSESSOR, REPORT, assessor_key, zone_rules
 
 DAY = 86_400
 KID = "assessor-key-1"
+# The end of that key, 2100-01-01.
+END = 4_102_444_800
 ANOTHER = "urn:ktp:operation:another"
 
 
@@ -94,12 +96,25 @@ class Ordering(AssessmentCase):
                 "assessor_id": "assessor-1",
                 "required_checks": ["rollback", "permissions"],
                 "max_age_seconds": DAY,
+                "assessor_keys": {KID: END},
             },
         )
 
     def test_every_order_has_its_own_challenge(self):
         nonces = {self.order()["challenge"]["nonce"] for _ in range(5)}
         self.assertEqual(len(nonces), 5)
+
+    def test_an_order_names_the_keys_that_can_sign_it(self):
+        rules = zone_rules()
+        second = assessor_key(Ed25519PrivateKey.generate())
+        old = assessor_key(Ed25519PrivateKey.generate())
+        rules["assessors"]["key-2"] = {**second, "assessor": "assessor-2"}
+        rules["assessors"]["old"] = {**old, "not_after": write_time(NOW * 1000)}
+        self.open(rules)
+        self.assertEqual(self.order()["assessor_keys"], {KID: END})
+        rules["assessors"][KID]["not_after"] = write_time(NOW * 1000)
+        self.open(rules)
+        self.refused(400, "every key of assessor-1 has ended", self.order)
 
     def test_an_order_is_recorded(self):
         order = self.order()
@@ -176,7 +191,8 @@ class Entering(AssessmentCase):
         own = Ed25519PrivateKey.generate()
         order = self.order()
         self.refused(400, "not valid", self.enter, self.sign(order, key=own))
-        self.refused(400, "not valid", self.enter, self.sign(order, kid="another"))
+        forged = {**order, "assessor_keys": {"another": END}}
+        self.refused(400, "not valid", self.enter, self.sign(forged, kid="another"))
         unsigned = self.sign(order)
         del unsigned["signature"]
         self.refused(400, "not valid", self.enter, unsigned)
@@ -195,9 +211,12 @@ class Entering(AssessmentCase):
         test["assessors"] = ["assessor-1", "assessor-2"]
         self.open(rules)
         order = self.order()
-        signed = self.sign(
-            {**order, "assessor_id": "assessor-2"}, key=second, kid="key-2"
-        )
+        forged = {
+            **order,
+            "assessor_id": "assessor-2",
+            "assessor_keys": {"key-2": END},
+        }
+        signed = self.sign(forged, key=second, kid="key-2")
         self.refused(400, "assessor_id is not as ordered", self.enter, signed)
         other = self.order(assessor="assessor-2")
         self.enter(self.sign(other, key=second, kid="key-2"))
@@ -442,6 +461,49 @@ class Signing(AssessmentCase):
                 },
             ],
         )
+
+    def test_a_test_ends_with_the_key_of_the_assessor(self):
+        """Library takes no other one, and the assessor would have worked in vain."""
+        rules = zone_rules()
+        rules["assessors"][KID]["not_after"] = write_time((NOW + 3600) * 1000)
+        self.open(rules)
+        signed = self.assess()
+        self.assertEqual(signed["expires_at"], NOW + 3600)
+        self.assertTrue(self.ready())
+
+    def test_a_key_that_the_zone_does_not_know_signs_nothing(self):
+        for kid in ("another-key", None):
+            with (
+                self.subTest(kid=kid),
+                self.assertRaisesRegex(AssessmentRefused, "no key .* of assessor-1"),
+            ):
+                self.sign(self.order(), kid=kid)
+
+    def test_what_is_no_order_is_not_signed(self):
+        order = self.order()
+        for name, value in (
+            ("attestation_version", "ktp-readiness-attestation-v2"),
+            ("challenge", {**order["challenge"], "issued_at": "today"}),
+            ("required_checks", ["rollback", 5]),
+            ("assessor_keys", {KID: "never"}),
+        ):
+            with (
+                self.subTest(name=name, value=value),
+                self.assertRaisesRegex(AssessmentRefused, f"no order.*{name}"),
+            ):
+                self.sign({**order, name: value})
+        for name in order:
+            for value in (None, 5, "x", [], {}):
+                with self.subTest(name=name, value=value):
+                    try:
+                        self.sign({**order, name: value})
+                    except AssessmentRefused:
+                        pass
+            with (
+                self.subTest(name=name),
+                self.assertRaisesRegex(AssessmentRefused, "no order"),
+            ):
+                self.sign({key: order[key] for key in order if key != name})
 
     def test_an_incomplete_test_is_not_signed(self):
         order = self.order()

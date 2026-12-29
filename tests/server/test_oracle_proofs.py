@@ -135,7 +135,7 @@ class Refusing(ProofCase):
         self.assertEqual(self.details["required_tier"], "observer")
         # Asking again and again is how it wakes up.
         self.pass_time(1)
-        for _ in range(6):
+        for _ in range(7):
             self.stopped(403, "AGENT_HIBERNATING", self.issue)
             self.pass_time(10)
         self.issue()
@@ -193,6 +193,34 @@ class Refusing(ProofCase):
         self.enter_breach(OTHER)
         reason = self.stopped(503, "UNAVAILABLE", self.issue)
         self.assertEqual(reason, "TRUST_NOT_MEASURED")
+
+    def test_the_record_says_why_library_refused(self):
+        """The agent does not hear it. KTP asks to keep it for whoever looks later."""
+        self.enter_breach(AGENT)
+        self.stopped(403, "POLICY_VIOLATION", self.issue)
+        self.assertEqual(self.last()["content"]["why"], "REPAIR_UNRECONCILED")
+        self.assertNotIn("why", self.details)
+
+    def test_the_record_says_what_library_could_not_learn(self):
+        self.now += 6000
+        self.report(anomaly=None)
+        self.stopped(503, "UNAVAILABLE", self.issue)
+        unknown = self.last()["content"]["undefined_inputs"]
+        self.assertIn({"input": "anomaly", "layer": "feed", "state": "stale"}, unknown)
+        self.assertNotIn("undefined_inputs", self.details)
+
+    def test_the_record_says_why_a_proof_cannot_be_signed(self):
+        end = self.now // 1000 + 3
+        with self.store.write() as db:
+            db.execute(
+                "UPDATE signing_keys SET not_after = ? WHERE purpose = 'trust-proof'",
+                (end,),
+            )
+        self.open()
+        self.report()
+        reason = self.stopped(503, "UNAVAILABLE", self.issue)
+        self.assertEqual(reason, "PROOF_INVALID")
+        self.assertRegex(self.last()["content"]["why"], "TP_")
 
     def test_a_silent_sensor(self):
         self.now += 6000
@@ -321,6 +349,26 @@ class Revoking(ProofCase):
         self.proofs.revoke(proof, by=OPERATOR)
         self.refused(404, "no such proof", self.proofs.revoke, "x", by=OPERATOR)
 
+    def test_a_change_of_the_agent_takes_its_proofs_back(self):
+        """They say what the former registration was worth."""
+        other = "agent:guarantor:7gen:optimized:00000001"
+        self.register(agent_id=other)
+        agents = self.knowledge.agents
+        for change in (
+            lambda: agents.change(AGENT, {"assurance_level": 2}, by=OPERATOR),
+            lambda: agents.remove(AGENT, by=OPERATOR),
+        ):
+            mine = self.issue()
+            theirs = self.issue_for(other)
+            change()
+            with self.store.read() as db:
+                self.assertTrue(self.proofs.find(db, mine["proof_id"]).revoked)
+                self.assertFalse(self.proofs.find(db, theirs["proof_id"]).revoked)
+
+    def issue_for(self, agent):
+        self.assess(agent_id=agent)
+        return self.issue(agent=agent)
+
     def test_a_revocation_survives_a_restart(self):
         proof = self.issue()
         self.proofs.revoke(proof["proof_id"], **MINE)
@@ -370,8 +418,27 @@ class Keeping(ProofCase):
         with self.store.read() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM proofs").fetchone(), (0,))
 
+    def test_a_proof_from_a_wrong_future_never_counts(self):
+        """The operator corrects the clock. KTP: that restores nothing that ended."""
+        self.now += 500_000
+        self.answer()
+        self.report()
+        self.assess()
+        proof = self.issue()
+        name, issued_at = proof["proof_id"], self.now
+        self.now -= 500_000
+        self.open()
+        self.report()
+        self.refused(404, "no such proof", self.ask, proof)
+        self.refused(404, "no such proof", self.proofs.refresh, AGENT, name)
+        self.proofs.forget()
+        self.now = issued_at
+        self.report()
+        self.refused(404, "no such proof", self.ask, proof)
+
     def test_a_proof_that_counts_is_not_forgotten(self):
         proof = self.issue()
+        self.proofs.forget()
         self.now += 7999
         self.proofs.forget()
         self.assertIsNotNone(self.proofs.basis(proof["proof_id"]))

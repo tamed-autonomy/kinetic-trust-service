@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import threading
 import time
 import unittest
 from dataclasses import replace
@@ -293,6 +294,26 @@ class Running(ProgramCase):
         self.assertEqual((await self.get("/v1/health", "agent")).status_code, 503)
         found = (await self.get("/v1/status")).json()
         self.assertEqual(found["problems"], ["the disk is full"])
+
+    async def test_the_status_holds_nobody_up(self):
+        program = self.open()
+        begun, go = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+
+        def advise():
+            begun.set()
+            go.wait(20)
+            return ["look at this"]
+
+        program.advice.append(advise)
+        await self.start(program)
+        status = asyncio.create_task(self.get("/v1/status"))
+        await self.until(begun.is_set)
+        self.assertEqual((await self.get("/v1/health")).status_code, 200)
+        # The answer about health came first, although the status was asked first.
+        self.assertFalse(status.done())
+        go.set()
+        self.assertIn("look at this", (await status).json()["warnings"])
 
     async def test_the_status_is_for_operators_and_auditors(self):
         program = self.open()

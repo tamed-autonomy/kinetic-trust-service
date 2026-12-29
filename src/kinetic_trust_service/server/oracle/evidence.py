@@ -1,9 +1,13 @@
 """Everything that the Oracle knows, and the evidence that follows from it."""
 
+import hashlib
 from decimal import ROUND_DOWN, Decimal
 
+import rfc8785
 from kinetic_trust_library.v3.api import classify_trust_tier
+from kinetic_trust_library.v3.native_envelope import declared_supervision_floor
 
+from ..common.documents import read_object
 from ..common.sources import Evidence, Sources
 from .agents import AGENT_TABLES, Agents
 from .assessments import ASSESSMENT_TABLES, Assessments
@@ -13,6 +17,9 @@ from .soul import SOUL_TABLES, Soul
 from .tiers import TIERS, required_tier
 
 __all__ = ["KNOWLEDGE_TABLES", "Knowledge"]
+
+# So many standings are kept. Then all of them are calculated again.
+_REMEMBERED = 1000
 
 KNOWLEDGE_TABLES = AGENT_TABLES + SOUL_TABLES + BREACH_TABLES + ASSESSMENT_TABLES
 
@@ -38,19 +45,33 @@ class Knowledge:
         self._store = store
         self._now = now
         shared = {"put": put, "now": now}
-        self.agents = Agents(store, **shared, ended=Assessments.end_all)
+        self.agents = Agents(
+            store, **shared, ended=Assessments.end_all, entitled=rules.entitled
+        )
         self.readings = Readings(rules, now=now)
         self.soul = Soul(rules, store, **shared)
         self.breaches = Breaches(
             rules,
             store,
             **shared,
-            agent_of=self.agents.find,
+            agent_of=self.agents.find_then,
             standing_of=self._standing,
         )
         self.assessments = Assessments(
             rules, store, **shared, agent_of=self.agents.find
         )
+        self._deployment = read_object(rules.policy.deployment)
+        self._standings = {}
+
+    def _standing_of(self, raw):
+        """Return the standing for a registration as it is stored. The same one gets
+        the same standing, so this calculates it once."""
+        name = hashlib.sha256(raw.encode()).digest()
+        if name not in self._standings:
+            if len(self._standings) >= _REMEMBERED:
+                self._standings.clear()
+            self._standings[name] = self._standing(read_object(raw.encode()))
+        return self._standings[name]
 
     def _standing(self, agent):
         """Return the standing that an agent would have without any breach."""
@@ -82,9 +103,12 @@ class Knowledge:
         found = self.agents.shown(agent)
         if found is None:
             return None
+        registered = {**found}
+        del registered["registered_at"]
         with self._store.read() as db:
             barred = self.breaches.known(db, agent, found["lineage_id"])
-        standing = None if barred else wire_standing(self._standing(found))
+        raw = rfc8785.dumps(registered).decode()
+        standing = None if barred else wire_standing(self._standing_of(raw))
         return {**found, "current_e_base": standing}
 
     def warnings(self):
@@ -97,21 +121,31 @@ class Knowledge:
             found.append(f"no answer of {framework} about {operation}")
         if self.breaches.listed():
             found.append("an open breach stops the whole zone")
-        return found + self._out_of_reach()
+        with self._store.read() as db:
+            agents = self.agents.raw(db)
+        for agent in agents:
+            if (why := self.agents.not_entitled(agent)) is not None:
+                found.append(f"the rules do not entitle {agent}: {why}")
+        return found + self._out_of_reach(agents.values())
 
-    def _out_of_reach(self):
+    def _out_of_reach(self, registrations):
         """Name the actions that no agent can do, however calm the zone is."""
-        standings = [self._standing(agent) for agent in self.agents.listed()]
-        if not standings:
+        if not registrations:
             return []
-        best = max(standings)
+        best = max(self._standing_of(raw) for raw in registrations)
         # Cut, because a rounded one could look sufficient.
         shown = best.quantize(Decimal("0.1"), ROUND_DOWN)
         tier = TIERS.index(classify_trust_tier(best))
         found = []
         for name, action in self._rules.actions.items():
             needed = required_tier(action.action_class)
-            if tier < TIERS.index(needed) or best < action.demand:
+            floor = declared_supervision_floor(
+                self._deployment,
+                demand=action.demand,
+                decision_capacity=best,
+                capacity_known=True,
+            )
+            if tier < TIERS.index(needed) or floor == "silent_veto":
                 found.append(
                     f"no agent can do {name}: it needs the tier {needed} and "
                     f"{action.demand} points, and the highest standing is {shown}"

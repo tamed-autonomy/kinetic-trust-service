@@ -56,6 +56,35 @@ class Answering(KnowledgeCase):
             {FRAMEWORK: {"state": "veto", "constraint": {"soul": 1, **CONSTRAINT}}},
         )
 
+    def test_an_answer_from_a_wrong_future_never_counts(self):
+        """The operator corrects the clock. The answer was never meant for later."""
+        self.now += 366 * DAY
+        self.answer(days=30)
+        end = self.now
+        self.now -= 366 * DAY
+        self.assertEqual(self.known(), {})
+        self.assertEqual(self.knowledge.soul.listed(), [])
+        self.knowledge.soul.forget()
+        self.now = end + DAY
+        self.assertEqual(self.known(), {})
+
+    def test_only_an_answer_that_has_ended_is_forgotten(self):
+        self.answer()
+        self.knowledge.soul.forget()
+        self.assertTrue(self.known())
+        self.now += DAY
+        self.knowledge.soul.forget()
+        with self.store.read() as db:
+            left = db.execute("SELECT count(*) FROM soul_answers").fetchone()
+        self.assertEqual(left, (0,))
+
+    def test_the_last_day_is_a_whole_one(self):
+        today = self.now // DAY * DAY
+        self.now = today + DAY // 2
+        self.answer(until=write_time(today + 32 * DAY - 1))
+        self.assertTrue(self.known())
+        self.refused(400, "31 days", self.answer, until=write_time(today + 32 * DAY))
+
     def test_a_shorter_answer_replaces_a_longer_one(self):
         self.answer(days=9)
         self.answer(days=1)
@@ -92,6 +121,8 @@ class Answering(KnowledgeCase):
             (f"actions/{REPORT}/method", "POST"),
             (f"actions/{REPORT}/class", "Write (modify)"),
             (f"actions/{REPORT}/affected_outside", []),
+            (f"actions/{REPORT}/demand", 19),
+            (f"actions/{REPORT}/limits", {"max_bytes": 1_000_000}),
         ):
             with self.subTest(path=path):
                 self.open()
@@ -126,7 +157,7 @@ class Answering(KnowledgeCase):
         self.assertEqual(self.knowledge.soul.listed(), [])
 
     def test_the_form_is_checked(self):
-        end = write_time(self.now + 31 * DAY + 1)
+        end = write_time(self.now + 32 * DAY)
         for changes, text in (
             ({"framework": "nobody"}, "framework"),
             ({"framework": []}, "framework"),
@@ -136,6 +167,7 @@ class Answering(KnowledgeCase):
             ({"state": []}, "state"),
             ({"until": write_time(self.now)}, "until"),
             ({"until": end}, "until"),
+            ({"until": "1969-12-31T23:59:59.999Z"}, "until: .* 1970"),
             ({"until": "soon"}, "time"),
             ({"until": None}, "time"),
             ({"reason": ""}, "reason"),

@@ -113,6 +113,36 @@ class Barring(BreachCase):
         self.register(lineage_id="lineage-3")
         self.assertFalse(self.repair().reentry_eligible)
 
+    def test_a_breach_that_shows_after_the_removal_is_not_shed(self):
+        """The guide tells the operator to remove an agent first, and to look then."""
+        self.now += 5000
+        self.knowledge.agents.remove(AGENT, by=OPERATOR)
+        self.now += 5000
+        self.enter(late=7000)
+        self.assertEqual(self.records()[-1]["content"]["lineage_id"], "lineage-1")
+        self.assertEqual(self.records()[-1]["content"]["terminator"], "team-reports")
+        new = "agent:guarantor:7gen:optimized:00000001"
+        self.register(agent_id=new)
+        self.register(lineage_id="lineage-3")
+        self.assertFalse(self.repair(new).reentry_eligible)
+        self.assertFalse(self.repair().reentry_eligible)
+
+    def test_a_breach_belongs_to_the_registration_of_its_time(self):
+        self.now += 5000
+        self.knowledge.agents.remove(AGENT, by=OPERATOR)
+        self.now += 5000
+        self.register(lineage_id="lineage-3")
+        for late, lineage in (
+            (20_000, "lineage-1"),
+            # At that time it was not registered. The next registration is closer.
+            (1, "lineage-1"),
+            (0, "lineage-3"),
+        ):
+            with self.subTest(late=late):
+                self.enter(late=late)
+                content = self.records()[-1]["content"]
+                self.assertEqual(content["lineage_id"], lineage)
+
     def test_a_later_breach_costs_at_least_as_much_as_the_one_before(self):
         rules = zone_rules()
         rules["repair"]["classes"][ENTRY]["delta"] = 0.5
@@ -222,6 +252,12 @@ class Zonewide(BreachCase):
         self.assertEqual(len(current["arrivals"]), 1)
 
     def test_the_roots_are_those_who_answer_for_the_agents(self):
+        self.assertEqual(self.evidence().ledger["accountable_roots"], 2)
+        metadata = {"owner": "team-reports"}
+        self.knowledge.agents.change(OTHER, {"metadata": metadata}, by=OPERATOR)
+        self.assertEqual(self.evidence().ledger["accountable_roots"], 1)
+        metadata = {"owner": "team-others"}
+        self.knowledge.agents.change(OTHER, {"metadata": metadata}, by=OPERATOR)
         self.assertEqual(self.evidence().ledger["accountable_roots"], 2)
         self.knowledge.agents.remove(OTHER, by=OPERATOR)
         self.assertEqual(self.evidence().ledger["accountable_roots"], 1)

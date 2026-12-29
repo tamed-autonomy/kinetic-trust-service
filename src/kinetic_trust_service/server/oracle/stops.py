@@ -23,13 +23,26 @@ _LOG = logging.getLogger(__name__)
 
 
 class Stops:
-    """``connect`` makes a client for the enforcement point."""
+    """``connect`` makes a client for the enforcement point.
+
+    One is enough for all stops. The enforcement point allows each program only a few
+    connections, and many stops can come at once.
+    """
 
     def __init__(self, connect, store, *, put, now):
         self._connect = connect
         self._store = store
         self._put = put
         self._now = now
+        self._client = None
+
+    async def hold(self):
+        """Run as long as the program does, and end the connection then."""
+        try:
+            await asyncio.Event().wait()
+        finally:
+            if self._client is not None:
+                await self._client.close()
 
     async def tell(self, event, agent=None):
         """Send a stop for one agent, or for all. Return the header that says how it
@@ -40,19 +53,28 @@ class Stops:
         if why is None:
             return {STOP_HEADER: CONFIRMED}
         _LOG.warning("the enforcement point has not confirmed %s: %s", event, why)
-        await asyncio.to_thread(self._note, stop, why)
+        try:
+            await asyncio.to_thread(self._note, stop, why)
+        except Exception:
+            # The operator still has to hear that nobody confirmed it.
+            _LOG.exception("this could not be recorded")
         return {STOP_HEADER: _UNCONFIRMED}
 
     async def _send(self, stop):
         """Return why nobody confirmed the stop, or None."""
-        client = self._connect()
         try:
-            reply = await client.ask("POST", _PATH, stop, seconds=_LONGEST_WAIT)
-            return None if reply.status == 204 else f"it answers {reply.status}"
+            if self._client is None:
+                self._client = self._connect()
+            # Hearing of a stop twice changes nothing.
+            reply = await self._client.ask(
+                "POST", _PATH, stop, seconds=_LONGEST_WAIT, again=True
+            )
         except CallFailed as error:
             return str(error)
-        finally:
-            await client.close()
+        except Exception as error:
+            _LOG.exception("a stop could not be sent")
+            return type(error).__name__
+        return None if reply.status == 204 else f"it answers {reply.status}"
 
     def _note(self, stop, why):
         content = {"event": "stop_unconfirmed", "stop": stop["event"], "why": why}

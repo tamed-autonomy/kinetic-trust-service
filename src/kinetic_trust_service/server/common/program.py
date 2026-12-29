@@ -341,7 +341,13 @@ class Program:
             200 if healthy else 503,
         )
 
+    def _state(self):
+        """Return what is wrong, and what could be better."""
+        return self.problems(), [text for advice in self.advice for text in advice()]
+
     async def _status(self, request):
+        # Some advice needs a calculation for every agent.
+        problems, warnings = await asyncio.to_thread(self._state)
         return json_response(
             {
                 **self._names(),
@@ -353,8 +359,8 @@ class Program:
                     "checked": self.clock.checked,
                 },
                 "revoked_certificates_list": self.revocations.floor[0],
-                "problems": self.problems(),
-                "warnings": [text for advice in self.advice for text in advice()],
+                "problems": problems,
+                "warnings": warnings,
                 **self._key_info(),
             }
         )

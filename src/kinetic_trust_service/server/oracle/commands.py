@@ -56,7 +56,11 @@ def _agent_draft(options):
 def _agent_register(options):
     found = _ask(options, "POST", "/v1/agents", _read(options.file))
     standing = found["initial_e_base"]
-    print(f"Registered {found['agent_id']} with a standing of {standing}.")
+    if standing is None:
+        said = "with no standing, because a breach of its lineage is open"
+    else:
+        said = f"with a standing of {standing}"
+    print(f"Registered {found['agent_id']} {said}.")
 
 
 def _agent_list(options):
@@ -188,6 +192,8 @@ def _assessment_sign(options):
     order = _read(options.order)
     checks = {}
     for name, at, evidence in options.check:
+        if name in checks:
+            raise Mistake(f"the check {name} is there twice")
         try:
             seconds = read_time(at) // 1000
         except ValueError as error:
