@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import threading
 import time
+from base64 import urlsafe_b64encode
 from unittest.mock import patch
 
 import rfc8785
@@ -297,6 +298,8 @@ class Reading(RecorderCase):
                 "contents_deleted": 0,
                 "chain_unbroken": True,
                 "signatures_valid": None,
+                "signatures_checked": 0,
+                "signatures_unchecked": 0,
                 "anchors_verified": 0,
                 "problem": None,
             },
@@ -315,10 +318,10 @@ class Reading(RecorderCase):
         begun, go_on = threading.Event(), threading.Event()
         verify = self.recorder.chain.verify
 
-        def slow(*arguments):
+        def slow(*arguments, **more):
             begun.set()
             go_on.wait(10)
-            return verify(*arguments)
+            return verify(*arguments, **more)
 
         with patch.object(self.recorder.chain, "verify", slow):
             running = asyncio.create_task(self.check(first, first))
@@ -408,6 +411,48 @@ class Reading(RecorderCase):
         self.assertEqual(begins["chain_position"], 3)
         self.assertEqual(begins["record_hash"], first["previous_hash"])
         self.assertEqual(first["sequence_number"], 4)
+
+    async def test_a_wrong_signature_breaks_no_chain(self):
+        """The record is as it came. That is all that the chain promises."""
+        await self.begin()
+        first = decision(carrier="a.b.c")
+        await self.post(first)
+        found = (await self.check(first["record_id"], first["record_id"])).json()
+        self.assertEqual(
+            [
+                found[name]
+                for name in ("verified", "chain_unbroken", "signatures_valid")
+            ],
+            [False, True, False],
+        )
+        self.assertIn("DG_CARRIER_FORMAT", found["problem"])
+        # The recorder still works.
+        self.assertEqual((await self.post()).status_code, 202)
+
+    async def test_a_signature_without_its_key_shows_nothing(self):
+        await self.begin()
+        segments = (
+            {"alg": "ES256", "kid": "a", "typ": "ktp-decision-geometry-v1"},
+            {"geometry": {"evaluator": "a", "audience": "a"}},
+            {},
+        )
+        signed = ".".join(
+            urlsafe_b64encode(rfc8785.dumps(part)).rstrip(b"=").decode()
+            for part in segments
+        )
+        first = decision(carrier=signed)
+        await self.post(first)
+        found = (await self.check(first["record_id"], first["record_id"])).json()
+        self.assertEqual(
+            [
+                found[name]
+                for name in ("verified", "chain_unbroken", "signatures_valid")
+            ],
+            [False, True, None],
+        )
+        self.assertEqual(
+            [found[f"signatures_{name}"] for name in ("checked", "unchecked")], [0, 1]
+        )
 
     async def test_a_broken_chain_stops_the_recorder(self):
         """KTP-AUDIT: preserve the evidence, and do not try to fix the chain."""
@@ -499,6 +544,8 @@ class Keeping(RecorderCase):
                 "contents_deleted": 1,
                 "chain_unbroken": True,
                 "signatures_valid": None,
+                "signatures_checked": 0,
+                "signatures_unchecked": 0,
                 "anchors_verified": 0,
                 "problem": None,
             },

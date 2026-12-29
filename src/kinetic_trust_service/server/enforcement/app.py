@@ -8,12 +8,12 @@ import sys
 from functools import partial
 
 from ..common.client import Link
+from ..common.geometry import GEOMETRY
 from ..common.program import SIGNING_TABLES, Program
 from ..common.refusal import Refusal
 from ..common.start import start
 from ..common.web import Response, Route
 from .gate import ENFORCEMENT_TABLES, Gate
-from .signature import GEOMETRY
 
 __all__ = ["UPGRADES", "Enforcer", "main"]
 

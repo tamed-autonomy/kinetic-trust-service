@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import rfc8785
 
 from kinetic_trust_service.server.common.client import Reply
+from kinetic_trust_service.server.common.geometry import GEOMETRY
 from kinetic_trust_service.server.common.keys import KEY_TABLES, Keys
 from kinetic_trust_service.server.common.outbox import OUTBOX_TABLES
 from kinetic_trust_service.server.common.profiles import ZoneRules
@@ -22,7 +23,6 @@ from kinetic_trust_service.server.common.records import pack_record
 from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.server.common.web import Request
 from kinetic_trust_service.server.enforcement import case, gate
-from kinetic_trust_service.server.enforcement.signature import GEOMETRY
 
 from .zone import SECRET
 

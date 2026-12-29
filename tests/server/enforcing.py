@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import rfc8785
 
 from kinetic_trust_service.server.common.client import CallFailed, Reply
+from kinetic_trust_service.server.common.geometry import GEOMETRY
 from kinetic_trust_service.server.common.keys import KEY_TABLES, Keys
 from kinetic_trust_service.server.common.outbox import OUTBOX_TABLES
 from kinetic_trust_service.server.common.records import pack_record
@@ -21,7 +22,6 @@ from .zone import AGENT, SECRET
 
 TEXT = {"text": "All programs are running."}
 UPGRADES = (KEY_TABLES, OUTBOX_TABLES, ENFORCEMENT_TABLES)
-GEOMETRY = "decision-geometry"
 EVIDENCE, FACTS = "evidence", "facts"
 
 

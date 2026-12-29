@@ -88,6 +88,28 @@ class Acting(ActingCase):
         self.assertEqual(record["action"], REPORT)
         self.assertEqual(record["content"]["outcome"], "written")
 
+    async def test_the_recorder_checks_the_signatures(self):
+        await self.begin()
+        await self.act(await self.issue())
+        await self.act(await self.issue(), "request-2", json={"text": "Another"})
+        await self.act(await self.issue(), "request-3")
+        done, _, last = await self.recorded(3)
+        port = self.body["programs"]["recorder"]["port"]
+        reply = await self.client("auditor").post(
+            f"https://localhost:{port}/v1/flight-recorder/verify",
+            json={
+                "start_record_id": done["record_id"],
+                "end_record_id": last["record_id"],
+            },
+        )
+        found = reply.json()
+        self.assertEqual(
+            [found[name] for name in ("verified", "signatures_valid", "problem")],
+            [True, True, None],
+        )
+        # One was refused before there was anything to sign.
+        self.assertEqual(found["signatures_checked"], 2)
+
     async def test_a_refusal_leaves_the_connection_open(self):
         await self.begin()
         proof = await self.issue()

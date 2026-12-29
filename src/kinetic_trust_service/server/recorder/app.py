@@ -230,20 +230,29 @@ class Recorder:
     async def _verify(self, request):
         """This also works while the chain is broken: then it is needed most."""
         body = request.members(start_record_id=str, end_record_id=str)
-        report = await self._answer(
-            request, self.chain.verify, body["start_record_id"], body["end_record_id"]
-        )
-        right = report.problem is None
+        part = body["start_record_id"], body["end_record_id"]
+        report = await self._answer(request, self.chain.verify, *part, signatures=True)
+        right, signed = report.problem is None, report.signatures
+        valid = signed.problem is None
         return json_response(
             {
-                # A content that is gone cannot be checked, so it does not count.
-                "verified": right and not report.deleted,
+                # What is gone cannot be checked, so it does not count.
+                "verified": right
+                and valid
+                and not (report.deleted or signed.unchecked),
                 "records_checked": report.checked,
                 "contents_deleted": report.deleted,
                 "chain_unbroken": right,
-                "signatures_valid": None,
+                # Without any, or without a key for each, nobody can say this.
+                "signatures_valid": (
+                    None
+                    if valid and (signed.unchecked or not signed.checked)
+                    else valid
+                ),
+                "signatures_checked": signed.checked,
+                "signatures_unchecked": signed.unchecked,
                 "anchors_verified": 0,
-                "problem": report.problem,
+                "problem": report.problem or signed.problem,
             }
         )
 

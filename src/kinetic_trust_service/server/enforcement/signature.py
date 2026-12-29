@@ -12,33 +12,10 @@ from kinetic_trust_library.v3.api import (
 )
 
 from ..common.documents import read_object
+from ..common.geometry import GEOMETRY, geometry_keys
 from ..common.proof_check import SIGNED_WITH
 
-__all__ = ["GEOMETRY", "KeyInside", "geometry_keys", "sign_geometry"]
-
-GEOMETRY = "decision-geometry"
-
-
-def geometry_keys(keys, evaluator):
-    """Return ``keys`` by name in the form in which Library asks for them.
-
-    ``evaluator`` is the name of the enforcement point in every decision record. It
-    is the audience too, because it evaluates only what is asked of itself.
-    """
-    return {
-        key.kid: {
-            **key.jwk,
-            "kid": key.kid,
-            "curve": key.jwk["crv"],
-            "issuer": evaluator,
-            "audience": evaluator,
-            "role": "decision-geometry-evaluator",
-            "not_before": key.not_before,
-            "not_after": key.not_after,
-            "revoked": key.revoked,
-        }
-        for key in keys
-    }
+__all__ = ["KeyInside", "sign_geometry"]
 
 
 class KeyInside:
@@ -83,7 +60,9 @@ def sign_geometry(raw, signer, *, verifier, proof, request, ends, now, clock_hea
         "supporting_expiries": ends,
     }
     carrier_verifier = InstalledGeometryCarrierVerifier(
-        rfc8785.dumps(geometry_keys([key], body["evaluator"])),
+        rfc8785.dumps(
+            geometry_keys([key], evaluator=body["evaluator"], audience=body["audience"])
+        ),
         rfc8785.dumps(context),
         verifier,
         (SIGNED_WITH,),
