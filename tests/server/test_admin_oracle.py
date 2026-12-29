@@ -126,6 +126,12 @@ class TellingWhatOthersSay(AskingTheOracle):
         self.assertIn("the whole zone", printed)
         printed = await self.command(self.do, "breach", "list")
         self.assertIn(breach["breach_id"], printed)
+        file = self.write(
+            "other.json",
+            registration(agent_id="agent:guarantor:7gen:optimized:e5f6a7b8"),
+        )
+        printed = await self.command(self.do, "agent", "register", file)
+        self.assertIn("no standing, because a breach", printed)
         await self.command(
             self.do, "breach", "withdraw", breach["breach_id"], "--reason", "Wrong log"
         )
@@ -170,6 +176,11 @@ class TestingAnAgent(AskingTheOracle):
             self.refused,
             "rollback: ",
             *words[:-3], "rollback", "yesterday", evidence, *out,
+        )  # fmt: skip
+        await asyncio.to_thread(
+            self.refused,
+            "rollback is there twice",
+            *words, "--check", "rollback", when, evidence, *out,
         )  # fmt: skip
         words += ("--check", "permissions", when, evidence, *out)
         printed = await asyncio.to_thread(self.do, *words)

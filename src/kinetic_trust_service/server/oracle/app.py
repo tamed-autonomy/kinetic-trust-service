@@ -71,7 +71,7 @@ class Oracle:
         )
         program.tasks.append(self.stops.hold)
         program.advice.append(self.knowledge.warnings)
-        program.jobs.append(self.proofs.forget)
+        program.jobs += [self.proofs.forget, self.knowledge.soul.forget]
         program.tell_revocation = partial(self.stops.tell, "key_revoked")
         self.routes = (
             *self._proof_routes(),

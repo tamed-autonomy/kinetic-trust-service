@@ -209,6 +209,19 @@ class Checked(unittest.TestCase):
                 {"method": "guess"},
                 "rules: factor aggregation",
             ),
+            *(
+                ("risk_factors/trust_trend/aggregation", value, "rules.*aggregation")
+                for value in (
+                    "weighted_average",
+                    None,
+                    {},
+                    {"method": 5},
+                    {"method": "weighted_average", "parameters": 5},
+                    {"method": "weighted_average", "parameters": {"weights": 5}},
+                    {"method": "weighted_average", "parameters": {"weights": []}},
+                    {"method": "weighted_average", "parameters": {"weights": ["1"]}},
+                )
+            ),
             ("aliases", {"unknown": ANOMALY}, "rules: .* alias"),
             ("sensors", {}),
             (sensor, None),
@@ -384,6 +397,19 @@ class Checked(unittest.TestCase):
         found = ZoneRules(body(rules))
         almost = {**rules["actions"][REPORT]["parameters"], "overwrite": 1}
         self.assertIsNone(found.find("PUT", "/reports/2026", almost))
+
+    def test_one_key_stands_for_one_assessor(self):
+        """Otherwise the name in an order would not say who has to do the test."""
+        rules = zone_rules()
+        second = {**assessor_key(), "assessor": "assessor-2"}
+        rules["assessors"]["assessor-key-2"] = second
+        with self.assertRaisesRegex(
+            DeclarationRefused, "assessors.assessor-key-2: .* assessor-1"
+        ):
+            ZoneRules(body(rules))
+        # The same one can renew it.
+        second.update(assessor="assessor-1", not_after="2101-01-01T00:00:00Z")
+        ZoneRules(body(rules))
 
 
 class Signals(unittest.TestCase):

@@ -7,6 +7,13 @@ from functools import partial
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from ..common.forms import (
+    WORDS,
+    DeclarationRefused,
+    check_number,
+    check_object,
+    check_text,
+)
 from ..common.jws import sign_over
 from ..common.keys import sign_es256
 
@@ -14,7 +21,22 @@ __all__ = ["ATTESTATION", "AssessmentRefused", "seal_attestation", "sign_order"]
 
 ATTESTATION = "ktp-readiness-attestation-v1"
 # What an order says to the assessor. The rest is part of what the assessor signs.
-INSTRUCTIONS = ("required_checks", "max_age_seconds")
+INSTRUCTIONS = ("required_checks", "max_age_seconds", "assessor_keys")
+_ORDER = (
+    "attestation_version",
+    "attestation_id",
+    "subject",
+    "deployment_profile_digest",
+    "readiness_profile_digest",
+    "readiness_epoch",
+    "operation_id",
+    "scope",
+    "challenge",
+    "assessment_spec_digest",
+    "assessor_id",
+    *INSTRUCTIONS,
+)
+_LAST_SECOND = 2**53 - 1
 
 
 class AssessmentRefused(Exception):
@@ -33,14 +55,39 @@ def seal_attestation(body, *, key, kid):
     )
 
 
+def _check_order(order):
+    """Refuse anything that the Oracle did not write."""
+    check_object(order, "the file", *_ORDER)
+    if order["attestation_version"] != ATTESTATION:
+        raise DeclarationRefused("attestation_version: this is another one")
+    challenge, required = order["challenge"], order["required_checks"]
+    check_object(challenge, "challenge", "challenge_id", "nonce", "issued_at")
+    check_number(challenge["issued_at"], _LAST_SECOND, "challenge.issued_at")
+    check_number(order["max_age_seconds"], _LAST_SECOND, "max_age_seconds")
+    if type(required) is not list or not required:
+        raise DeclarationRefused("required_checks: needs a list")
+    for name in required:
+        check_text(name, WORDS, "required_checks")
+    if type(order["assessor_keys"]) is not dict:
+        raise DeclarationRefused("assessor_keys: needs an object")
+    for name, end in order["assessor_keys"].items():
+        check_number(end, _LAST_SECOND, f"assessor_keys.{name}")
+
+
 def sign_order(order, checks, *, key, kid, now):
     """Return the signed result of a test that was passed.
 
     ``checks`` holds for each required check the second in which it was done, and the
     digest of what shows that. A test that was not passed is not signed at all.
     """
-    if order.get("attestation_version") != ATTESTATION or "outcome" in order:
-        raise AssessmentRefused("this is no order of a test")
+    try:
+        _check_order(order)
+    except DeclarationRefused as error:
+        raise AssessmentRefused(f"this is no order of a test: {error}") from None
+    if kid not in order["assessor_keys"]:
+        raise AssessmentRefused(
+            f"the zone has no key {kid} of {order['assessor_id']} that counts"
+        )
     required, ordered_at = order["required_checks"], order["challenge"]["issued_at"]
     for name in required:
         if name not in checks:
@@ -65,7 +112,8 @@ def sign_order(order, checks, *, key, kid, now):
         ],
         assessed_at=now,
         issued_at=now,
-        expires_at=oldest + order["max_age_seconds"],
+        # Library takes no test that outlives the key of its assessor.
+        expires_at=min(oldest + order["max_age_seconds"], order["assessor_keys"][kid]),
         outcome="passed",
     )
     return seal_attestation(body, key=key, kid=kid)

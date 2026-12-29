@@ -61,6 +61,7 @@ class ZoneRules:
         self.assessors = rules.assessors
         self.actions = rules.actions
         self.frameworks = tuple(rules.body["soul_veto"]["frameworks"])
+        self.entitled = tuple(rules.body["boundary"]["entitled_subjects"])
         self.breach_deltas = {
             name: entry["delta"]
             for name, entry in sorted(rules.body["repair"]["classes"].items())

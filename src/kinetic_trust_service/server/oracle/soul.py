@@ -22,6 +22,7 @@ SOUL_TABLES = (
         framework TEXT NOT NULL,
         operation TEXT NOT NULL,
         question TEXT NOT NULL,
+        answered_at INTEGER NOT NULL,
         until INTEGER NOT NULL,
         state TEXT NOT NULL,
         reason TEXT NOT NULL,
@@ -31,7 +32,9 @@ SOUL_TABLES = (
 )
 
 _STATES = ("clear", "veto")
-_LONGEST = 31 * 24 * 60 * 60 * 1000
+_DAY = 24 * 60 * 60 * 1000
+# The last day of an answer is a whole one.
+_LONGEST_DAYS = 31
 # The schema of KTP for a constraint.
 CONSTRAINTS = (
     "tk_label",
@@ -60,6 +63,8 @@ def _question(action):
             "resource": action.resource,
             "parameters": json.loads(action.parameters),
             "class": action.action_class,
+            "demand": action.demand,
+            "limits": action.limits,
             "affected_outside": list(action.affected_outside),
         }
     )
@@ -106,8 +111,8 @@ class Soul:
             _one_of(body["state"], _STATES, "state")
             check_text(body["reason"], WORDS, "reason")
         until, now = check_moment(body["until"], "until"), self._now()
-        if not now < until <= now + _LONGEST:
-            raise bad("until: is in the future, and at most 31 days from now")
+        if not now < until < (now // _DAY + _LONGEST_DAYS + 1) * _DAY:
+            raise bad(f"until: is in the future, at most {_LONGEST_DAYS} days from now")
         constraint = _read_constraint(body["state"], body["constraint"])
         operation = body["operation"]
         record = new_record(
@@ -127,11 +132,12 @@ class Soul:
         )
         with self._store.write() as db:
             db.execute(
-                "INSERT OR REPLACE INTO soul_answers VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO soul_answers VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     body["framework"],
                     operation,
                     self._questions[operation],
+                    now,
                     until,
                     body["state"],
                     body["reason"],
@@ -142,8 +148,13 @@ class Soul:
 
     def _counting(self, db):
         """Return each answer that counts now."""
-        query = "SELECT * FROM soul_answers ORDER BY framework, operation"
-        rows, now = db.execute(query).fetchall(), self._now()
+        rows = db.execute(
+            """SELECT framework, operation, question, until, state, reason,
+                      constraint_body
+               FROM soul_answers WHERE answered_at <= ?1 AND ?1 < until
+               ORDER BY framework, operation""",
+            (self._now(),),
+        ).fetchall()
         return [
             {
                 "framework": framework,
@@ -154,10 +165,18 @@ class Soul:
                 "constraint": json.loads(constraint),
             }
             for framework, operation, question, until, state, reason, constraint in rows
-            if now < until
-            and framework in self._frameworks
+            if framework in self._frameworks
             and question == self._questions.get(operation)
         ]
+
+    def forget(self):
+        """Remove every answer that has ended. One from a wrong future goes too, or it
+        would count when its time comes."""
+        now = self._now()
+        with self._store.write() as db:
+            db.execute(
+                "DELETE FROM soul_answers WHERE until <= ?1 OR answered_at > ?1", (now,)
+            )
 
     def listed(self):
         with self._store.read() as db:

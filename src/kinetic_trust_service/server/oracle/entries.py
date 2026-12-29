@@ -34,6 +34,10 @@ def checked():
 def check_moment(text, where):
     """Return the milliseconds since 1970."""
     try:
-        return read_time(text)
+        found = read_time(text)
     except (TypeError, ValueError):
         raise bad(f"{where}: a time looks like 2027-01-15T08:00:00.000Z") from None
+    if found < 0:
+        # Library counts from then, and refuses everything with an earlier time.
+        raise bad(f"{where}: this is before 1970")
+    return found

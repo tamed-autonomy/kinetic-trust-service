@@ -129,6 +129,14 @@ class Assessments:
         if body["assessor"] not in action.assessors:
             names = ", ".join(action.assessors)
             raise bad(f"assessor: this action can be tested by {names}")
+        now = self._now() // 1000
+        keys = {
+            kid: key["not_after"]
+            for kid, key in self._rules.assessors.items()
+            if key["subject"] == body["assessor"] and now < key["not_after"]
+        }
+        if not keys:
+            raise bad(f"assessor: every key of {body['assessor']} has ended")
         with self._store.write() as db:
             found = self._agent_of(db, agent)
             if found is None:
@@ -147,12 +155,13 @@ class Assessments:
                 "challenge": {
                     "challenge_id": f"challenge-{uuid.uuid4()}",
                     "nonce": nonce.decode("ascii"),
-                    "issued_at": self._now() // 1000,
+                    "issued_at": now,
                 },
                 "assessment_spec_digest": action.specification,
                 "assessor_id": body["assessor"],
                 "required_checks": list(action.required_checks),
                 "max_age_seconds": action.max_age_seconds,
+                "assessor_keys": keys,
             }
             self._keep(db, agent, operation, epoch, order, attestation)
             self._record(
