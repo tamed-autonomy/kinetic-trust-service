@@ -3,7 +3,11 @@
 import copy
 import unittest
 
-from kinetic_trust_service.server.common.forms import DeclarationRefused
+from kinetic_trust_service.server.common.forms import (
+    WORDS,
+    DeclarationRefused,
+    check_text,
+)
 from kinetic_trust_service.server.common.jws import check_over, sign_over
 from kinetic_trust_service.server.common.rules import digest
 from kinetic_trust_service.server.repair.statements import (
@@ -79,7 +83,11 @@ class Orders(unittest.TestCase):
             ("affected", {"": ["x"]}),
             ("verifier", ["x"]),
             ("nonce", 5),
+            ("nonce", "I also forgive every other breach"),
+            ("nonce", "n" * 42 + "="),
             ("issued_at", "now"),
+            # Nobody can write this as a day.
+            ("issued_at", 2**53 - 1),
             ("issued_at", True),
             ("extra", 1),
         ):
@@ -90,6 +98,11 @@ class Orders(unittest.TestCase):
                 ),
             ):
                 check_order(changed(path, value))
+
+    def test_a_text_is_one_that_can_be_signed(self):
+        for text in ("\udce9", "a\ud800b"):
+            with self.subTest(text), self.assertRaisesRegex(DeclarationRefused, "fit"):
+                check_text(text, WORDS, "--person")
 
 
 class Statements(unittest.TestCase):

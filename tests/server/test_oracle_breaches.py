@@ -363,6 +363,40 @@ class Entering(BreachCase):
         content = self.records()[-1]["content"]
         self.assertEqual(content["parties"], {"team-others": [OTHER]})
 
+    def test_a_change_of_the_agent_does_not_change_whose_it_was(self):
+        """KTP-REPAIR attaches a breach to who answered for the agent then."""
+        start = self.now
+        change = self.knowledge.agents.change
+        for number in (1, 2, 3):
+            self.now += 1000
+            change(AGENT, {"metadata": {"owner": f"team-{number}"}}, by=OPERATOR)
+        # The last one of a moment holds from then on.
+        change(AGENT, {"metadata": {"owner": "team-4"}}, by=OPERATOR)
+        self.now += 1000
+        for late, owner in (
+            (5000, "team-reports"),
+            (4000, "team-reports"),
+            (3001, "team-reports"),
+            (3000, "team-1"),
+            (1001, "team-2"),
+            (1000, "team-4"),
+            (0, "team-4"),
+        ):
+            with self.subTest(late):
+                self.enter(affected=[AGENT], late=late)
+                content = self.records()[-1]["content"]
+                self.assertEqual(content["terminator"], owner)
+                self.assertEqual(content["parties"], {owner: [AGENT]})
+        self.knowledge.agents.remove(AGENT, by=OPERATOR)
+        self.enter(affected=[AGENT], late=2500)
+        self.assertEqual(self.records()[-1]["content"]["terminator"], "team-1")
+        self.assertEqual(self.now, start + 4000)
+
+    def test_a_breach_does_not_affect_more_people_than_a_record_can_name(self):
+        names = [f"customer {number}" for number in range(101)]
+        self.refused(400, "affected.*100", self.enter, affected=names)
+        self.enter(affected=names[1:])
+
     def test_a_breach_that_was_a_mistake_can_be_withdrawn(self):
         first, second = self.enter(), self.enter()
         self.knowledge.breaches.withdraw(first, "The log was wrong", by=OPERATOR)

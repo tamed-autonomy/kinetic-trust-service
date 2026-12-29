@@ -351,7 +351,7 @@ class Repairing(RepairingCase):
             await self.do("POST", f"{BREACHES}/key", key, status=201),
             {"breach_id": name, "party": CUSTOMER},
         )
-        body = {"breach_id": name, "verifier": VERIFIER}
+        body = {"breach_id": name, "verifier": VERIFIER, "replace": False}
         order = await self.do("POST", f"{BREACHES}/order", body, status=201)
         self.assertEqual(order["breach"]["anchor"], self.anchor())
         for kind, person in (

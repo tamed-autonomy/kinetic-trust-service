@@ -102,6 +102,11 @@ class People:
     def knows(self, person):
         return any(key.holder == person for key in self._keys.values())
 
+    def values_of(self, person):
+        """Return the value of every key of ``person``, whether it counts or not."""
+        keys = self._keys.values()
+        return {key.jwk["x"] for key in keys if key.holder == person}
+
     def holder(self, x):
         """Return whose key has this value, or None."""
         found = (key.holder for key in self._keys.values() if key.jwk["x"] == x)

@@ -23,6 +23,7 @@ __all__ = [
     "ORDER",
     "STATEMENT",
     "UNREPAIRABLE",
+    "agents_of",
     "check_order",
     "check_statement",
     "make_statement",
@@ -38,7 +39,9 @@ UNREPAIRABLE = "unrepairable"
 _UNDECLARED = "undeclared"
 
 _DIGEST = re.compile("sha256:[0-9a-f]{64}")
-_LAST_SECOND = 2**53 - 1
+_NONCE = re.compile("[A-Za-z0-9_-]{43}")
+# That of the year 9999.
+_LAST_SECOND = 253_402_300_799
 _BREACH = ("breach_id", "agent_id", "lineage_id", "entry_class", "reason")
 _ORDER = (
     *("order_version", "order_id", "zone_id", "breach", "route", "seeker"),
@@ -61,8 +64,9 @@ def _check_members(order):
     check_object(order, "the file", *_ORDER)
     if order["order_version"] != ORDER:
         raise DeclarationRefused("order_version: this is another one")
-    for name in ("order_id", "zone_id", "route", "seeker", "verifier", "nonce"):
+    for name in ("order_id", "zone_id", "route", "seeker", "verifier"):
         check_text(order[name], WORDS, name)
+    check_text(order["nonce"], _NONCE, "nonce")
     check_number(order["issued_at"], _LAST_SECOND, "issued_at")
     breach, affected = order["breach"], order["affected"]
     check_object(breach, "breach", *_BREACH, "anchor", "breached_at")
@@ -89,6 +93,11 @@ def check_order(order):
         _check_members(order)
     except DeclarationRefused as error:
         raise DeclarationRefused(f"this is no order of a repair: {error}") from None
+
+
+def agents_of(affected, person):
+    """Return the agents for which ``person`` takes part in a repair."""
+    return [name for name in affected[person] if name.startswith("agent:")]
 
 
 def _about(order):

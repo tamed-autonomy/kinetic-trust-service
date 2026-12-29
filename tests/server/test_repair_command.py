@@ -16,6 +16,7 @@ from kinetic_trust_service.server.common.jws import check_over
 from kinetic_trust_service.server.repair.command import main
 from kinetic_trust_service.server.repair.statements import STATEMENT, check_statement
 
+from .oracle import OTHER
 from .repairing import CUSTOMER, OWNER
 from .test_admin import Commands
 from .test_repair_statements import ORDER
@@ -92,12 +93,31 @@ class RepairCommands(Commands, unittest.TestCase):
 
     def test_there_is_no_key_without_its_public_half(self):
         """Nobody is even asked for a passphrase."""
-        there = self.write(self.order)
-        for file, out in ((self.home / "new.key", there), (there, self.home / "new")):
-            with self.subTest(file):
+        there, new = self.write(self.order), self.home / "new"
+        for file, out, text in (
+            (new, there, there),
+            (there, new, there),
+            (new, new, "two files"),
+            (new, self.home / "missing" / "out", "No such"),
+        ):
+            with self.subTest(file=file, out=out):
                 words = ("key", file, "--person", "x", "--out", out)
-                self.refused(str(there), *words, answers=())
+                self.refused(str(text), *words, answers=())
                 self.assertEqual(list(self.home.iterdir()), [there])
+
+    def test_a_signed_file_is_not_written_over(self):
+        self.sign("decline", CUSTOMER)
+        before = self.out.read_bytes()
+        self.sign("decline", CUSTOMER, check="exists already", answers=())
+        self.assertEqual(self.out.read_bytes(), before)
+
+    def test_a_text_that_cannot_be_signed_is_refused(self):
+        """A terminal can send bytes that are no UTF-8."""
+        words = ("key", self.home / "new", "--person", "caf\udce9", "--out", "x")
+        self.refused("--person", *words, answers=())
+        self.sign(
+            "harm", CUSTOMER, "--remains", "caf\udce9", check="--remains", answers=()
+        )
 
     def test_who_answers_for_the_agent_asks_and_takes_part(self):
         printed = self.sign("seek", OWNER, "--until", self.day(9))
@@ -119,15 +139,30 @@ class RepairCommands(Commands, unittest.TestCase):
             with self.subTest(harm):
                 printed = self.sign("harm", CUSTOMER, *more)
                 self.assertIn(harm, printed)
-                self.assertEqual("costs the agent more" in printed, unrepaired)
+                self.assertEqual("lets it cost the agent more" in printed, unrepaired)
                 found = self.signed()
                 self.assertEqual(found["residual_harm"], harm)
                 self.assertIs(found["unrepaired"], unrepaired)
                 self.out.unlink()
 
-    def test_an_affected_party_never_has_to_take_part(self):
-        self.sign("decline", CUSTOMER)
+    def test_a_person_never_has_to_take_part(self):
+        printed = self.sign("decline", CUSTOMER)
+        self.assertIn("No person who was harmed has to", printed)
+        self.assertNotIn("another breach", printed)
         self.assertEqual(self.signed()["kind"], "decline")
+
+    def test_who_answers_for_an_agent_that_was_harmed_has_to(self):
+        """KTP-REPAIR, Required, Not Invoked."""
+        affected = {CUSTOMER: [CUSTOMER], "team-others": ["team-others", OTHER]}
+        self.order["affected"] = affected
+        self.write(self.order)
+        printed = self.sign("decline", "team-others")
+        self.assertIn(
+            f"team-others answers for {OTHER}, and has to take part once the route was "
+            "followed. Not to do so is another breach",
+            printed,
+        )
+        self.assertNotIn(f"{CUSTOMER} answers", printed)
 
     def test_the_harm_has_to_be_said_in_one_way(self):
         self.make_key(CUSTOMER)
@@ -139,6 +174,9 @@ class RepairCommands(Commands, unittest.TestCase):
                 self.assertEqual(code, 2)
 
     def test_everybody_sees_the_order_before_the_passphrase(self):
+        agents = {"team-others": ["team-others", OTHER, "agent:b, for x"]}
+        self.order["affected"] = {**self.order["affected"], **agents}
+        self.write(self.order)
         key = self.make_key(CUSTOMER)
         out = self.home / "signed.json"
         words = ("decline", self.file, "--key", key, "--out", out)
@@ -156,10 +194,16 @@ class RepairCommands(Commands, unittest.TestCase):
             self.assertEqual(main([str(word) for word in words]), 1)
         (printed,) = seen
         breach = self.order["breach"]
+        names = ("order_id", "zone_id", "route", "seeker", "verifier", "nonce")
+        issued_at = datetime.fromtimestamp(self.order["issued_at"], UTC)
         for text in (
             *(breach[name] for name in breach),
-            *(self.order[name] for name in ("order_id", "route", "seeker", "verifier")),
-            *self.order["affected"],
+            *(self.order[name] for name in names),
+            issued_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            f"  zone: {self.order['zone_id']}\n",
+            f"affected: {CUSTOMER}\n",
+            # Each on a line of its own, because a name can have a comma in it.
+            f"affected: team-others\n    for: {OTHER}\n    for: agent:b, for x\n",
         ):
             self.assertIn(text, printed)
         self.assertIn("You do not take part", printed)
@@ -173,6 +217,21 @@ class RepairCommands(Commands, unittest.TestCase):
         self.assertTrue(printed.isascii())
         self.assertNotIn("\x1b", printed)
         self.assertIn(r"\u001b[2K\u0430", printed)
+        printed = self.sign("harm", CUSTOMER, "--remains", "\u0430")
+        self.assertIn(r"remains: \u0430.", printed)
+
+    def test_a_refusal_cannot_change_what_the_screen_shows(self):
+        for changes in ({"seeker": "\x1b[2J"}, {"\x1b[2J": 1}):
+            with self.subTest(changes):
+                self.write({**self.order, **changes})
+                words = ("seek", self.file, "--key", self.make_key(CUSTOMER))
+                more = ("--until", self.day(1), "--out", self.home / "signed")
+                code, printed = self.run_command(*words, *more)
+                self.assertEqual(code, 1)
+                self.assertNotIn("\x1b", printed)
+                self.assertIn("[2J", printed)
+                for file in self.home.glob("customer-12*"):
+                    file.unlink()
 
     def test_only_an_order_is_signed(self):
         self.write({**self.order, "nonce": 5})

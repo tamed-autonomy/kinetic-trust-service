@@ -7,7 +7,7 @@ from kinetic_trust_service.server.common.people import read_people
 from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.common.rules import digest
 
-from .oracle import AGENT, NOW, OPERATOR, OTHER
+from .oracle import AGENT, NOW, OPERATOR, OTHER, registration
 from .repairing import (
     AUTHORITY,
     CUSTOMER,
@@ -44,11 +44,17 @@ class RepairCase(BreachCase):
             for record in self.records():
                 self.knowledge.breaches.confirmed(db, record["record_id"], record_hash)
 
-    def order(self, *, breach=None, verifier=VERIFIER, confirmed=True):
+    def order(self, *, breach=None, verifier=VERIFIER, confirmed=True, replace=True):
         if confirmed:
             self.confirm()
-        body = {"breach_id": breach or self.breach, "verifier": verifier}
+        name = breach or self.breach
+        body = {"breach_id": name, "verifier": verifier, "replace": replace}
         return self.repairs.order(body, by=OPERATOR)
+
+    def declare(self, *people):
+        """Start again with these people in the declaration besides the usual ones."""
+        self.people = read_people({**PEOPLE, **dict(people)})
+        self.open()
 
     def add_key(self, entry=CUSTOMER_ENTRY, *, kid=KIDS[CUSTOMER], breach=None):
         body = {"breach_id": breach or self.breach, "key": {kid: entry}}
@@ -94,9 +100,10 @@ class FromBefore(BreachCase):
         self.assertEqual(found["parties"], {OTHER: [OTHER], CUSTOMER: [CUSTOMER]})
         self.assertIsNone(found["anchor"])
         self.assertFalse(self.repair().reentry_eligible)
-        body = {"breach_id": "breach-1", "verifier": VERIFIER}
+        body = {"breach_id": "breach-1", "verifier": VERIFIER, "replace": False}
         order = self.knowledge.repairs.order
-        self.refused(409, "Flight Recorder", order, body, by=OPERATOR)
+        text = "Flight Recorder.*earlier version.*withdraw"
+        self.refused(409, text, order, body, by=OPERATOR)
 
 
 class Ordering(RepairCase):
@@ -182,6 +189,30 @@ class Ordering(RepairCase):
                     confirmed=False,
                 )
 
+    def test_the_verifier_is_no_party_under_another_name(self):
+        """KTP-REPAIR: independent of every party at the date of the record."""
+        self.breach = self.enter(affected=[OTHER, "M\u00fcller"])
+        owners = {AGENT: "Buyer Ltd", OTHER: "Another Ltd"}
+        for agent, owner in owners.items():
+            change = {"metadata": {"owner": owner}}
+            self.knowledge.agents.change(agent, change, by=OPERATOR)
+        self.register(
+            agent_id="agent:guarantor:7gen:optimized:00000001",
+            metadata={**registration()["metadata"], "owner": "Sister Ltd"},
+        )
+        names = (
+            *(AGENT, "lineage-1", OWNER, OTHER, "team-others", *owners.values()),
+            # An agent of the same lineage.
+            *("Sister Ltd", "sister ltd"),
+            # The same letters in another form.
+            *("Mu\u0308ller", "M\u00dcLLER"),
+        )
+        for name in names:
+            with self.subTest(name):
+                self.declare(("key-8", person_key(name, 8, verifies=True)[1]))
+                self.refused(400, "takes part", self.order, verifier=name)
+        self.order()
+
     def test_every_key_has_to_count_now(self):
         for person, text in (
             (OWNER, "no key of team-reports counts"),
@@ -200,13 +231,36 @@ class Ordering(RepairCase):
             404, "no such breach", self.order, breach="breach-1", confirmed=False
         )
         for body, status, text in (
-            ({}, 400, "is missing"),
-            ({"breach_id": self.breach}, 400, "verifier is missing"),
-            ({"breach_id": 5, "verifier": VERIFIER}, 404, "no such breach"),
-            ({"breach_id": self.breach, "verifier": ""}, 400, "verifier"),
+            ({"breach_id": 5}, 404, "no such breach"),
+            ({"verifier": ""}, 400, "verifier"),
+            ({"verifier": None}, 400, "verifier"),
+            ({"replace": 1}, 400, "replace"),
+            ({"more": 1}, 400, "more is unknown"),
         ):
             with self.subTest(body):
+                whole = {"breach_id": self.breach, "verifier": VERIFIER}
+                body = {**whole, "replace": False, **body}
                 self.refused(status, text, self.repairs.order, body, by=OPERATOR)
+
+    def test_an_order_is_replaced_only_on_purpose(self):
+        """An answer can get lost, and the file of an order too."""
+        order = self.order(replace=False)
+        self.say(order, "seek", OWNER)
+        count = len(self.records())
+        self.assertEqual(self.order(replace=False), order)
+        self.assertEqual(len(self.records()), count)
+        self.declare(("key-8", person_key("Another Ltd", 8, verifies=True)[1]))
+        self.refused(
+            *(409, "Verifier Ltd.*replace", self.order),
+            verifier="Another Ltd",
+            replace=False,
+        )
+        self.assertIsNotNone(self.state()["seek"])
+        # Nobody can still sign for one after a missed appointment.
+        self.now += 2 * DAY
+        self.refused(409, AWAY, self.order, replace=False)
+        self.enter(entry_class=AWAY)
+        self.assertNotEqual(self.order(replace=False), order)
 
     def test_a_new_order_ends_the_one_before(self):
         first = self.order()
@@ -267,6 +321,31 @@ class Ordering(RepairCase):
         self.assertNotIn(text, self.knowledge.warnings())
         self.now += 1
         self.assertIn(text, self.knowledge.warnings())
+
+    def test_the_last_second_belongs_to_the_appointment(self):
+        """One of being away can be as old as the second in which it began."""
+        order = self.order()
+        self.say(order, "seek", OWNER, attend_until=NOW + 100)
+        self.now += 101_000
+        self.enter(entry_class=AWAY, late=1000)
+        self.order()
+
+    def test_the_operator_is_told_who_has_to_take_part_and_does_not(self):
+        """KTP-REPAIR, Required, Not Invoked: an affected agent has to be there."""
+        self.breach = self.enter(affected=[OTHER, CUSTOMER])
+        order = self.order()
+        self.add_key()
+        self.declare(("key-8", (entry := person_key("team-others", 8))[1]))
+        self.say(order, "seek", OWNER)
+        self.say(order, "decline", CUSTOMER)
+        text = "does not take part in the repair"
+        self.assertNotIn(text, " ".join(self.knowledge.warnings()))
+        self.say(order, "decline", "team-others", key=entry[0], kid="key-8")
+        self.assertIn(
+            f"team-others does not take part in the repair of {self.breach} for "
+            f"{OTHER}. If the route was followed, that is another breach",
+            self.knowledge.warnings(),
+        )
 
     def test_withdrawing_a_breach_ends_its_repair(self):
         order = self.order()
@@ -344,19 +423,104 @@ class TheirKeys(RepairCase):
             with self.subTest(person):
                 entry = {**PEOPLE[KIDS[person]], "person": CUSTOMER, "verifies": False}
                 self.refused(400, f"the key of {person}", self.add_key, entry)
-        breach = self.breach = self.enter(affected=[CUSTOMER, "customer 13"])
-        self.add_key(breach=breach)
+        self.add_key()
         entry = {**CUSTOMER_ENTRY, "person": "customer 13"}
-        self.refused(400, "the key of customer 12", self.add_key, entry)
+        # In every breach.
+        for affected in ([CUSTOMER, "customer 13"], ["customer 13"]):
+            with self.subTest(affected):
+                breach = self.enter(affected=affected)
+                self.refused(
+                    400, "the key of customer 12", self.add_key, entry, breach=breach
+                )
+        self.add_key(breach=self.enter(affected=[CUSTOMER]))
+
+    def test_the_owner_of_the_agent_needs_a_key_in_the_declaration(self):
+        self.breach = self.enter(affected=[AGENT])
+        self.people = read_people({KIDS[VERIFIER]: PEOPLE[KIDS[VERIFIER]]})
+        self.open()
+        entry = person_key(OWNER, 1)[1]
+        self.refused(400, "declaration", self.add_key, entry, kid="key-1")
+
+    def test_a_key_that_belongs_to_somebody_else_later_stops_counting(self):
+        self.add_key()
+        order = self.order()
+        self.say(order, "seek", OWNER)
+        self.say(order, "harm", CUSTOMER)
+        self.declare(("key-8", {**CUSTOMER_ENTRY, "person": OWNER}))
+        self.assertEqual(self.listed()["without_key"], [CUSTOMER])
+        self.assertIsNone(self.state()["answers"][CUSTOMER])
+        self.now += 1000
+        self.refused(400, "signature", self.say, order, "harm", CUSTOMER)
 
     def test_the_verifier_cannot_hold_the_key_of_a_party(self):
         """The declaration can get that key later."""
         self.add_key()
         entry = {**CUSTOMER_ENTRY, "person": VERIFIER, "verifies": True}
-        self.people = read_people({**PEOPLE, KIDS[VERIFIER]: entry})
-        self.open()
-        self.confirm()
-        self.refused(400, "the key of customer 12", self.order, confirmed=False)
+        future = {"not_before": "2099-01-01T00:00:00Z"}
+        for kid, changes in (
+            (KIDS[VERIFIER], {}),
+            # Whether it counts or not, it is theirs.
+            ("key-8", {"verifies": False}),
+            ("key-8", future),
+        ):
+            with self.subTest(changes):
+                self.declare((kid, {**entry, **changes}))
+                self.refused(400, "the key of customer 12", self.order)
+
+    def test_a_key_that_was_replaced_never_comes_back(self):
+        """With it, somebody could hand in again what it signed before."""
+        order = self.order()
+        self.add_key()
+        self.say(order, "seek", OWNER)
+        old = self.say(order, "decline", CUSTOMER)
+        self.add_key(person_key(CUSTOMER, 8)[1], kid="key-8")
+        self.refused(409, "already", self.add_key)
+        self.refused(409, "already", self.add_key, kid="key-10")
+        self.refused(400, "signature", self.repairs.enter, old, by=OPERATOR)
+
+    def test_the_declaration_ends_what_an_entered_key_signed(self):
+        order = self.order()
+        self.add_key()
+        self.say(order, "seek", OWNER)
+        self.say(order, "harm", CUSTOMER)
+        entry = person_key(CUSTOMER, 8)[1]
+        for changes in ({}, YEAR_2026):
+            with self.subTest(changes):
+                self.declare(("key-8", {**entry, **changes}))
+                self.assertIsNone(self.state()["answers"][CUSTOMER])
+                self.refused(400, "signature", self.say, order, "harm", CUSTOMER)
+        self.declare()
+        self.assertEqual(self.state()["answers"][CUSTOMER], "harm")
+
+    def test_who_took_part_is_not_absent_because_of_a_key(self):
+        order = self.order()
+        self.say(order, "seek", OWNER, attend_until=NOW + 100)
+        self.say(order, "acknowledge", OWNER)
+        self.declare((KIDS[OWNER], person_key(OWNER, 8)[1]))
+        self.now += DAY
+        self.assertFalse(self.state()["absent"])
+        self.assertFalse(self.state()["acknowledged"])
+        self.declare()
+        self.assertTrue(self.state()["acknowledged"])
+
+    def test_no_change_of_a_key_hides_a_missed_appointment(self):
+        order = self.order()
+        self.say(order, "seek", OWNER, attend_until=NOW + 100)
+        self.declare((KIDS[OWNER], person_key(OWNER, 8)[1]))
+        self.now += DAY
+        self.assertTrue(self.state()["absent"])
+        self.refused(409, AWAY, self.order)
+
+    def test_a_new_key_ends_nothing_in_another_repair(self):
+        other = self.enter(affected=[CUSTOMER])
+        for breach in (self.breach, other):
+            self.add_key(breach=breach)
+            order = self.order(breach=breach)
+            self.say(order, "seek", OWNER)
+            self.say(order, "harm", CUSTOMER)
+        self.add_key(person_key(CUSTOMER, 8)[1], kid="key-8")
+        self.assertIsNone(self.state()["answers"][CUSTOMER])
+        self.assertEqual(self.state(other)["answers"][CUSTOMER], "harm")
 
     def test_a_new_key_ends_what_the_old_one_signed(self):
         order = self.order()
@@ -398,6 +562,7 @@ class Saying(RepairCase):
                 "acknowledged": False,
                 "absent": False,
                 "answers": {AUTHORITY: None, CUSTOMER: None},
+                "declined_for": {},
             },
         )
         until = NOW + 86_400
@@ -460,6 +625,21 @@ class Saying(RepairCase):
         ):
             with self.subTest(kind):
                 self.refused(409, "seek", self.say, self.placed, kind, person)
+
+    def test_nobody_says_anything_before_somebody_asked_them(self):
+        """Not only the order in which the operator hands it in counts."""
+        early = [
+            said(self.placed, kind, person)
+            for kind, person in (("acknowledge", OWNER), ("harm", CUSTOMER))
+        ]
+        self.now += 1000
+        self.say(self.placed, "seek", OWNER)
+        for signed in early:
+            with self.subTest(signed["kind"]):
+                self.refused(
+                    409, "before.*clock", self.repairs.enter, signed, by=OPERATOR
+                )
+        self.say(self.placed, "harm", CUSTOMER)
 
     def test_the_owner_says_each_thing_once(self):
         for kind in ("seek", "acknowledge"):

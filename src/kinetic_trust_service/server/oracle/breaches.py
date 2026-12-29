@@ -47,6 +47,8 @@ BREACH_ANCHORS = (
 
 AWAY = "seeking-without-attendance"
 _AGENT = "agent:"
+# So many that one record can still name them all.
+_MOST_AFFECTED = 100
 
 
 def _details(raw):
@@ -88,6 +90,8 @@ class Breaches:
         affected = body["affected"]
         if type(affected) is not list or not affected:
             raise bad("affected: list who was affected and has to agree to a repair")
+        if len(affected) > _MOST_AFFECTED:
+            raise bad(f"affected: a breach names at most {_MOST_AFFECTED}")
         for party in affected:
             check_text(party, WORDS, "affected")
         if len(set(affected)) != len(affected):

@@ -637,8 +637,9 @@ the lineage that the agent had at the time of `--at`.
 breach, from the registration that held when it happened.
 
 `--affected` names somebody who was harmed. If that is an agent, use its KTP
-identifier: its owner at the time of `--at` then takes part in its place. If only the
-zone was harmed, name the authority of the zone.
+identifier: its owner at the time of `--at` then takes part in its place, whatever you
+have changed since. If only the zone was harmed, name the authority of the zone. One
+breach can name 100 of them.
 
 ### The repair of a breach
 
@@ -661,15 +662,20 @@ The Oracle only collects that.
    ktp-admin breach key /srv/ktp/zone --as ~/ktp-operator BREACH_ID customer.json
    ```
 
-   Another key replaces that one, and ends what was signed with it.
+   Another key replaces that one, and ends what was signed with it. The first one never
+   counts again for this breach. An entered key also ends when the declaration names
+   this person, or gives the key to somebody else. A key is that of one person.
 2. You order the repair, and send the file to everybody in it. The verifier has to be
-   independent of all the others, and never is one of them:
+   independent of all the others, and never is one of them. The Oracle refuses whoever
+   takes part or answers now for an agent in it, but it cannot know who works for whom:
 
    ```bash
    ktp-admin breach order /srv/ktp/zone --as ~/ktp-operator BREACH_ID \
      --verifier 'Example Audit Ltd' --out order.json
    ```
 
+   If the file gets lost, the same command writes the same order again. `--replace`
+   makes a new one, and ends the one before with all its statements.
 3. Who answers for the agent asks for the repair, and says until when they will take
    part. They then follow the route in the order, and acknowledge the breach:
 
@@ -680,8 +686,12 @@ The Oracle only collects that.
 
    **Whoever asks and does not take part in time commits another breach.** You cannot
    order this repair again before you have entered it, as `seeking-without-attendance`.
-4. Whoever was affected says which harm remains, or that they do not take part. Nobody
-   has to:
+   What counts is the time in the signed statement, not when you enter it. So look at
+   both if one comes late. The Flight Recorder has both too.
+4. Whoever was affected says which harm remains, or that they do not take part. No person
+   has to. **Whoever answers for an agent that was harmed does**, once the route was
+   followed. If they decline, the status page says so, because KTP-REPAIR counts that
+   as another breach, of the lineage of that agent:
 
    ```bash
    ktp-repair harm order.json --key repair.key --remains 'One report is lost' \
@@ -690,18 +700,19 @@ The Oracle only collects that.
    ```
 
    `--unrepairable` stands for harm that nobody can repair. `--unrepaired` says that the
-   harm is not repaired. That makes the breach cost more, and nothing that they say
-   makes it cost less. They can answer again, and the latest answer counts.
+   harm is not repaired. KTP-REPAIR lets the breach cost more for that, and nothing that
+   they say makes it cost less. That begins when a breach can be closed. They can
+   answer again, and the latest answer counts.
 5. You enter each signed file with `ktp-admin breach statement`. `breach list` shows
    what is missing.
 
 What the owner of the agent signs goes into the Flight Recorder word for word. Of all
-other statements it gets only the digest and the kind. A new order ends the one before,
-with all its statements.
+other statements it gets only the digest and the kind. To withdraw a breach ends its
+repair too, and the Flight Recorder keeps what was ordered and asked for.
 
 A breach needs its place in the Flight Recorder before it can be repaired. One that was
-entered with an earlier version of these programs never gets it. Enter it again, and
-then withdraw the first.
+entered with an earlier version of these programs never gets it. Stop the enforcement
+point, withdraw that breach, enter it again, and start the enforcement point.
 
 ### Readiness tests
 

@@ -9,7 +9,7 @@ from kinetic_trust_library.v3.api import HARD_ENTRIES, KTPError
 
 from ..common.asking import ask_program, day
 from ..common.command import Mistake, ask_passphrase, plain, read_file
-from ..common.files import read_public, write_public
+from ..common.files import check_new, read_public, write_public
 from ..common.records import read_time
 from ..common.signing_key import create_signing_key, open_signing_key
 from .agents import draft
@@ -174,7 +174,9 @@ def _print_repair(breach):
     else:
         print(f"  {seeker} will take part until {repair['seek']}")
     for person, answer in repair["answers"].items():
-        print(f"  {person} {_ANSWERS[answer]}")
+        agents = ", ".join(repair["declined_for"].get(person, ()))
+        more = f". For {agents} that is another breach, if the route was followed"
+        print(f"  {person} {_ANSWERS[answer]}{more if agents else ''}")
 
 
 def _breach_list(options):
@@ -200,7 +202,13 @@ def _breach_key(options):
 
 
 def _breach_order(options):
-    body = {"breach_id": options.breach, "verifier": options.verifier}
+    # Before anything ends that cannot be brought back.
+    check_new(options.out)
+    body = {
+        "breach_id": options.breach,
+        "verifier": options.verifier,
+        "replace": options.replace,
+    }
     order = _ask(options, "POST", "/v1/breaches/order", body)
     write_public(options.out, json.dumps(order, indent=2).encode())
     people = ", ".join((order["seeker"], *order["affected"], order["verifier"]))
@@ -362,10 +370,15 @@ def _add_breaches(subject, asking):
         breach,
         "order",
         _breach_order,
-        "Begin a repair. It ends an earlier order, with all statements about that",
+        "Begin a repair, or write the order for it again",
     )
     found.add_argument("breach")
     found.add_argument("--verifier", required=True, help="who will check the repair")
+    found.add_argument(
+        "--replace",
+        action="store_true",
+        help="end the order that there is, with all statements about it",
+    )
     found.add_argument("--out", type=Path, required=True, help="for all who take part")
     found = asking(
         breach, "statement", _breach_statement, "Enter what somebody signed about it"

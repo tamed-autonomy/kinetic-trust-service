@@ -9,6 +9,7 @@ from pathlib import Path
 
 __all__ = [
     "FileRefused",
+    "check_new",
     "check_private",
     "read_private",
     "read_public",
@@ -68,6 +69,18 @@ def _read(path, limit, forbidden, *, own):
     if len(raw) > limit:
         raise FileRefused(f"{path}: too large")
     return raw
+
+
+def check_new(*paths):
+    """Refuse, before anything is done, a place where no new file can be written."""
+    for path in map(Path, paths):
+        _check_directory(path)
+        if os.path.lexists(path):
+            raise FileRefused(f"{path}: this file exists already")
+    if len({Path(path).parent.resolve() / Path(path).name for path in paths}) < len(
+        paths
+    ):
+        raise FileRefused(f"{paths[0]}: this has to be two files")
 
 
 def check_private(path):

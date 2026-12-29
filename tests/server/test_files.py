@@ -14,6 +14,7 @@ from kinetic_trust_service.server.common.files import (
     FileRefused,
     _sync,
     read_private,
+    check_new,
     read_public,
     write_private,
     write_public,
@@ -51,6 +52,24 @@ class Files(unittest.TestCase):
         write_public(self.path, b"list")
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o644)
         self.assertEqual(read_public(self.path), b"list")
+
+    def test_a_place_for_a_new_file_is_checked_before_there_is_one(self):
+        check_new(self.path, self.home / "other")
+        self.assertEqual(list(self.home.iterdir()), [])
+        shared = self.home / "shared"
+        shared.mkdir()
+        shared.chmod(0o777)
+        (self.home / "link").symlink_to(self.home / "nowhere")
+        for paths, text in (
+            ((self.path, shared), "shared.*exists already"),
+            ((self.home / "link",), "link.*exists already"),
+            ((self.path, self.home / "missing" / "file"), "missing.*No such"),
+            ((self.path, shared / "file"), "other users can write"),
+            ((self.path, self.path), "two files"),
+            ((self.path, shared / ".." / "file"), "two files"),
+        ):
+            with self.subTest(paths), self.assertRaisesRegex(FileRefused, text):
+                check_new(*paths)
 
     def test_a_private_file_that_others_can_open_is_refused(self):
         write_private(self.path, b"key")

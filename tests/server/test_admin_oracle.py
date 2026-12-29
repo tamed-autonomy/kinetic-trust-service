@@ -18,7 +18,7 @@ from kinetic_trust_service.server.common.sealed import seal
 from kinetic_trust_service.server.common.signing_key import open_signing_key
 from kinetic_trust_service.server.repair.command import main as repair
 
-from .oracle import registration
+from .oracle import OTHER, registration
 from .repairing import CUSTOMER, OWNER, VERIFIER
 from .test_admin import Commands
 from .test_oracle import OracleCase, RepairingCase
@@ -202,7 +202,7 @@ class RepairingABreach(AskingTheOracle, RepairingCase):
     async def listed(self):
         return await self.command(self.do, "breach", "list")
 
-    async def test_from_the_breach_to_what_everybody_says(self):
+    async def break_a_rule(self):
         await self.register()
         await self.command(
             self.do, "breach", "enter", AGENT, "misattestation",
@@ -212,6 +212,9 @@ class RepairingABreach(AskingTheOracle, RepairingCase):
         (breach,) = self.oracle.knowledge.breaches.listed()
         self.name = breach["breach_id"]
         await self.until(self.anchor)
+
+    async def test_from_the_breach_to_what_everybody_says(self):
+        await self.break_a_rule()
         printed = await self.listed()
         self.assertIn(f"no key counts now for: {CUSTOMER}", printed)
         self.assertIn("no repair is ordered", printed)
@@ -237,6 +240,27 @@ class RepairingABreach(AskingTheOracle, RepairingCase):
         # The breach is still open.
         self.assertIn(self.name, printed)
 
+    async def test_a_file_that_cannot_be_written_ends_no_repair(self):
+        await self.break_a_rule()
+        await self.order()
+        await self.say(OWNER, "seek", "--until", self.day(3))
+        first = self.placed
+        words = ("breach", "order", self.name, "--verifier", VERIFIER, "--replace")
+        for out, text in (
+            (first, "exists already"),
+            (self.desk / "missing" / "order.json", "No such file"),
+        ):
+            with self.subTest(text):
+                await self.command(self.refused, *words, "--out", out, text=(text,))
+        self.assertIn("will take part until", await self.listed())
+        # The same order again, for a file that got lost.
+        await self.order()
+        self.assertEqual(self.placed.read_bytes(), first.read_bytes())
+        new = self.desk / "new.json"
+        await self.command(self.do, *words, "--out", new)
+        self.assertNotEqual(new.read_bytes(), first.read_bytes())
+        self.assertIn(f"{OWNER} has not asked for it", await self.listed())
+
     async def test_a_refusal_is_one_plain_line(self):
         self.name = "breach-1"
         await self.order(check=self.refused, text=("no such breach",))
@@ -253,14 +277,20 @@ class RepairingABreach(AskingTheOracle, RepairingCase):
             "repair": {
                 "order_id": "repair-1", "verifier": VERIFIER, "issued_at": "z",
                 "seek": "yesterday", "acknowledged": False, "absent": True,
-                "answers": {CUSTOMER: "decline"},
+                "answers": {CUSTOMER: "decline", "team-others": "decline"},
+                "declined_for": {"team-others": [OTHER]},
             },
         }  # fmt: skip
         with patch.object(self.oracle.knowledge.repairs, "listed", lambda: [found]):
             printed = await self.listed()
         self.assertIn("not confirmed it yet", printed)
         self.assertIn(f"{OWNER} did not take part until yesterday", printed)
-        self.assertIn(f"{CUSTOMER} does not take part", printed)
+        self.assertIn(f"{CUSTOMER} does not take part\n", printed)
+        self.assertIn(
+            f"team-others does not take part. For {OTHER} that is another breach, if "
+            "the route was followed",
+            printed,
+        )
 
 
 class WithAnAssessor(AskingTheOracle):

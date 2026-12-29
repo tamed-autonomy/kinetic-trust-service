@@ -20,11 +20,11 @@ from ..common.command import (
     run_command,
 )
 from ..common.documents import moment
-from ..common.files import write_public
+from ..common.files import check_new, write_public
 from ..common.forms import WORDS, check_text
 from ..common.records import read_time
 from ..common.signing_key import create_signing_key, open_signing_key
-from .statements import UNREPAIRABLE, check_order, make_statement
+from .statements import UNREPAIRABLE, agents_of, check_order, make_statement
 
 __all__ = ["main"]
 
@@ -34,9 +34,7 @@ _KEY = "repair-key"
 def _make_key(options):
     check_text(options.person, WORDS, "--person")
     # Before the passphrase, and before there is a key without its public half.
-    for path in (options.file, options.out):
-        if path.exists():
-            raise Mistake(f"{path}: this file is there already")
+    check_new(options.file, options.out)
     passphrase = ask_passphrase(options, "New passphrase for this key", twice=True)
     kid, public = create_signing_key(
         options.file, passphrase, purpose=_KEY, holder=options.person, prefix="key"
@@ -63,18 +61,26 @@ def _show(order):
         ("answers for the agent", order["seeker"]),
         ("verifies the repair", order["verifier"]),
         ("ordered at", moment(order["issued_at"])),
+        ("random number", order["nonce"]),
     ):
         print(f"  {title}: {plain(value)}")
     for person, names in order["affected"].items():
-        others = [plain(name) for name in names if name != person]
-        agents = f", for {', '.join(others)}" if others else ""
-        print(f"  affected: {plain(person)}{agents}")
+        print(f"  affected: {plain(person)}")
+        for name in names:
+            if name != person:
+                print(f"    for: {plain(name)}")
 
 
-def _sign(options, kind, said, **more):
-    """Sign one statement, after showing what it is about and what it means."""
+def _read_order(options):
+    """Return the order, if there is a place for what somebody signs about it."""
+    check_new(options.out)
     order = read_file(options.order)
     check_order(order)
+    return order
+
+
+def _sign(options, order, kind, said, **more):
+    """Sign one statement, after showing what it is about and what it means."""
     _show(order)
     print(said)
     passphrase = ask_passphrase(options, "Passphrase of this key")
@@ -93,6 +99,7 @@ def _seek(options):
         raise Mistake(f"--until {options.until}: {error}") from None
     _sign(
         options,
+        _read_order(options),
         "seek",
         "You ask for this repair, and will take part in it until "
         f"{moment(until)}.\nIf you do not, that is another breach.",
@@ -103,6 +110,7 @@ def _seek(options):
 def _acknowledge(options):
     _sign(
         options,
+        _read_order(options),
         "acknowledge",
         "You took part, and acknowledge that this breach happened.",
     )
@@ -110,18 +118,29 @@ def _acknowledge(options):
 
 def _harm(options):
     harm = UNREPAIRABLE if options.unrepairable else options.remains
+    check_text(harm, WORDS, "--remains")
+    order = _read_order(options)
     said = f"You took part. This harm remains: {plain(harm)}."
     if options.unrepaired:
-        said += "\nYou say that it is not repaired. That costs the agent more."
-    _sign(options, "harm", said, residual_harm=harm, unrepaired=options.unrepaired)
+        said += "\nYou say that it is not repaired. KTP lets it cost the agent more."
+    more = {"residual_harm": harm, "unrepaired": options.unrepaired}
+    _sign(options, order, "harm", said, **more)
 
 
 def _decline(options):
-    _sign(
-        options,
-        "decline",
-        "You do not take part. Nobody has to, and the repair can go on without you.",
-    )
+    order = _read_order(options)
+    said = [
+        "You do not take part. No person who was harmed has to, and the repair can go "
+        "on without you."
+    ]
+    for person in order["affected"]:
+        agents = ", ".join(map(plain, agents_of(order["affected"], person)))
+        if agents:
+            said.append(
+                f"But {plain(person)} answers for {agents}, and has to take part once "
+                "the route was followed. Not to do so is another breach."
+            )
+    _sign(options, order, "decline", "\n".join(said))
 
 
 def _add_statement(commands, name, run, text):

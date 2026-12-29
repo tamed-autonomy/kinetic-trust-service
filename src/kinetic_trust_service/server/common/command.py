@@ -91,5 +91,7 @@ def run_command(parser, arguments, *errors):
         text, code = text or error.strerror, 1
     else:
         return 0
+    # It can quote a file from somebody else.
+    text = "".join(c if c.isprintable() or c == "\n" else plain(c) for c in text)
     print(f"{parser.prog}: {text}", file=sys.stderr)
     return code
