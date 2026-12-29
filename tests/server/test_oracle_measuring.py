@@ -22,7 +22,7 @@ class MeasuringCase(IssuingCase):
             if record["record_type"] == kind
         ]
 
-    def recover(self, seconds=60, **more):
+    def recover(self, seconds=70, **more):
         """Read good scores for so long, often enough. Return the last state."""
         state = self.take(**more)
         for _ in range(seconds // 10):
@@ -41,9 +41,7 @@ class Sleeping(MeasuringCase):
         self.pass_time(1, **CRISIS)
         self.take()
         self.pass_time(1)
-        self.assertTrue(self.recover(50).hibernating)
-        self.pass_time(9)
-        self.assertTrue(self.take().hibernating)
+        self.assertTrue(self.recover(60).hibernating)
         self.pass_time(1)
         self.assertFalse(self.take().hibernating)
 
@@ -101,8 +99,8 @@ class Sleeping(MeasuringCase):
         self.assertIsNone(self.take().recovering_since)
         self.knowledge.breaches.withdraw(breach, "It was a mistake", by=OPERATOR)
         self.pass_time(1)
-        self.assertTrue(self.recover(50).hibernating)
-        self.pass_time(10)
+        self.assertTrue(self.recover(60).hibernating)
+        self.pass_time(1)
         self.assertFalse(self.take().hibernating)
 
     def set_back(self, seconds):
@@ -119,7 +117,7 @@ class Sleeping(MeasuringCase):
         self.set_back(500)
         self.assertTrue(self.take().hibernating)
         self.pass_time(10)
-        self.assertFalse(self.recover(50).hibernating)
+        self.assertFalse(self.recover(60).hibernating)
         self.assertLessEqual(self.measuring.state(AGENT).read_at, self.now // 1000)
 
     def test_a_score_from_a_wrong_future_is_no_earlier_one(self):
@@ -180,13 +178,13 @@ class Noting(MeasuringCase):
         self.assertEqual(content["change"]["e_trust_after"], after)
         # Its score is good again, but it sleeps on for a minute.
         self.pass_time(1)
-        self.recover(50)
+        self.recover(60)
         self.assertEqual(len(self.kinds("tier_transition")), 1)
-        self.pass_time(10)
+        self.pass_time(1)
         self.take()
         *_, content = self.kinds("tier_transition")
         self.assertEqual(content["transition"]["direction"], "promotion")
-        self.assertEqual(content["duration_in_previous_tier_seconds"], 61)
+        self.assertEqual(content["duration_in_previous_tier_seconds"], 62)
 
     def score(self):
         return self.measuring.measure(AGENT, REPORT, request_id="r-1").trust

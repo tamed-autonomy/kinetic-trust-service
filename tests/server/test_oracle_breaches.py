@@ -134,7 +134,8 @@ class Barring(BreachCase):
         self.register(lineage_id="lineage-3")
         for late, lineage in (
             (20_000, "lineage-1"),
-            (5001, "lineage-1"),
+            # At that time it was not registered. The next registration is closer.
+            (1, "lineage-1"),
             (0, "lineage-3"),
         ):
             with self.subTest(late=late):
@@ -251,6 +252,12 @@ class Zonewide(BreachCase):
         self.assertEqual(len(current["arrivals"]), 1)
 
     def test_the_roots_are_those_who_answer_for_the_agents(self):
+        self.assertEqual(self.evidence().ledger["accountable_roots"], 2)
+        metadata = {"owner": "team-reports"}
+        self.knowledge.agents.change(OTHER, {"metadata": metadata}, by=OPERATOR)
+        self.assertEqual(self.evidence().ledger["accountable_roots"], 1)
+        metadata = {"owner": "team-others"}
+        self.knowledge.agents.change(OTHER, {"metadata": metadata}, by=OPERATOR)
         self.assertEqual(self.evidence().ledger["accountable_roots"], 2)
         self.knowledge.agents.remove(OTHER, by=OPERATOR)
         self.assertEqual(self.evidence().ledger["accountable_roots"], 1)

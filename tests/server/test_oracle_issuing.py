@@ -11,6 +11,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from kinetic_trust_service.server.common.client import CallFailed
 from kinetic_trust_service.server.common.program import Program
 from kinetic_trust_service.server.common.web import Refusal, Response, Route
 from kinetic_trust_service.server.oracle.assessor import sign_order
@@ -68,13 +69,13 @@ class WorkingCase(OracleCase):
         self.addCleanup(program.close)
         oracle = frozenset({"oracle"})
         route = Route("POST", "/v1/stops", self._take_stop, callers=oracle)
-        await ProgramCase.start(self, program, (route,))
+        return program, *await ProgramCase.start(self, program, (route,))
 
     async def begin(self, *, recorder=True, pep=True):
         if recorder:
             await self.start_recorder()
         if pep:
-            await self.start_pep()
+            self.pep = await self.start_pep()
         await super().begin()
         if recorder:
             await self.until(lambda: not self.oracle.program.problems())
@@ -446,12 +447,47 @@ class Stopping(WorkingCase):
         (client,) = clients
         self.assertEqual(len(client._lines), 1)
 
-    async def test_a_stop_uses_a_new_connection_if_the_former_was_lost(self):
+    async def test_a_stop_reaches_an_enforcement_point_that_was_restarted(self):
+        """The Oracle still has the former connection, and does not know its end."""
         await self.begin()
         self.assertEqual(await self.change("POST", SOUL, self.soul("veto")), "complete")
-        for line in self.oracle.stops._client._lines:
-            await line.pool.aclose()
-        self.assertEqual(await self.change("POST", SOUL, self.soul("veto")), "complete")
+        for _ in range(3):
+            program, stop, task = self.pep
+            stop.set()
+            await task
+            program.close()
+            oracle, self.pep = self.url, await self.start_pep()
+            self.url = oracle
+            told = await self.change("POST", SOUL, self.soul("veto"))
+            self.assertEqual(told, "complete")
+
+    async def test_the_connection_ends_with_the_oracle(self):
+        await self.begin()
+        await self.change("POST", SOUL, self.soul("veto"))
+        client = self.oracle.stops._client
+        stop, task = self.stopping
+        stop.set()
+        await task
+        with self.assertRaisesRegex(CallFailed, "closed"):
+            await client.ask("GET", "/v1/health")
+
+    async def test_what_has_ended_is_forgotten_all_the_time(self):
+        """An answer from a wrong future would count again when its time comes."""
+        await self.begin()
+        proof = await self.issue()
+        program = self.oracle.program
+        with program.store.write() as db:
+            db.execute("UPDATE proofs SET issued_at = issued_at + 1000")
+            db.execute("UPDATE soul_answers SET answered_at = answered_at + 1000000")
+
+        def left():
+            with program.store.read() as db:
+                query = """SELECT (SELECT count(*) FROM proofs)
+                                + (SELECT count(*) FROM soul_answers)"""
+                return db.execute(query).fetchone()[0]
+
+        self.assertIsNotNone(proof)
+        await self.until(lambda: left() == 0)
 
     async def test_whatever_goes_wrong_is_said(self):
         """The change is stored, so the operator has to hear that nobody was told."""

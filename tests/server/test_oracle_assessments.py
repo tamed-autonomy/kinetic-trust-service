@@ -104,6 +104,18 @@ class Ordering(AssessmentCase):
         nonces = {self.order()["challenge"]["nonce"] for _ in range(5)}
         self.assertEqual(len(nonces), 5)
 
+    def test_an_order_names_the_keys_that_can_sign_it(self):
+        rules = zone_rules()
+        second = assessor_key(Ed25519PrivateKey.generate())
+        old = assessor_key(Ed25519PrivateKey.generate())
+        rules["assessors"]["key-2"] = {**second, "assessor": "assessor-2"}
+        rules["assessors"]["old"] = {**old, "not_after": write_time(NOW * 1000)}
+        self.open(rules)
+        self.assertEqual(self.order()["assessor_keys"], {KID: END})
+        rules["assessors"][KID]["not_after"] = write_time(NOW * 1000)
+        self.open(rules)
+        self.refused(400, "every key of assessor-1 has ended", self.order)
+
     def test_an_order_is_recorded(self):
         order = self.order()
         record = self.records()[-1]
@@ -469,6 +481,17 @@ class Signing(AssessmentCase):
 
     def test_what_is_no_order_is_not_signed(self):
         order = self.order()
+        for name, value in (
+            ("attestation_version", "ktp-readiness-attestation-v2"),
+            ("challenge", {**order["challenge"], "issued_at": "today"}),
+            ("required_checks", ["rollback", 5]),
+            ("assessor_keys", {KID: "never"}),
+        ):
+            with (
+                self.subTest(name=name, value=value),
+                self.assertRaisesRegex(AssessmentRefused, f"no order.*{name}"),
+            ):
+                self.sign({**order, name: value})
         for name in order:
             for value in (None, 5, "x", [], {}):
                 with self.subTest(name=name, value=value):

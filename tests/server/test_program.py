@@ -310,6 +310,8 @@ class Running(ProgramCase):
         status = asyncio.create_task(self.get("/v1/status"))
         await self.until(begun.is_set)
         self.assertEqual((await self.get("/v1/health")).status_code, 200)
+        # The answer about health came first, although the status was asked first.
+        self.assertFalse(status.done())
         go.set()
         self.assertIn("look at this", (await status).json()["warnings"])
 

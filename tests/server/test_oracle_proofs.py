@@ -135,7 +135,7 @@ class Refusing(ProofCase):
         self.assertEqual(self.details["required_tier"], "observer")
         # Asking again and again is how it wakes up.
         self.pass_time(1)
-        for _ in range(6):
+        for _ in range(7):
             self.stopped(403, "AGENT_HIBERNATING", self.issue)
             self.pass_time(10)
         self.issue()
@@ -438,6 +438,7 @@ class Keeping(ProofCase):
 
     def test_a_proof_that_counts_is_not_forgotten(self):
         proof = self.issue()
+        self.proofs.forget()
         self.now += 7999
         self.proofs.forget()
         self.assertIsNotNone(self.proofs.basis(proof["proof_id"]))

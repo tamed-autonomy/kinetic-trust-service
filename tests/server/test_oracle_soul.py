@@ -68,10 +68,15 @@ class Answering(KnowledgeCase):
         self.now = end + DAY
         self.assertEqual(self.known(), {})
 
-    def test_an_answer_that_counts_is_not_forgotten(self):
+    def test_only_an_answer_that_has_ended_is_forgotten(self):
         self.answer()
         self.knowledge.soul.forget()
         self.assertTrue(self.known())
+        self.now += DAY
+        self.knowledge.soul.forget()
+        with self.store.read() as db:
+            left = db.execute("SELECT count(*) FROM soul_answers").fetchone()
+        self.assertEqual(left, (0,))
 
     def test_the_last_day_is_a_whole_one(self):
         today = self.now // DAY * DAY
