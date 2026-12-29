@@ -9,6 +9,7 @@ import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 from kinetic_trust_service.server.common.files import FileRefused
 from kinetic_trust_service.server.common.store import Store, StoreRefused
@@ -254,6 +255,28 @@ class Transactions(StoreCase):
         with self.store.read() as db:
             count = "SELECT count(*) FROM note WHERE text = 'quick'"
             self.assertEqual(db.execute(count).fetchone(), (1,))
+
+    def test_no_other_write_has_the_setting_of_one_that_does_not_wait(self):
+        """Whoever has the lock next, or still has it, waits for the disk."""
+        real, found = self.store._lock, []
+
+        def note():
+            query = "PRAGMA synchronous"
+            found.append(self.store._db.execute(query).fetchone()[0])
+
+        class Watched:
+            def __enter__(self):
+                note()
+                return real.__enter__()
+
+            def __exit__(self, *error):
+                note()
+                return real.__exit__(*error)
+
+        with patch.object(self.store, "_lock", Watched()):
+            with self.store.write(wait=False) as db:
+                db.execute("INSERT INTO note VALUES ('quick')")
+        self.assertEqual(found, [2, 2])
 
     def test_deleted_content_leaves_the_disk(self):
         """The log beside the file would keep it until somebody writes much more."""

@@ -28,7 +28,8 @@ _SETTINGS = (
     "PRAGMA foreign_keys = ON",
     # What is deleted is also overwritten.
     "PRAGMA secure_delete = ON",
-    # A commit returns only when the disk has it. macOS needs both settings.
+    # A commit returns only when the disk has it, apart from ``write(wait=False)``.
+    # macOS needs both settings.
     "PRAGMA synchronous = FULL",
     "PRAGMA fullfsync = ON",
 )
@@ -170,7 +171,8 @@ class Store:
         """Lend the only connection that can write. All of it counts, or nothing.
 
         Without ``wait``, this returns before the disk has it. Every reader sees it,
-        and it survives the end of the program. If the power fails, it can be gone.
+        and it survives the end of the program. If the power fails before the next
+        change that waits, it can be gone.
         """
         with self._lock:
             if not wait:

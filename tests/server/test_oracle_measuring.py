@@ -18,6 +18,13 @@ class MeasuringCase(IssuingCase):
         measured = self.measuring.measure(AGENT, REPORT, request_id="r-1")
         return self.measuring.keep(measured, accepted=accepted, start=start, **more)
 
+    def set_back(self, seconds):
+        """The operator corrects a clock that was ahead."""
+        self.now -= seconds * 1000
+        self.open()
+        self.report()
+        self.answer()
+
     def kinds(self, kind):
         return [
             record["content"]
@@ -106,13 +113,6 @@ class Sleeping(MeasuringCase):
         self.pass_time(1)
         self.assertFalse(self.take().hibernating)
 
-    def set_back(self, seconds):
-        """The operator corrects a clock that was ahead."""
-        self.now -= seconds * 1000
-        self.open()
-        self.report()
-        self.answer()
-
     def test_readings_from_a_wrong_future_are_forgotten(self):
         """Nobody can say what they were worth, so the agent starts asleep."""
         self.pass_time(1000)
@@ -172,7 +172,7 @@ class Waiting(MeasuringCase):
         return wait
 
     def test_a_good_score_does_not_wait_unless_something_changes(self):
-        """If the power fails then, the agent can only sleep for longer."""
+        """If the power fails then, a sleeping agent sleeps for longer."""
         self.assertTrue(self.waited())
         self.pass_time(1)
         self.assertFalse(self.waited())
@@ -190,6 +190,37 @@ class Waiting(MeasuringCase):
         self.assertTrue(self.waited())
         self.assertFalse(self.waited())
         self.assertEqual(self.measuring.state(AGENT).read_at, self.now // 1000)
+
+    def test_a_low_score_that_was_not_stored_makes_a_good_one_wait(self):
+        self.take()
+        self.pass_time(1, **CRISIS)
+        self.take()
+        self.pass_time(1)
+        self.take()
+        self.pass_time(1, **CRISIS)
+        with patch.object(self.store, "write", side_effect=OSError("the disk is full")):
+            with self.assertRaises(OSError):
+                self.take()
+        self.pass_time(1)
+        self.assertTrue(self.waited())
+        self.assertFalse(self.waited())
+        state = self.measuring.state(AGENT)
+        self.assertEqual(state.recovering_since, self.now // 1000)
+
+    def test_a_correction_of_the_clock_waits(self):
+        """It takes the recovery from a sleeping agent."""
+        self.take()
+        self.pass_time(1, **CRISIS)
+        self.take()
+        for _ in range(4):
+            self.pass_time(10)
+            self.take()
+        self.assertFalse(self.waited())
+        self.set_back(20)
+        self.assertTrue(self.waited())
+        self.assertFalse(self.waited())
+        state = self.measuring.state(AGENT)
+        self.assertEqual(state.recovering_since, self.now // 1000)
 
     def test_a_record_waits(self):
         self.take()

@@ -657,9 +657,10 @@ An agent falls into Hibernation with one score below 22. It wakes up after a min
 scores of 24 or more, with a new one every 10 seconds at least. So it has to go on
 asking. This survives a restart of the Oracle.
 
-A low score is on the disk before anybody gets an answer. A good one is written without
-that wait, because the facts for an action count for a tenth of a second only. If the
-power fails right then, the good score can get lost, and the agent sleeps for longer.
+A low score is on the disk before anybody gets an answer, and so is every score that
+changes something else. A good one is written without that wait, because the facts for an
+action count for a tenth of a second only. If the power fails in the next few seconds, it
+can get lost. Then a sleeping agent sleeps for longer.
 
 **An agent that does not ask is not measured.** If it is silent during a crisis, it
 does not fall into Hibernation. Its next proof is measured with the readings of that
