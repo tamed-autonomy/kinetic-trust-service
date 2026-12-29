@@ -21,12 +21,13 @@ from .certificates import (
     create_request,
     read_authority,
 )
+from .client import Client
 from .clock import TrustedClock, ask_time_server
 from .declaration import load_declaration, read_operator_key
 from .files import FileRefused, read_public, write_public
 from .sealed import create_secret, load_secret
 from .store import Store
-from .web import Limits, Route, Server, json_response
+from .web import Limits, Refusal, Route, Server, json_response
 
 __all__ = ["Program", "ProgramRefused", "create_program"]
 
@@ -150,6 +151,7 @@ class Program:
             limits=self._limits,
             headers=headers,
             now=self._latest_time,
+            check=self._check_declaration,
         )
         await server.start(self._address["listen"], self._address["port"])
         self.port = server.port
@@ -167,6 +169,29 @@ class Program:
         if not looking.cancelled():
             looking.result()
         self._remember()
+
+    def client(self, kind, **more):
+        """Return a client for another program that the zone declares."""
+        address = self.declaration.program(kind)
+        return Client(
+            self.identity,
+            (address["host"], address["port"]),
+            component_id(kind, self.declaration.zone, address["name"]),
+            revocations=self.revocations,
+            now=self._latest_time,
+            declaration=self.declaration.tag,
+            **more,
+        )
+
+    def _check_declaration(self, caller, headers):
+        """Programs that follow different declarations must not work together."""
+        if (
+            caller.kind in SERVERS
+            and headers.get("x-ktp-declaration") != self.declaration.tag
+        ):
+            raise Refusal(
+                409, "DECLARATION_MISMATCH", "The programs use different declarations"
+            )
 
     def _latest_time(self):
         """A clock that was set back must not make a certificate valid again."""

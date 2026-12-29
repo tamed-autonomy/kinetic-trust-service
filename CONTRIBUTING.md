@@ -40,7 +40,7 @@ PYTHONPATH:
       --outdir "$WORK_DIR/library-dist" "$LIBRARY_CHECKOUT"
     "$WORK_DIR/venv/bin/python" -m pip install \
       "$(echo "$WORK_DIR"/library-dist/*.whl)[v3-proofs]"
-    "$WORK_DIR/venv/bin/python" -m pip install ".[server]"
+    "$WORK_DIR/venv/bin/python" -m pip install ".[server]" "httpx[http2]"
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src \
       "$WORK_DIR/venv/bin/python" -m unittest discover -s tests -t . -v
 

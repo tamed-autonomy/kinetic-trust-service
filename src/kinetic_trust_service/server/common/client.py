@@ -1,0 +1,202 @@
+"""HTTPS calls to one program of the zone.
+
+The server's certificate must name exactly the expected program. A host name is not
+enough: programs on one computer share it. The check comes before the request.
+"""
+
+import asyncio
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+import rfc8785
+
+try:
+    import httpcore
+except ImportError as error:
+    raise ImportError(
+        "the client needs more packages: install kinetic-trust-service[server]"
+    ) from error
+
+from .certificates import CertificateRefused, RevocationsUnavailable, read_caller
+from .documents import read_object
+
+__all__ = ["CallFailed", "Client", "Reply"]
+
+# Shorter than the server's own idle time, so that the client closes first.
+_IDLE_SECONDS = 15
+
+
+class CallFailed(Exception):
+    """No usable answer came. The other side may have done the work all the same."""
+
+
+@dataclass(frozen=True)
+class Reply:
+    status: int
+    headers: Mapping[str, str]
+    body: bytes
+
+    def json(self):
+        """Return the body, which must be a JSON object."""
+        try:
+            return read_object(self.body)
+        except ValueError as error:
+            raise CallFailed(f"the answer cannot be read: {error}") from None
+
+
+class _Stream(httpcore.AsyncNetworkStream):
+    """A connection that shows the server's certificate before anything is sent."""
+
+    def __init__(self, stream, meet):
+        self._stream = stream
+        self._meet = meet
+
+    async def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        stream = await self._stream.start_tls(ssl_context, server_hostname, timeout)
+        try:
+            self._meet(stream.get_extra_info("ssl_object").getpeercert(True))
+        except BaseException:
+            await stream.aclose()
+            raise
+        return stream
+
+    async def aclose(self):
+        await self._stream.aclose()
+
+
+class _Network(httpcore.AsyncNetworkBackend):
+    def __init__(self, meet):
+        self._network = httpcore.AnyIOBackend()
+        self._meet = meet
+
+    async def connect_tcp(self, *arguments, **more):
+        return _Stream(await self._network.connect_tcp(*arguments, **more), self._meet)
+
+
+class Client:
+    """Call the program ``server`` at ``address``, over one connection.
+
+    ``declaration`` is the zone declaration that this side uses. An answer from a
+    program with another one counts as no answer.
+    """
+
+    def __init__(
+        self,
+        identity,
+        address,
+        server,
+        *,
+        revocations,
+        now=lambda: int(time.time()),
+        declaration=None,
+        headers=None,
+        seconds=5,
+        limit=2**22,
+    ):
+        host, port = address
+        self._url = (
+            f"https://[{host}]:{port}" if ":" in host else f"https://{host}:{port}"
+        )
+        self._zone = identity.zone
+        self._server = server
+        self._met = None
+        self._revocations = revocations
+        self._now = now
+        self._declaration = declaration
+        self._headers = headers or {}
+        self._seconds = seconds
+        self._limit = limit
+        self._pool = httpcore.AsyncConnectionPool(
+            identity.context(server=False),
+            max_connections=1,
+            keepalive_expiry=_IDLE_SECONDS,
+            http1=False,
+            http2=True,
+            network_backend=_Network(self._meet),
+        )
+
+    def _meet(self, certificate):
+        """Refuse a server that is not the expected one."""
+        try:
+            found = read_caller(certificate, self._zone)
+        except CertificateRefused as error:
+            raise CallFailed(f"{self._server}: {error}") from None
+        if found.ktp_id != self._server:
+            raise CallFailed(f"{self._server}: another program answers, {found.ktp_id}")
+        self._check(found)
+        self._met = found
+
+    def _check(self, server):
+        now = self._now()
+        try:
+            revoked = self._revocations.contains(server.serial, now)
+        except RevocationsUnavailable:
+            raise CallFailed("nobody can tell which certificates are revoked") from None
+        if revoked or now >= server.expires_at:
+            raise CallFailed(f"{self._server}: its certificate is not valid any more")
+
+    async def ask(
+        self, method, path, value=None, *, headers=None, seconds=None, again=None
+    ):
+        """Send one request and return the reply, which can be a refusal.
+
+        A lost connection shows only when it is used. With ``again``, the request
+        is then sent a second time. This is the default for GET. Use it for others
+        only if doing the work twice changes nothing.
+        """
+        if again is None:
+            again = method == "GET"
+        try:
+            async with asyncio.timeout(seconds or self._seconds):
+                return await self._ask(method, path, value, headers or {}, again)
+        except TimeoutError:
+            raise CallFailed(f"{self._server}: no answer in time") from None
+
+    async def _ask(self, method, path, value, headers, again):
+        known = self._met
+        if known is not None:
+            try:
+                self._check(known)
+            except CallFailed:
+                # The server may have a new certificate by now.
+                await self._pool.aclose()
+        try:
+            return await self._send(method, path, value, headers)
+        except (
+            OSError,
+            httpcore.ConnectionNotAvailable,
+            httpcore.NetworkError,
+            httpcore.ProtocolError,
+            httpcore.TimeoutException,
+        ) as error:
+            if known is None or not again:
+                raise CallFailed(f"{self._server}: {type(error).__name__}") from None
+        return await self._ask(method, path, value, headers, False)
+
+    async def _send(self, method, path, value, headers):
+        given = {"Accept": "application/json", **self._headers, **headers}
+        if self._declaration is not None:
+            given["X-KTP-Declaration"] = self._declaration
+        content = b""
+        if value is not None:
+            content = rfc8785.dumps(value)
+            given["Content-Type"] = "application/json"
+        async with self._pool.stream(
+            method, self._url + path, headers=given, content=content
+        ) as answer:
+            found = {
+                name.decode("latin-1").lower(): text.decode("latin-1")
+                for name, text in answer.headers
+            }
+            if self._declaration not in (None, found.get("x-ktp-declaration")):
+                raise CallFailed(f"{self._server}: it uses another declaration")
+            body = bytearray()
+            async for chunk in answer.aiter_stream():
+                body += chunk
+                if len(body) > self._limit:
+                    raise CallFailed(f"{self._server}: the answer is too large")
+        return Reply(answer.status, found, bytes(body))
+
+    async def close(self):
+        await self._pool.aclose()

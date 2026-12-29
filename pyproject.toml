@@ -24,7 +24,7 @@ classifiers = [
 
 [project.optional-dependencies]
 # The server uses parts of Hypercorn that are not documented, so the version is exact.
-server = ["hypercorn==0.18.0", "httpx[http2]>=0.28,<0.30"]
+server = ["hypercorn==0.18.0", "httpcore[asyncio,http2]>=1.0.9,<2"]
 
 [project.scripts]
 ktp-admin = "kinetic_trust_service.server.admin:main"

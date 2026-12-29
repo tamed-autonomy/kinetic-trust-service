@@ -110,6 +110,16 @@ when the program cannot work. `GET /v1/status` is for operators and auditors, an
 names the problems. KTP-TRANSPORT also shows `mesh_status` on the health page. It is
 left out, because one Oracle is no mesh.
 
+## How programs call each other
+
+A program checks the other one's certificate before it sends anything. The
+certificate must name exactly the program that the declaration names, because
+programs on one computer share a host name. It must also be valid at the latest time
+that the caller ever trusted, and not be on the list of revoked ones.
+
+Programs with different declarations refuse each other. So after you sign a new one,
+restart all of them. Operators, auditors, agents and sensors are not refused.
+
 ## Revoke and renew
 
 ```bash

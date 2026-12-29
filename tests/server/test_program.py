@@ -65,10 +65,10 @@ class ProgramCase(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.01)
         return stop, task
 
-    async def get(self, path, kind="operator"):
+    async def get(self, path, kind="operator", **headers):
         client = client_for(self.zone.issue(kind, "somebody"))
         self.addAsyncCleanup(client.aclose)
-        return await client.get(self.url + path)
+        return await client.get(self.url + path, headers=headers)
 
 
 class Starting(ProgramCase):
@@ -222,9 +222,12 @@ class Running(ProgramCase):
     async def test_the_status_is_for_operators_and_auditors(self):
         program = self.open()
         await self.start(program)
+        same = {"X-KTP-Declaration": program.declaration.tag}
         for kind in ("agent", "sensor", "pep"):
             with self.subTest(kind=kind):
-                self.assertEqual((await self.get("/v1/status", kind)).status_code, 403)
+                self.assertEqual(
+                    (await self.get("/v1/status", kind, **same)).status_code, 403
+                )
         self.assertEqual((await self.get("/v1/status", "auditor")).status_code, 200)
         found = (await self.get("/v1/status")).json()
         self.assertGreaterEqual(found.pop("uptime_seconds"), 0)
