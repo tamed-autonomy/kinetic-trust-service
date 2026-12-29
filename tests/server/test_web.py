@@ -669,6 +669,8 @@ class Limited(WebCase):
         await frames.ask(1, "PUT", "/files/a", body=b"ab", end=False)
         await frames.receive(1.5)
         self.assertEqual(frames.status(1), "401")
+        # Whoever has no standing also has no use for the connection.
+        self.assertTrue(frames.closed)
 
     async def test_a_revoked_caller_hears_nothing_about_limits(self):
         await self.serve(limits=Limits(requests=2))

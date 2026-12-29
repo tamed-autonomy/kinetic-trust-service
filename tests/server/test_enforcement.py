@@ -258,6 +258,7 @@ class Proving(EnforcingCase):
             ("two", ".".join(good.split(".")[:2])),
             ("four", good + ".x"),
             ("letters", "a.%.b"),
+            ("a letter too many", good.replace(".", ".%", 1)),
             ("list", "a." + base64.urlsafe_b64encode(b"[1]").decode() + ".b"),
             ("no name", self.claims(good, jti=5)),
             ("a path", self.claims(good, jti="../facts")),
@@ -379,33 +380,49 @@ class Living(EnforcingCase):
         self.clock.healthy = False
         self.denied("RB_PROOF", *INVALID, request_id="request-2")
 
-    def at_the_end(self, **change):
-        """Change the clock of the enforcement point after Library has decided."""
+    # It reads the clock before each of its two steps, and before it acts.
+    LAST = (4,)
+
+    def change_clock(self, *numbers, later=0, healthy=True):
+        """Change these readings of the enforcement point's clock."""
         usual, readings = self.clock, []
 
         def read():
             readings.append(1)
             found = usual.read()
-            # It reads the clock before each of its two steps, and before it acts.
-            return SimpleNamespace(
-                time=found.time + (change.get("later", 0) if len(readings) > 3 else 0),
-                healthy=change.get("healthy", True) or len(readings) <= 3,
-            )
+            if len(readings) not in numbers:
+                return found
+            return SimpleNamespace(time=found.time + later, healthy=healthy)
 
         self.start(clock=SimpleNamespace(read=read, milliseconds=usual.milliseconds))
         return readings
 
+    def test_the_clock_fails_at_any_step(self):
+        for number, asked in ((2, [EVIDENCE]), (3, [EVIDENCE, FACTS])):
+            with self.subTest(reading=number):
+                self.change_clock(number, healthy=False)
+                name = f"request-{number}"
+                _, record = self.denied("RB_PROOF", *INVALID, request_id=name)
+                self.assertEqual(record["content"]["proof_reason"], "TP_TIME")
+                self.assertEqual(self.oracle.asked, asked)
+
     def test_the_clock_fails_in_the_last_moment(self):
-        readings = self.at_the_end(healthy=False)
-        _, record = self.denied("CLOCK_UNTRUSTED", *POLICY)
-        self.assertEqual(len(readings), 4)
-        self.assertGreater(record["content"]["live_e_trust"], 22)
+        for last in self.LAST:
+            with self.subTest(reading=last):
+                readings = self.change_clock(last, healthy=False)
+                name = f"request-{last}"
+                _, record = self.denied("CLOCK_UNTRUSTED", *POLICY, request_id=name)
+                self.assertEqual(len(readings), max(self.LAST))
+                self.assertGreater(record["content"]["live_e_trust"], 22)
 
     def test_the_decision_ends_in_the_last_moment(self):
-        self.at_the_end(later=7)
-        self.assertEqual(self.send().status, 200)
-        self.at_the_end(later=8)
-        self.denied("NATIVE_EVALUATION_EXPIRED", *POLICY, request_id="request-2")
+        for last in self.LAST:
+            with self.subTest(reading=last):
+                self.change_clock(last, later=7)
+                self.assertEqual(self.send(request_id=f"in-time-{last}").status, 200)
+                self.change_clock(last, later=8)
+                name = f"too-late-{last}"
+                self.denied("NATIVE_EVALUATION_EXPIRED", *POLICY, request_id=name)
 
     def test_every_refusal_by_the_facts_uses_the_request_up(self):
         self.suspend_test()
