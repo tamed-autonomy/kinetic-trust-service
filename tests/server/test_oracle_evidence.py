@@ -8,44 +8,14 @@ from kinetic_trust_library.v3.api import ValidationError
 from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.common.sources import Sources, measure
 
-from .oracle import AGENT, OPERATOR, OTHER, SENSOR, KnowledgeCase
+from .oracle import AGENT, CALM, OTHER, KnowledgeCase, Voices, crisis
 from .zone import REPORT, zone_rules
 
-CALM = {
-    "actions": 1,
-    "stability": 0.95,
-    "anomaly": 5,
-    "drift": 0.02,
-    "controller": "reachable",
-}
-DAY = 86_400_000
 
-
-class EvidenceCase(KnowledgeCase):
+class EvidenceCase(Voices, KnowledgeCase):
     def setUp(self):
         super().setUp()
         self.register()
-
-    def report(self, **changes):
-        """Let every sensor report now, except one whose value is None."""
-        for feed, value in {**CALM, **changes}.items():
-            if value is not None:
-                body = {"timestamp": write_time(self.now), "value": value}
-                self.knowledge.readings.add(feed, body, by=SENSOR)
-
-    def answer(self, state="clear"):
-        veto = {"constraint_type": "ocap", "authority": "https://example.com/ocap"}
-        self.knowledge.soul.answer(
-            {
-                "framework": "example-registry",
-                "operation": REPORT,
-                "state": state,
-                "until": write_time(self.now + DAY),
-                "reason": "Asked on the phone",
-                "constraint": veto if state == "veto" else None,
-            },
-            by=OPERATOR,
-        )
 
     def measure(self, *, later=0):
         """Return E and whether Soul is clear, as Library computes both."""
@@ -126,24 +96,57 @@ class Measuring(EvidenceCase):
         with self.assertRaisesRegex(ValidationError, "REPAIR_UNRECONCILED"):
             self.measure()
 
-    def enter_breach(self, agent):
-        self.knowledge.breaches.enter(
-            {
-                "agent_id": agent,
-                "entry_class": "act-outside-decision",
-                "breached_at": write_time(self.now),
-                "affected": ["zone:test"],
-                "reason": "It acted without asking",
-            },
-            by=OPERATOR,
-        )
-
     def test_a_breach_of_another_agent_leaves_no_score_either(self):
         self.register(agent_id=OTHER, lineage_id="lineage-2")
         self.report()
         self.answer()
         self.enter_breach(OTHER)
         self.assertEqual(self.measure(), (None, True))
+
+
+class Warning(KnowledgeCase):
+    """KTP has a standing for each kind of action. Nobody may find that out late."""
+
+    def out_of_reach(self):
+        return [text for text in self.knowledge.warnings() if "no agent" in text]
+
+    def need(self, action_class, demand):
+        rules = zone_rules()
+        rules["actions"][REPORT].update({"class": action_class, "demand": demand})
+        self.open(rules)
+
+    def test_without_any_agent_there_is_nothing_to_say(self):
+        self.assertEqual(self.out_of_reach(), [])
+
+    def test_a_standing_that_is_too_low_for_the_action(self):
+        self.register()
+        self.assertEqual(
+            self.out_of_reach(),
+            [
+                f"no agent can do {REPORT}: it needs the tier observer and 20 points, "
+                "and the highest standing is 12.7"
+            ],
+        )
+
+    def test_the_best_agent_decides(self):
+        history = [crisis(number) for number in range(50)]
+        self.register(agent_id=OTHER, resilience_history=history)
+        self.assertEqual(self.out_of_reach(), [])
+        self.register()
+        self.assertEqual(self.out_of_reach(), [])
+
+    def test_the_demand_of_the_action(self):
+        history = [crisis(number) for number in range(50)]
+        self.register(resilience_history=history)
+        self.need("Write (logs)", 26)
+        self.assertEqual(self.out_of_reach(), [])
+        self.need("Write (logs)", 27)
+        self.assertRegex(self.out_of_reach()[0], "observer and 27 points")
+
+    def test_the_class_of_the_action(self):
+        self.register(resilience_history=[crisis(number) for number in range(500)])
+        self.need("Read (internal)", 20)
+        self.assertRegex(self.out_of_reach()[0], "the tier analyst and 20 points")
 
 
 class Knowing(EvidenceCase):

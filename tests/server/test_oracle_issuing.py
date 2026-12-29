@@ -1,0 +1,439 @@
+"""An Oracle at work: agents ask for proofs, and the enforcement point for facts.
+
+The Flight Recorder is real, because without one the Oracle signs nothing. The
+enforcement point only takes stops.
+"""
+
+import base64
+import json
+import time
+import unittest
+from unittest.mock import patch
+
+from kinetic_trust_service.server.common.program import Program
+from kinetic_trust_service.server.common.web import Refusal, Response, Route
+from kinetic_trust_service.server.oracle.assessor import sign_order
+from kinetic_trust_service.server.recorder.app import Recorder
+from kinetic_trust_service.server.recorder.chain import CHAIN_TABLES
+
+from .oracle import CALM, OTHER, crisis, digest, registration
+from .test_admin_oracle import AskingTheOracle
+from .test_oracle import AGENTS, ASSESSMENTS, BREACHES, KINDS, SOUL, OracleCase
+from .test_program import MODULE, ProgramCase
+from .zone import AGENT, ASSESSOR, REPORT
+
+PROOFS = "/v1/trust-proofs"
+FACTS = "/v1/facts"
+STOP = "x-ktp-stop"
+
+
+class WorkingCase(OracleCase):
+    """The Oracle has all that it needs to give the agent a proof."""
+
+    def setUp(self):
+        super().setUp()
+        self.others = {
+            kind: self.zone.program(kind, upgrades=upgrades)
+            for kind, upgrades in (("recorder", (CHAIN_TABLES,)), ("pep", ()))
+        }
+        looking = patch(f"{MODULE}._LOOK_EVERY", 0.05)
+        looking.start()
+        self.addCleanup(looking.stop)
+        self.stops = []
+        self.stop_answer = 204
+        self.on_stop = None
+
+    async def _take_stop(self, request):
+        self.stops.append(request.json())
+        if self.on_stop is not None:
+            await self.on_stop()
+        if self.stop_answer != 204:
+            raise Refusal(self.stop_answer, "UNAVAILABLE", "Not now")
+        return Response(204)
+
+    async def start_recorder(self):
+        recorder = Recorder(self.others["recorder"], self.zone.directory, ask=self.fail)
+        self.addCleanup(recorder.program.close)
+        await ProgramCase.start(self, recorder.program, recorder.routes)
+
+    async def start_pep(self):
+        program = Program(
+            self.others["pep"],
+            self.zone.directory,
+            kind="pep",
+            upgrades=(),
+            ask=self.fail,
+        )
+        self.addCleanup(program.close)
+        oracle = frozenset({"oracle"})
+        route = Route("POST", "/v1/stops", self._take_stop, callers=oracle)
+        await ProgramCase.start(self, program, (route,))
+
+    async def begin(self, *, recorder=True, pep=True):
+        if recorder:
+            await self.start_recorder()
+        if pep:
+            await self.start_pep()
+        await super().begin()
+        if recorder:
+            await self.until(lambda: not self.oracle.program.problems())
+
+    async def prepare_agent(self):
+        """Register it with the operator, and let everybody say that all is well."""
+        history = [crisis(number) for number in range(500)]
+        await self.do(
+            "POST", AGENTS, registration(resilience_history=history), status=201
+        )
+        await self.answer()
+        await self.report()
+        await self.assess()
+
+    async def report(self, **changes):
+        for feed, value in {**CALM, **changes}.items():
+            body = {"timestamp": self.at(), "value": value}
+            path = f"/v1/sensors/{feed}/readings"
+            await self.do("POST", path, body, kind="sensor", status=202)
+
+    def soul(self, state="clear"):
+        veto = {"constraint_type": "ocap", "authority": "https://example.com/ocap"}
+        return {
+            "framework": "example-registry",
+            "operation": REPORT,
+            "state": state,
+            "until": self.at(-1_000_000),
+            "reason": "Asked on the phone",
+            "constraint": veto if state == "veto" else None,
+        }
+
+    async def answer(self):
+        await self.do("POST", SOUL, self.soul(), status=201)
+
+    async def assess(self):
+        body = {"agent_id": AGENT, "operation": REPORT, "assessor": "assessor-1"}
+        order = await self.do("POST", ASSESSMENTS, body, status=201)
+        now = int(time.time())
+        checks = {name: (now, digest(1)) for name in order["required_checks"]}
+        signed = sign_order(order, checks, key=ASSESSOR, kid="assessor-key-1", now=now)
+        await self.do("POST", f"{ASSESSMENTS}/enter", signed)
+
+    @staticmethod
+    def wish(**changes):
+        return {"agent_id": AGENT, "action": REPORT, **changes}
+
+    async def issue(self):
+        await self.report()
+        return await self.do("POST", PROOFS, self.wish(), kind="agent", status=201)
+
+    def question(self, proof, **changes):
+        return {
+            "agent_id": AGENT,
+            "operation": REPORT,
+            "request_id": "request-1",
+            "proof_id": proof["proof_id"],
+            **changes,
+        }
+
+
+class Allowing(WorkingCase):
+    async def test_each_page_is_for_its_own_callers(self):
+        await self.begin(recorder=False, pep=False)
+        pages = {
+            ("POST", PROOFS): ("agent",),
+            ("POST", f"{PROOFS}/proof-1/refresh"): ("agent",),
+            ("DELETE", f"{PROOFS}/proof-1"): ("agent", "operator"),
+            ("GET", f"{PROOFS}/proof-1/evidence"): ("pep",),
+            ("POST", FACTS): ("pep",),
+            ("GET", "/.well-known/ktp-zone"): KINDS,
+        }
+        for (method, path), allowed in pages.items():
+            for kind in KINDS:
+                with self.subTest(method=method, path=path, kind=kind):
+                    body = {} if method == "POST" else None
+                    reply = await self.ask(method, path, body, kind=kind)
+                    self.assertEqual(reply.status_code == 403, kind not in allowed)
+
+    async def test_nothing_is_signed_without_the_flight_recorder(self):
+        await self.begin(recorder=False, pep=False)
+        await self.prepare_agent()
+        await self.refused(
+            503, "UNAVAILABLE", "POST", PROOFS, self.wish(), kind="agent"
+        )
+        for method, path, body in (
+            ("POST", FACTS, self.question({"proof_id": "proof-1"})),
+            ("GET", f"{PROOFS}/proof-1/evidence", None),
+        ):
+            await self.refused(503, "UNAVAILABLE", method, path, body, kind="pep")
+
+
+class Issuing(WorkingCase):
+    async def begin(self):
+        await super().begin()
+        await self.prepare_agent()
+
+    async def test_from_a_proof_to_its_end(self):
+        await self.begin()
+        proof = await self.issue()
+        claims = json.loads(base64.urlsafe_b64decode(proof["jws"].split(".")[1] + "=="))
+        self.assertEqual(claims["sub"], AGENT)
+        self.assertEqual(claims["jti"], proof["proof_id"])
+        found = await self.do("POST", FACTS, self.question(proof), kind="pep")
+        self.assertFalse(found["proof"]["revoked"])
+        self.assertIsNotNone(found["readiness"])
+        page = f"{PROOFS}/{proof['proof_id']}"
+        basis = await self.do("GET", f"{page}/evidence", kind="pep")
+        self.assertEqual(basis["metadata"]["jti"], proof["proof_id"])
+        newer = await self.do("POST", f"{page}/refresh", {}, kind="agent", status=201)
+        self.assertNotEqual(newer["proof_id"], proof["proof_id"])
+        await self.do("DELETE", page, kind="agent", status=204)
+        found = await self.do("POST", FACTS, self.question(proof), kind="pep")
+        self.assertTrue(found["proof"]["revoked"])
+        await self.refused(
+            400, "TRUST_PROOF_REVOKED", "POST", f"{page}/refresh", {}, kind="agent"
+        )
+
+    async def test_an_agent_asks_only_for_itself(self):
+        """The answer does not say whether the other agent exists."""
+        await self.begin()
+        proof = await self.issue()
+        self.client("agent", "other", identifier=OTHER)
+        wish = self.wish(agent_id=OTHER)
+        # A certificate alone is no registration.
+        await self.refused(
+            404, "TRUST_AGENT_UNKNOWN", "POST", PROOFS, wish, kind="agent", name="other"
+        )
+        await self.do("POST", AGENTS, registration(agent_id=OTHER), status=201)
+        answers = [
+            await self.refused(
+                404, "TRUST_AGENT_UNKNOWN", "POST", PROOFS, body, kind="agent"
+            )
+            for body in (
+                self.wish(agent_id=OTHER),
+                self.wish(agent_id="agent:guarantor:7gen:optimized:00000000"),
+            )
+        ]
+        self.assertEqual(len(set(answers)), 1)
+        page = f"{PROOFS}/{proof['proof_id']}"
+        for method, path, body in (
+            ("POST", f"{page}/refresh", {}),
+            ("DELETE", page, None),
+        ):
+            await self.refused(
+                404, "NOT_FOUND", method, path, body, kind="agent", name="other"
+            )
+
+    async def test_the_form_of_the_wish(self):
+        await self.begin()
+        await self.report()
+        for changes, text in (
+            ({"validity_seconds": 0}, "validity_seconds"),
+            ({"validity_seconds": 11}, "validity_seconds"),
+            ({"validity_seconds": "8"}, "validity_seconds"),
+            ({"include_context": "yes"}, "include_context"),
+            ({"action": 5}, "action"),
+            ({"more": 1}, "more"),
+        ):
+            with self.subTest(changes=changes):
+                message = await self.refused(
+                    400,
+                    "BAD_REQUEST",
+                    "POST",
+                    PROOFS,
+                    self.wish(**changes),
+                    kind="agent",
+                )
+                self.assertIn(text, message)
+        proof = await self.do(
+            "POST",
+            PROOFS,
+            self.wish(validity_seconds=3, include_context=False),
+            kind="agent",
+            status=201,
+        )
+        self.assertEqual(proof["valid_for_seconds"], 3)
+        page = f"{PROOFS}/{proof['proof_id']}/refresh"
+        newer = await self.do(
+            "POST", page, {"validity_seconds": 2}, kind="agent", status=201
+        )
+        self.assertEqual(newer["valid_for_seconds"], 2)
+        await self.refused(
+            400, "BAD_REQUEST", "POST", page, {"action": REPORT}, kind="agent"
+        )
+
+    async def test_what_an_agent_hears_when_it_sleeps(self):
+        await self.begin()
+        await self.report(actions=100, stability=0, anomaly=100, drift=1)
+        reply = await self.ask("POST", PROOFS, self.wish(), kind="agent")
+        self.assertEqual(reply.status_code, 403)
+        error = reply.json()["error"]
+        self.assertEqual(error["code"], "AGENT_HIBERNATING")
+        self.assertEqual(error["details"]["required_tier"], "observer")
+
+    async def test_old_proofs_are_forgotten(self):
+        await self.begin()
+        await self.issue()
+        store = self.oracle.program.store
+        with store.write() as db:
+            db.execute("UPDATE proofs SET expires_at = 1")
+
+        def count():
+            with store.read() as db:
+                return db.execute("SELECT count(*) FROM proofs").fetchone()[0]
+
+        await self.until(lambda: count() == 0)
+
+
+class Stopping(WorkingCase):
+    async def begin(self, **more):
+        await super().begin(**more)
+        await self.prepare_agent()
+
+    async def change(self, method, path, body=None, **more):
+        """Do it. Return what the Oracle says about the stop, or None."""
+        reply = await self.ask(method, path, body, **more)
+        self.assertIn(reply.status_code, (200, 201, 204), reply.text)
+        return reply.headers.get(STOP)
+
+    def breach(self):
+        return {
+            "agent_id": AGENT,
+            "entry_class": "misattestation",
+            "breached_at": self.at(),
+            "affected": ["zone:test"],
+            "reason": "It said that it had asked",
+        }
+
+    async def test_whatever_restricts_is_told_at_once(self):
+        await self.begin()
+        proof = await self.issue()
+        self.assertEqual(self.stops, [])
+        kid = self.oracle.program.keys.current("trust-proof").kid
+        suspension = {"agent_id": AGENT, "operation": REPORT, "reason": "It failed"}
+        page = f"{AGENTS}/{AGENT}"
+        for event, agent, *change in (
+            ("proof_revoked", AGENT, "DELETE", f"{PROOFS}/{proof['proof_id']}"),
+            ("soul_vetoed", None, "POST", SOUL, self.soul("veto")),
+            ("breach_entered", None, "POST", BREACHES, self.breach()),
+            ("test_suspended", AGENT, "POST", f"{ASSESSMENTS}/suspend", suspension),
+            ("agent_changed", AGENT, "PATCH", page, {"assurance_level": 2}),
+            ("agent_removed", AGENT, "DELETE", page),
+            ("key_revoked", None, "POST", "/v1/keys/revoke")
+            + ({"key_id": kid, "reason": "key_compromise"},),
+        ):
+            with self.subTest(event=event):
+                self.stops.clear()
+                self.assertEqual(await self.change(*change), "complete")
+                self.assertEqual(self.stops, [{"event": event, "agent_id": agent}])
+
+    async def test_what_restricts_nobody_is_not_told(self):
+        await self.begin()
+        self.assertIsNone(await self.change("POST", SOUL, self.soul()))
+        found = await self.do("POST", BREACHES, self.breach(), status=201)
+        self.stops.clear()
+        self.assertIsNone(
+            await self.change(
+                "POST",
+                f"{BREACHES}/withdraw",
+                {"breach_id": found["breach_id"], "reason": "The log was wrong"},
+            )
+        )
+        rotate = {"purpose": "trust-proof"}
+        self.assertIsNone(await self.change("POST", "/v1/keys/rotate", rotate))
+        self.assertEqual(self.stops, [])
+
+    async def test_the_change_is_stored_before_anybody_is_told(self):
+        await self.begin()
+        found = []
+
+        async def look():
+            found.append(await self.do("GET", BREACHES))
+
+        self.on_stop = look
+        await self.do("POST", BREACHES, self.breach(), status=201)
+        self.assertEqual(len(found[0]["breaches"]), 1)
+
+    async def test_a_stop_without_an_answer_is_said_and_recorded(self):
+        await self.begin(pep=False)
+        proof = await self.issue()
+        page = f"{PROOFS}/{proof['proof_id']}"
+        self.assertEqual(await self.change("DELETE", page), "unconfirmed")
+        # The change itself counts all the same.
+        found = await self.do("POST", FACTS, self.question(proof), kind="pep")
+        self.assertTrue(found["proof"]["revoked"])
+        (content,) = [
+            content
+            for content in await self.recorded("system_event")
+            if content["event"] == "stop_unconfirmed"
+        ]
+        self.assertEqual(content["stop"], "proof_revoked")
+
+    async def recorded(self, kind):
+        """Return what the Flight Recorder has of one kind, when it has everything."""
+
+        def waiting():
+            with self.oracle.program.store.read() as db:
+                return db.execute("SELECT count(*) FROM outbox").fetchone()[0]
+
+        await self.until(lambda: not waiting())
+        port = self.body["programs"]["recorder"]["port"]
+        reply = await self.client("auditor").get(
+            f"https://localhost:{port}/v1/flight-recorder/records",
+            params={"record_type": kind, "limit": 100},
+        )
+        self.assertEqual(reply.status_code, 200, reply.text)
+        return [found["record"]["content"] for found in reply.json()["records"]]
+
+    async def test_a_stop_leaves_no_connection_open(self):
+        await self.begin()
+        proof = await self.issue()
+        connect, clients = self.oracle.stops._connect, []
+
+        def remember():
+            clients.append(connect())
+            return clients[-1]
+
+        self.oracle.stops._connect = remember
+        await self.change("DELETE", f"{PROOFS}/{proof['proof_id']}")
+        (client,) = clients
+        self.assertFalse(client._lines)
+
+    async def test_a_refused_stop_is_not_confirmed(self):
+        await self.begin()
+        proof = await self.issue()
+        self.stop_answer = 503
+        page = f"{PROOFS}/{proof['proof_id']}"
+        self.assertEqual(await self.change("DELETE", page), "unconfirmed")
+
+
+class Discovering(WorkingCase):
+    async def test_the_page_about_the_zone(self):
+        await self.begin(recorder=False, pep=False)
+        await self.until(lambda: self.oracle.program.keys.problem() is None)
+        found = await self.do("GET", "/.well-known/ktp-zone", kind="agent")
+        key = found["trust_oracle"].pop("public_key")
+        self.assertTrue(key.startswith("-----BEGIN PUBLIC KEY-----"))
+        port = self.body["programs"]["oracle"]["port"]
+        self.assertEqual(
+            found,
+            {
+                "zone_id": "zone:test",
+                "ktp_release": "v3.0.0",
+                "transport_profiles": ["ktp-json-jws-v1"],
+                "trust_oracle": {
+                    "url": f"https://localhost:{port}",
+                    "quorum": "1-of-1",
+                },
+                "requirements": {"soul_enforcement": True},
+                "federation": {"mode": "closed", "trusted_zones": []},
+            },
+        )
+
+
+class Telling(AskingTheOracle):
+    async def test_the_operator_hears_that_a_stop_is_not_confirmed(self):
+        await self.register()
+        said = await self.command(self.do, "agent", "remove", AGENT)
+        self.assertIn("the enforcement point has not confirmed it", said)
+
+
+if __name__ == "__main__":
+    unittest.main()

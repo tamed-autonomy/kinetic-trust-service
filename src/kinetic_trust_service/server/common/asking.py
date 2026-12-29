@@ -1,6 +1,7 @@
 """How a command asks a program that runs, with the operator's own certificate."""
 
 import asyncio
+import sys
 
 from .certificates import Identity, Revocations, component_id, read_authority
 from .command import Mistake, ask_passphrase
@@ -9,6 +10,11 @@ from .files import read_public
 from .sealed import load_secret
 
 __all__ = ["ask_program", "current_declaration", "day"]
+
+_NOT_CONFIRMED = (
+    "Warning: this counts, but the enforcement point has not confirmed it. "
+    "A request that it checked just before can still go through."
+)
 
 
 def current_declaration(directory):
@@ -55,6 +61,8 @@ def ask_program(options, method, path, body=None):
         )
         try:
             reply = await client.ask(method, path, body)
+            if reply.headers.get("x-ktp-stop") == "unconfirmed":
+                print(_NOT_CONFIRMED, file=sys.stderr)
             return reply.status, reply.json() if reply.body else None
         finally:
             await client.close()

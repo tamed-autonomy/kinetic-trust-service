@@ -183,6 +183,11 @@ class ZoneDeclaration:
     def program(self, kind):
         return self.body["programs"][kind]
 
+    def url(self, kind):
+        """Return where the others reach a program."""
+        address = self.program(kind)
+        return f"https://{address['host']}:{address['port']}"
+
     @property
     def editions(self):
         """Return the version and the digest of the whole, and those of its rules.

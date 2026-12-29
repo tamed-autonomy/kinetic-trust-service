@@ -106,7 +106,13 @@ class Allowing(OracleCase):
                     body = {} if method in ("POST", "PATCH") else None
                     reply = await self.ask(method, path, body, kind=kind)
                     self.assertEqual(reply.status_code == 403, kind not in allowed)
-        own = {route.path for route in self.oracle.routes}
+        # Another test has the pages about proofs.
+        proofs = ("/.well-known", "/v1/trust-proofs", "/v1/facts")
+        own = {
+            route.path
+            for route in self.oracle.routes
+            if not route.path.startswith(proofs)
+        }
         self.assertEqual(len(own), len({path for _, path in pages}))
 
     async def test_nothing_is_taken_while_the_clock_is_not_trusted(self):

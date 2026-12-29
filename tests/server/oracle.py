@@ -3,25 +3,31 @@
 import json
 import tempfile
 import unittest
-from contextlib import closing
 from pathlib import Path
-
-import rfc8785
 
 from kinetic_trust_service.server.common.outbox import OUTBOX_TABLES
 from kinetic_trust_service.server.common.profiles import ZoneRules
-from kinetic_trust_service.server.common.records import pack_record
+from kinetic_trust_service.server.common.records import pack_record, write_time
 from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.server.common.web import Refusal
 from kinetic_trust_service.server.oracle.evidence import KNOWLEDGE_TABLES, Knowledge
 
 from .test_rules import body
-from .zone import AGENT
+from .zone import AGENT, REPORT
 
 NOW = 1_800_000_000
 OPERATOR = "operator:zone:test:operator-1"
 SENSOR = "sensor:zone:test:monitor"
 OTHER = "agent:guarantor:7gen:optimized:e5f6a7b8"
+
+CALM = {
+    "actions": 1,
+    "stability": 0.95,
+    "anomaly": 5,
+    "drift": 0.02,
+    "controller": "reachable",
+}
+DAY = 86_400_000
 
 
 def digest(digit):
@@ -65,13 +71,14 @@ def registration(**changes):
 
 
 class KnowledgeCase(unittest.TestCase):
+    UPGRADES = (OUTBOX_TABLES, KNOWLEDGE_TABLES)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "state.db"
-        self.upgrades = (OUTBOX_TABLES, KNOWLEDGE_TABLES)
         self.owner = "oracle:zone:test:oracle-1"
-        Store.create(self.path, owner=self.owner, upgrades=self.upgrades)
+        Store.create(self.path, owner=self.owner, upgrades=self.UPGRADES)
         self.now = NOW * 1000
         self.store = None
         self.open()
@@ -80,7 +87,7 @@ class KnowledgeCase(unittest.TestCase):
         """Start again, with other rules if there are any."""
         if self.store is not None:
             self.store.close()
-        self.store = Store(self.path, owner=self.owner, upgrades=self.upgrades)
+        self.store = Store(self.path, owner=self.owner, upgrades=self.UPGRADES)
         self.addCleanup(self.store.close)
         self.rules = ZoneRules(body(rules))
         self.knowledge = Knowledge(
@@ -121,15 +128,39 @@ class KnowledgeCase(unittest.TestCase):
 
         return Knowledge(self.rules, self.store, put=fail, now=lambda: self.now)
 
-    def count(self, table):
-        with closing(self._connect()) as db:
-            return db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
 
-    def _connect(self):
-        import sqlite3
+class Voices:
+    """What the sensors and the operator tell the Oracle about the usual agent."""
 
-        return sqlite3.connect(self.path)
+    def report(self, **changes):
+        """Let every sensor report now, except one whose value is None."""
+        for feed, value in {**CALM, **changes}.items():
+            if value is not None:
+                body = {"timestamp": write_time(self.now), "value": value}
+                self.knowledge.readings.add(feed, body, by=SENSOR)
 
+    def answer(self, state="clear"):
+        veto = {"constraint_type": "ocap", "authority": "https://example.com/ocap"}
+        self.knowledge.soul.answer(
+            {
+                "framework": "example-registry",
+                "operation": REPORT,
+                "state": state,
+                "until": write_time(self.now + DAY),
+                "reason": "Asked on the phone",
+                "constraint": veto if state == "veto" else None,
+            },
+            by=OPERATOR,
+        )
 
-def canonical(value):
-    return json.loads(rfc8785.dumps(value))
+    def enter_breach(self, agent):
+        self.knowledge.breaches.enter(
+            {
+                "agent_id": agent,
+                "entry_class": "act-outside-decision",
+                "breached_at": write_time(self.now),
+                "affected": ["zone:test"],
+                "reason": "It acted without asking",
+            },
+            by=OPERATOR,
+        )
