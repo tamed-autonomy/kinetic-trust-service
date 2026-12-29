@@ -251,6 +251,7 @@ class Recorder:
                 ),
                 "signatures_checked": signed.checked,
                 "signatures_unchecked": signed.unchecked,
+                "decisions_unsigned": signed.unsigned,
                 "anchors_verified": 0,
                 "problem": report.problem or signed.problem,
             }

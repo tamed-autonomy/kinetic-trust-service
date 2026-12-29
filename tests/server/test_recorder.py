@@ -302,6 +302,7 @@ class Reading(RecorderCase):
                 "signatures_valid": None,
                 "signatures_checked": 0,
                 "signatures_unchecked": 0,
+                "decisions_unsigned": 0,
                 "anchors_verified": 0,
                 "problem": None,
             },
@@ -461,7 +462,9 @@ class Reading(RecorderCase):
         first = (await self.post()).json()["record_id"]
         for checked, unchecked, valid in ((2, 0, True), (2, 1, None), (0, 0, None)):
             with self.subTest(checked=checked, unchecked=unchecked):
-                report = Report(3, None, 0, SignatureReport(checked, unchecked, None))
+                report = Report(
+                    3, None, 0, SignatureReport(checked, unchecked, 0, None)
+                )
                 more = {"return_value": report}
                 with patch.object(self.recorder.chain, "verify", **more):
                     found = (await self.check(first, first)).json()
@@ -560,6 +563,7 @@ class Keeping(RecorderCase):
                 "signatures_valid": None,
                 "signatures_checked": 0,
                 "signatures_unchecked": 0,
+                "decisions_unsigned": 1,
                 "anchors_verified": 0,
                 "problem": None,
             },

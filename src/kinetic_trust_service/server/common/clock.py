@@ -11,7 +11,7 @@ from threading import Lock
 
 from ...v3.clock import ClockReading
 
-__all__ = ["TimeServerFailed", "TrustedClock", "ask_time_server"]
+__all__ = ["TimeServerFailed", "TrustedClock", "ask_time_server", "steady"]
 
 _LOG = logging.getLogger("kinetic_trust_service.server")
 # The numbers are this package's choice. No RFC names any.
@@ -30,6 +30,11 @@ else:
 
 _PACKET = struct.Struct(">BB22x8sII8s")
 _SINCE_1900 = 2_208_988_800
+
+
+def steady():
+    """Return seconds that never jump, and that also pass while the computer sleeps."""
+    return time.clock_gettime(_STEADY)
 
 
 class TimeServerFailed(Exception):
@@ -105,7 +110,7 @@ class TrustedClock:
         self._servers = tuple(servers)
         self._ask = ask
         self._lock = Lock()
-        self._last = time.time(), time.clock_gettime(_STEADY)
+        self._last = time.time(), steady()
         self._ahead = 0
         self._agreed = not self._servers
         self._agreed_at = self._last[1]
@@ -115,28 +120,28 @@ class TrustedClock:
 
     def _step(self):
         """Read both clocks, and add up how far the computer's one went ahead."""
-        wall, steady = time.time(), time.clock_gettime(_STEADY)
-        passed = steady - self._last[1]
+        wall, at = time.time(), steady()
+        passed = at - self._last[1]
         ahead = self._ahead + wall - self._last[0] - passed
-        self._last = wall, steady
+        self._last = wall, at
         if self._in_step():
             # Every clock drifts a little. This is only for one that is in step. A
             # wrong one must not become right because time passes.
             ahead -= math.copysign(min(abs(ahead), passed * _DRIFT), ahead)
         self._ahead = ahead
-        return wall, steady
+        return wall, at
 
     def _in_step(self):
         return abs(self._ahead) <= _TOLERANCE
 
     def read(self):
         with self._lock:
-            wall, steady = self._step()
+            wall, at = self._step()
             healthy = (
                 self._agreed
                 and self._in_step()
                 and int(wall) >= self.latest
-                and not (self._servers and steady - self._agreed_at > _LONGEST_SILENCE)
+                and not (self._servers and at - self._agreed_at > _LONGEST_SILENCE)
             )
             if healthy:
                 self.latest = int(wall)
@@ -157,8 +162,8 @@ class TrustedClock:
         if not self._servers:
             return False
         with self._lock:
-            _, steady = self._step()
-            return steady >= self._next or (self._agreed and not self._in_step())
+            _, at = self._step()
+            return at >= self._next or (self._agreed and not self._in_step())
 
     async def check(self):
         """Ask every time server, and decide whether the clock is right."""
@@ -178,18 +183,18 @@ class TrustedClock:
                 offsets.append(answer)
         close = sum(abs(offset) <= _TOLERANCE for offset in offsets)
         with self._lock:
-            _, steady = self._step()
+            _, at = self._step()
             if abs(self._ahead - before) > _TOLERANCE:
                 # The answers are about a clock that has jumped in the meantime.
-                self._next = steady
+                self._next = at
                 return
-            self._next = steady + (_CHECK_EVERY if offsets else _TRY_AGAIN)
+            self._next = at + (_CHECK_EVERY if offsets else _TRY_AGAIN)
             if not offsets:
                 return
             self.checked = True
             self._agreed = 2 * close > len(offsets)
             if self._agreed:
                 self._ahead = 0
-                self._agreed_at = steady
+                self._agreed_at = at
             else:
                 _LOG.error("the clock disagrees with the time servers: %s", offsets)

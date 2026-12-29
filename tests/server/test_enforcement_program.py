@@ -1,6 +1,7 @@
 """The enforcement point as a program, with a real Oracle and Flight Recorder."""
 
 import asyncio
+import time
 import unittest
 from unittest.mock import patch
 
@@ -109,6 +110,7 @@ class Acting(ActingCase):
         )
         # One was refused before there was anything to sign.
         self.assertEqual(found["signatures_checked"], 2)
+        self.assertEqual(found["decisions_unsigned"], 1)
 
     async def test_a_refusal_leaves_the_connection_open(self):
         await self.begin()
@@ -147,6 +149,68 @@ class Acting(ActingCase):
         self.assertEqual(self.written(), 0)
         found = await self.recorded(len(paths) + 4)
         self.assertEqual({r["reason"] for r in found}, {"ACTION_UNDECLARED"})
+
+    async def test_an_attempt_that_makes_no_sense_is_recorded(self):
+        await self.begin()
+        proof = await self.issue()
+        text = {"Content-Type": "text/plain"}
+        for number, (status, more) in enumerate(
+            (
+                (415, {"json": None, "content": b"x", "headers": text}),
+                (406, {"headers": {"Accept": "text/html"}}),
+                (413, {"json": {"text": "x" * 2**16}}),
+                (400, {"json": None, "content": b"{"}),
+                (400, {"path": "/admin?a=1&a=2"}),
+            )
+        ):
+            with self.subTest(number=number):
+                headers = {
+                    "X-Trust-Proof": proof["jws"],
+                    "X-KTP-Request-ID": f"request-{number}",
+                    "Content-Type": "application/json",
+                    **more.pop("headers", {}),
+                }
+                reply = await self.act(proof, headers=headers, **more)
+                self.assertEqual(reply.status_code, status, reply.text)
+        found = await self.recorded(5)
+        self.assertEqual({r["reason"] for r in found}, {"REQUEST_MALFORMED"})
+        self.assertEqual(self.written(), 0)
+
+    async def test_a_certificate_that_is_revoked_before_the_action_is_done(self):
+        await self.begin()
+        proof = await self.issue()
+        about = self.oracle.facts.about
+
+        def late(question):
+            self.zone.revoke(self.client("agent").identity)
+            return about(question)
+
+        with patch.object(self.oracle.facts, "about", late):
+            reply = await self.act(proof)
+        self.assertEqual(reply.status_code, 401, reply.text)
+        self.assertEqual(reply.json()["error"]["code"], "AUTH_INVALID")
+        self.assertEqual(self.written(), 0)
+        (record,) = await self.recorded(1)
+        self.assertEqual(record["reason"], "CALLER_NOT_ADMITTED")
+
+    async def test_an_oracle_that_takes_too_long(self):
+        await self.begin()
+        proof = await self.issue()
+        about = self.oracle.facts.about
+
+        def slow(question):
+            time.sleep(1)
+            return about(question)
+
+        with (
+            patch.object(self.oracle.facts, "about", slow),
+            patch.object(gate, "_LONGEST_WAIT", 0.1),
+        ):
+            reply = await self.act(proof)
+        self.assertEqual(reply.status_code, 503)
+        self.assertEqual(self.written(), 0)
+        (record,) = await self.recorded(1)
+        self.assertEqual(record["reason"], "ORACLE_UNAVAILABLE")
 
     async def test_every_program_has_to_work(self):
         """A program that cannot record anything does nothing."""

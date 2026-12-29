@@ -17,6 +17,7 @@ import rfc8785
 from kinetic_trust_library.v3.api import InstalledGeometryCarrierVerifier
 
 from kinetic_trust_service.server.common.records import write_time
+from kinetic_trust_service.server.common.clock import _STEADY
 from kinetic_trust_service.server.common.refusal import Refusal
 from kinetic_trust_service.server.enforcement import gate
 from kinetic_trust_service.server.enforcement.attempt import read_attempt
@@ -40,6 +41,7 @@ from .zone import AGENT, REPORT, zone_rules
 INVALID = 401, "INVALID_TRUST_PROOF"
 POLICY = 403, "POLICY_VIOLATION"
 SILENT = 503, "ORACLE_UNAVAILABLE"
+MALFORMED = "REQUEST_MALFORMED", 400, "BAD_REQUEST"
 
 
 def claimed(proof):
@@ -47,6 +49,17 @@ def claimed(proof):
     body = proof["jws"].split(".")[1]
     raw = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
     return json.loads(raw)["ktp"]
+
+
+def ending_sooner(seconds):
+    """Let every decision end so long before its proof."""
+    real = Case.decide
+
+    def decide(case, *arguments, **more):
+        decision = real(case, *arguments, **more)
+        return replace(decision, expires_at=decision.expires_at - seconds)
+
+    return unittest.mock.patch.object(Case, "decide", decide)
 
 
 class Permitting(EnforcingCase):
@@ -250,7 +263,7 @@ class Asking(EnforcingCase):
                 self.assertEqual(record["action"], action)
                 self.assertIsNone(record["resource"])
                 self.assertEqual(answer.found["request_id"], "request-1")
-        self.assertEqual(self.oracle.asked, [])
+        self.assertNotIn(FACTS, self.oracle.asked)
 
     def test_a_request_needs_a_name_of_its_own(self):
         """Otherwise nobody could tell a repetition from a second request."""
@@ -261,22 +274,38 @@ class Asking(EnforcingCase):
             ("empty", self.request(request_id="other", headers=self.odd(""))),
         ):
             with self.subTest(name=name):
-                with self.assertRaises(Refusal) as caught:
-                    self.send(request)
-                refusal = caught.exception
-                self.assertEqual((refusal.status, refusal.code), (400, "BAD_REQUEST"))
+                refusal, record = self.turned_away(*MALFORMED, request)
                 self.assertIn("X-KTP-Request-ID", refusal.message)
-        self.assertEqual((self.decisions(), self.oracle.asked), ([], []))
+                self.assertEqual(record["content"]["request_id"], request.request_id)
+        self.assertEqual(self.oracle.asked, [])
 
     def odd(self, name):
         return {"x-trust-proof": self.proof["jws"], "x-ktp-request-id": name}
 
     def test_a_body_that_cannot_be_read(self):
         for body in (b"[]", b"{", b'{"text":"a","text":"b"}'):
-            with self.subTest(body=body), self.assertRaises(Refusal) as caught:
-                self.send(body=body)
-            self.assertEqual(caught.exception.status, 400)
-        self.assertEqual((self.decisions(), self.oracle.asked), ([], []))
+            with self.subTest(body=body):
+                self.turned_away(*MALFORMED, body=body)
+        self.assertEqual(self.oracle.asked, [])
+
+    def test_a_form_that_the_web_server_does_not_take(self):
+        """That is an attempt like any other."""
+        refusal = Refusal(415, "UNSUPPORTED_MEDIA_TYPE", "The body is something else")
+        more = {"path": "/admin", "body": b"", "refusal": refusal}
+        found, record = self.turned_away(
+            "REQUEST_MALFORMED", 415, "UNSUPPORTED_MEDIA_TYPE", **more
+        )
+        self.assertIs(found, refusal)
+        self.assertEqual(record["action"], "PUT /admin")
+        self.assertEqual(record["content"]["proof_id"], self.proof["proof_id"])
+        # What comes before the form of a request comes first here too.
+        self.denied(
+            *("PROOF_MISSING", 401, "MISSING_TRUST_PROOF"),
+            self.without("x-trust-proof", **more),
+        )
+        operator = SimpleNamespace(kind="operator", ktp_id=OPERATOR)
+        self.denied("CALLER_NOT_AGENT", *POLICY, caller=operator, **more)
+        self.assertEqual(self.oracle.asked, [])
 
     def test_every_attempt_is_recorded_with_what_is_known(self):
         _, record = self.denied("ACTION_UNDECLARED", *POLICY, path="/none")
@@ -357,6 +386,23 @@ class Proving(EnforcingCase):
         self.keys.revoke(kid, "key_compromise", by=OPERATOR)
         self.refused_proof("TP_KEY_REVOKED")
 
+    def test_a_wrong_proof_comes_before_the_action(self):
+        """Or it would help to find out what the operator declared."""
+        changed = self.claims(self.proof["jws"], sub=OTHER)
+        for path in ("/none", "/reports/2026"):
+            with self.subTest(path=path):
+                headers = {"x-ktp-request-id": "request-1"}
+                for proof, reason in (
+                    ("no proof", "PROOF_UNREADABLE"),
+                    (changed, "RB_PROOF"),
+                ):
+                    request = self.request(
+                        path=path, headers={**headers, "x-trust-proof": proof}
+                    )
+                    self.denied(reason, *INVALID, request)
+        self.proofs.revoke(self.proof["proof_id"], by=OPERATOR)
+        self.refused_proof("TP_PROOF_REVOKED", self.request(path="/none"))
+
     def test_a_proof_that_the_oracle_does_not_know(self):
         """Its key is right. So the Oracle lost its database, or worse."""
         with self.store.write() as db:
@@ -383,6 +429,37 @@ class Living(EnforcingCase):
         )
         self.assertEqual([r["class"] for r in content["review_routes"]], ["customer"])
         self.assertIs(answer.found["details"]["soul_clear"], False)
+
+    def test_a_veto_has_a_record_of_its_own(self):
+        """KTP-AUDIT keeps these for seven years, and decisions not so long."""
+        self.answer("veto")
+        _, decision = self.denied(
+            "SOVEREIGNTY_CONSTRAINT", 403, "SOVEREIGNTY_CONSTRAINT"
+        )
+        *_, record = self.sent()
+        self.assertEqual(record["record_type"], "soul_veto")
+        for name in ("agent_id", "action", "resource", "supervision", "reason"):
+            self.assertEqual(record[name], decision[name])
+        content = record["content"]
+        self.assertEqual(content["event"], "action_refused")
+        self.assertEqual(content["decision_id"], decision["record_id"])
+        self.assertEqual(content["action_risk"], 20)
+        for name in ("request_id", "request_digest"):
+            self.assertEqual(content[name], decision["content"][name])
+        self.assertEqual(
+            content["constraints"], decision["content"]["soul_constraints"]
+        )
+        self.assertEqual(content["soul"], decision["content"]["evidence"]["soul"])
+
+    def test_no_other_refusal_is_a_veto(self):
+        """For example, that nobody has answered yet."""
+        with self.store.write() as db:
+            db.execute("DELETE FROM soul_answers")
+        self.denied("SOVEREIGNTY_UNDETERMINED", 403, "SOVEREIGNTY_CONSTRAINT")
+        self.suspend_test()
+        self.answer()
+        self.denied("READINESS_UNAVAILABLE", *POLICY, request_id="request-2")
+        self.assertNotIn("soul_veto", {r["record_type"] for r in self.sent()})
 
     def test_a_veto_comes_before_everything_else(self):
         """Even if the test of the action ended and the agent sleeps."""
@@ -487,7 +564,40 @@ class Living(EnforcingCase):
                 self.assertEqual(self.send(request_id=f"in-time-{last}").status, 200)
                 self.change_clock(last, later=8)
                 name = f"too-late-{last}"
-                self.denied("NATIVE_EVALUATION_EXPIRED", *POLICY, request_id=name)
+                self.denied("NATIVE_EVALUATION_EXPIRED", *INVALID, request_id=name)
+
+    def test_the_decision_ends_and_the_proof_does_not(self):
+        """A new proof would not help, for example against a key that has ended."""
+        with ending_sooner(3):
+            for last in self.LAST:
+                with self.subTest(reading=last):
+                    self.change_clock(last, later=5)
+                    name = f"too-late-{last}"
+                    self.denied("NATIVE_EVALUATION_EXPIRED", *POLICY, request_id=name)
+
+    def test_the_certificate_ends_while_the_request_waits(self):
+        """The web server looked at it before the body came."""
+        for status, code in ((401, "AUTH_INVALID"), (503, "UNAVAILABLE")):
+            with self.subTest(status=status):
+                refusal = Refusal(status, code, "Not any more")
+                admit = unittest.mock.Mock(side_effect=refusal)
+                more = {"request_id": f"request-{status}", "admit": admit}
+                found, record = self.turned_away(
+                    "CALLER_NOT_ADMITTED", status, code, **more
+                )
+                self.assertIs(found, refusal)
+                self.assertGreater(record["content"]["live_e_trust"], 22)
+
+    def test_the_certificate_ends_in_the_last_moment(self):
+        calls = []
+
+        def admit():
+            calls.append(self.written())
+            if len(calls) == 2:
+                raise Refusal(401, "AUTH_INVALID", "Not any more")
+
+        self.turned_away("CALLER_NOT_ADMITTED", 401, "AUTH_INVALID", admit=admit)
+        self.assertEqual(calls, [[], []])
 
     def test_every_refusal_by_the_facts_uses_the_request_up(self):
         self.suspend_test()
@@ -580,6 +690,19 @@ class Waiting(EnforcingCase):
         self.assertEqual(self.oracle.asked, [EVIDENCE, FACTS, FACTS, FACTS])
         # Nothing was decided about this request.
         self.assertEqual(self.reserved(), [])
+
+    def test_facts_get_old_while_the_computer_sleeps(self):
+        """Python's own steady clock stands still then."""
+        slept = []
+
+        def read(clock):
+            self.assertEqual(clock, _STEADY)
+            return 1000.0 + sum(slept)
+
+        with unittest.mock.patch("time.clock_gettime", read):
+            self.start(steady=None)
+            self.oracle.after = lambda what: slept.append(5)
+            self.denied("FACTS_TOO_OLD", *SILENT)
 
     def test_a_question_that_took_too_long(self):
         """The Oracle can have read its facts at the start of that time."""
@@ -933,13 +1056,7 @@ class Signing(EnforcingCase):
 
     def test_a_signature_ends_with_the_decision(self):
         """The decision can end before the proof, for example with a key."""
-        real = Case.decide
-
-        def shorter(case, *arguments, **more):
-            decision = real(case, *arguments, **more)
-            return replace(decision, expires_at=decision.expires_at - 3)
-
-        with unittest.mock.patch.object(Case, "decide", shorter):
+        with ending_sooner(3):
             self.assertEqual(self.send().status, 200)
         (record,) = self.decisions()
         ends = record["content"]["expires_at"]
@@ -1014,6 +1131,47 @@ class Together(EnforcingCase):
         self.assertIsInstance(second, Refusal)
         self.assertEqual(second.status, 429)
         self.assertEqual(self.written(), ["request-1"])
+
+    def test_two_agents_do_not_get_in_each_others_way(self):
+        caller = SimpleNamespace(kind="agent", ktp_id=OTHER)
+        first, second = self.at_once(self.request(), self.request(caller=caller))
+        # The other one has no proof of its own, and hears that.
+        self.assertEqual((first.status, second.status), (200, 401))
+
+    def test_a_program_that_stops_says_what_it_did(self):
+        """Its web server ends what takes too long, and a thread goes on."""
+        for number, (fails, expected) in enumerate(((False, 200), (True, None))):
+            with self.subTest(fails=fails):
+                self.start()
+                begun, go = threading.Event(), threading.Event()
+                name = f"request-{number}"
+
+                def put(db, record):
+                    begun.set()
+                    go.wait(10)
+                    if fails:
+                        raise OSError
+                    self.put(db, record)
+
+                async def stop():
+                    self.gate._put = put
+                    work = asyncio.create_task(
+                        self.gate.enforce(self.request(request_id=name))
+                    )
+                    await asyncio.to_thread(begun.wait, 10)
+                    work.cancel()
+                    await asyncio.sleep(0.05)
+                    self.assertFalse(work.done())
+                    go.set()
+                    (found,) = await asyncio.gather(work, return_exceptions=True)
+                    return found
+
+                found = asyncio.run(stop())
+                if fails:
+                    self.assertIsInstance(found, asyncio.CancelledError)
+                else:
+                    self.assertEqual(found.status, expected)
+                self.assertEqual(name in self.written(), not fails)
 
     def test_an_agent_can_not_come_without_end(self):
         with unittest.mock.patch.object(gate, "_REQUESTS", 3):

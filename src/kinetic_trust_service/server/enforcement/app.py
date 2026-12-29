@@ -49,7 +49,7 @@ class Enforcer:
         self.routes = (
             Route("POST", "/v1/stops", self._stop, callers=_ORACLE),
             # Every attempt has to be known, whatever its path looks like.
-            Route("*", "*", self.gate.enforce),
+            Route("*", "*", self.gate.enforce, malformed=True),
         )
 
     async def _stop(self, request):

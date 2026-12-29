@@ -64,9 +64,14 @@ class Decision:
     # The proof that was presented fails its own checks, whatever else is wrong.
     proof_is_invalid: bool = False
 
-    def refuse(self, reason):
+    def refuse(self, reason, *, proof_is_invalid=False):
         """Refuse the action, keeping the evidence that was evaluated."""
-        return replace(self, reason=reason, supervision="silent_veto")
+        return replace(
+            self,
+            reason=reason,
+            supervision="silent_veto",
+            proof_is_invalid=self.proof_is_invalid or proof_is_invalid,
+        )
 
 
 def decide(result, account, *, proof_is_invalid):

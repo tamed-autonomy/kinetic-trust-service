@@ -7,6 +7,7 @@ of a path can reach the data.
 
 import base64
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from ..common.documents import read_object
@@ -24,7 +25,11 @@ _LONGEST_NAME = 200
 
 @dataclass(frozen=True)
 class Attempt:
-    """``reason`` says why it is refused already, or is None."""
+    """``reason`` says why it is refused already, or is None.
+
+    ``refusal`` is the answer to that, if it is not one about an action. ``admit``
+    raises Refusal if the caller's certificate does not count any more.
+    """
 
     agent: str
     request_id: str
@@ -36,6 +41,8 @@ class Attempt:
     name: str
     action: DeclaredAction | None
     reason: str | None
+    refusal: Refusal | None
+    admit: Callable[[], None]
 
 
 def _plain(text):
@@ -63,37 +70,41 @@ def _proof_id(proof):
 
 
 def _find(rules, request):
-    """Return the declared action, or None. Only a body that is no JSON is an error."""
-    parameters = request.json() if request.body else None
-    if request.query:
-        # No action has any, and the agent has to know that they do not count.
-        return None
-    return rules.find(request.method, request.path, parameters)
+    """Return the declared action or None, and why the request makes no sense."""
+    if request.refusal is not None:
+        return None, request.refusal
+    try:
+        parameters = request.json() if request.body else None
+    except Refusal as refusal:
+        return None, refusal
+    # No action has a query, and the agent has to know that it does not count.
+    declared = not request.query
+    action = rules.find(request.method, request.path, parameters) if declared else None
+    if request.headers.get(_REQUEST_ID) == request.request_id:
+        return action, None
+    return action, Refusal(
+        400,
+        "BAD_REQUEST",
+        "An action needs a new name in the header X-KTP-Request-ID",
+    )
 
 
 def read_attempt(rules, request):
-    """Return what the request asks for. Raise Refusal if that cannot be said."""
+    """Return what the request asks for, as far as that can be said.
+
+    An action that nobody declared is no reason yet. The proof comes before that.
+    """
     proof = request.headers.get(_PROOF, "")
-    action = reason = None
+    proof_id = _proof_id(proof)
+    action, refusal = _find(rules, request)
+    reason = None
     if not proof:
         reason = "PROOF_MISSING"
     elif request.caller.kind != "agent":
         reason = "CALLER_NOT_AGENT"
-    elif request.headers.get(_REQUEST_ID) != request.request_id:
-        raise Refusal(
-            400,
-            "BAD_REQUEST",
-            "An action needs a new name in the header X-KTP-Request-ID",
-        )
-    try:
-        action = _find(rules, request)
-    except Refusal:
-        if reason is None:
-            raise
-    proof_id = _proof_id(proof)
-    if reason is None and action is None:
-        reason = "ACTION_UNDECLARED"
-    if reason is None and proof_id is None:
+    elif refusal is not None:
+        reason = "REQUEST_MALFORMED"
+    elif proof_id is None:
         reason = "PROOF_UNREADABLE"
     return Attempt(
         agent=request.caller.ktp_id,
@@ -107,4 +118,6 @@ def read_attempt(rules, request):
         ),
         action=action,
         reason=reason,
+        refusal=refusal if reason == "REQUEST_MALFORMED" else None,
+        admit=request.admit,
     )
