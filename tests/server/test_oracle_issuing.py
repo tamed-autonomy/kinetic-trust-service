@@ -4,6 +4,7 @@ The Flight Recorder is real, because without one the Oracle signs nothing. The
 enforcement point only takes stops.
 """
 
+import asyncio
 import base64
 import json
 import time
@@ -382,9 +383,57 @@ class Stopping(WorkingCase):
         self.assertEqual(reply.status_code, 200, reply.text)
         return [found["record"]["content"] for found in reply.json()["records"]]
 
-    async def test_a_stop_leaves_no_connection_open(self):
+    async def test_an_agent_cannot_repeat_a_stop(self):
+        """Or it could keep the zone busy with one proof that is revoked already."""
         await self.begin()
         proof = await self.issue()
+        page = f"{PROOFS}/{proof['proof_id']}"
+        self.assertEqual(await self.change("DELETE", page, kind="agent"), "complete")
+        self.assertIsNone(await self.change("DELETE", page, kind="agent"))
+        self.assertEqual(len(self.stops), 1)
+        # An operator repeats one that was not confirmed.
+        self.assertEqual(await self.change("DELETE", page), "complete")
+        self.assertEqual(len(self.stops), 2)
+
+    async def test_an_agent_cannot_ask_for_proofs_all_the_time(self):
+        await self.begin()
+        await self.report()
+        found = []
+        for _ in range(40):
+            reply = await self.ask("POST", PROOFS, self.wish(), kind="agent")
+            found.append(reply.status_code)
+            if reply.status_code == 429:
+                break
+        self.assertEqual(reply.json()["error"]["code"], "RATE_LIMITED")
+        self.assertEqual(set(found[:-1]), {201})
+        self.assertGreater(len(found), 10)
+        proof = await self.ask("POST", f"{PROOFS}/any/refresh", {}, kind="agent")
+        self.assertEqual(proof.status_code, 429)
+        # Everybody else goes on.
+        await self.do("GET", BREACHES)
+
+    async def test_one_measurement_for_a_proof_at_a_time(self):
+        """The enforcement point waits for its facts meanwhile."""
+        await self.begin()
+        await self.report()
+        issue, running, most = self.oracle.proofs.issue, [], []
+
+        def watch(*arguments, **more):
+            running.append(1)
+            most.append(len(running))
+            time.sleep(0.05)
+            running.pop()
+            return issue(*arguments, **more)
+
+        self.oracle.proofs.issue = watch
+        asked = (self.ask("POST", PROOFS, self.wish(), kind="agent") for _ in range(4))
+        found = [reply.status_code for reply in await asyncio.gather(*asked)]
+        self.assertEqual(sorted(found), [201, 429, 429, 429])
+        self.assertEqual(most, [1])
+
+    async def test_all_stops_use_one_connection(self):
+        """The enforcement point allows each program only a few."""
+        await self.begin()
         connect, clients = self.oracle.stops._connect, []
 
         def remember():
@@ -392,9 +441,68 @@ class Stopping(WorkingCase):
             return clients[-1]
 
         self.oracle.stops._connect = remember
-        await self.change("DELETE", f"{PROOFS}/{proof['proof_id']}")
+        vetoes = (self.change("POST", SOUL, self.soul("veto")) for _ in range(20))
+        self.assertEqual(set(await asyncio.gather(*vetoes)), {"complete"})
         (client,) = clients
-        self.assertFalse(client._lines)
+        self.assertEqual(len(client._lines), 1)
+
+    async def test_a_stop_uses_a_new_connection_if_the_former_was_lost(self):
+        await self.begin()
+        self.assertEqual(await self.change("POST", SOUL, self.soul("veto")), "complete")
+        for line in self.oracle.stops._client._lines:
+            await line.pool.aclose()
+        self.assertEqual(await self.change("POST", SOUL, self.soul("veto")), "complete")
+
+    async def test_whatever_goes_wrong_is_said(self):
+        """The change is stored, so the operator has to hear that nobody was told."""
+        await self.begin()
+
+        def fail(*_, **__):
+            raise OSError("tls.pem cannot be read")
+
+        self.oracle.stops._connect = fail
+        with self.assertLogs("kinetic_trust_service.server"):
+            told = await self.change("POST", SOUL, self.soul("veto"))
+        self.assertEqual(told, "unconfirmed")
+
+    async def test_a_stop_that_cannot_be_recorded_is_said_all_the_same(self):
+        await self.begin()
+        self.stop_answer = 503
+
+        def fail(*_):
+            raise OSError("the disk is full")
+
+        self.oracle.stops._put = fail
+        with self.assertLogs("kinetic_trust_service.server"):
+            told = await self.change("POST", SOUL, self.soul("veto"))
+        self.assertEqual(told, "unconfirmed")
+
+    async def test_the_stop_does_not_wait_for_the_answer_to_the_operator(self):
+        await self.begin()
+        page = f"{AGENTS}/{AGENT}"
+        shown = self.oracle.knowledge.shown
+        self.oracle.knowledge.shown = lambda agent: None
+        reply = await self.ask("PATCH", page, {"assurance_level": 2})
+        self.assertEqual(reply.status_code, 404)
+        self.assertEqual(self.stops, [{"event": "agent_changed", "agent_id": AGENT}])
+        self.oracle.knowledge.shown = shown
+
+    async def test_a_revoked_key_is_told_even_if_no_new_one_can_be_made(self):
+        await self.begin()
+        keys = self.oracle.program.keys
+        make, keys.make_missing = keys.make_missing, self.break_down
+        body = {
+            "key_id": keys.current("trust-proof").kid,
+            "reason": "key_compromise",
+        }
+        with self.assertLogs("kinetic_trust_service.server"):
+            told = await self.change("POST", "/v1/keys/revoke", body)
+        self.assertEqual(told, "complete")
+        keys.make_missing = make
+
+    @staticmethod
+    def break_down():
+        raise OSError("the disk is full")
 
     async def test_a_refused_stop_is_not_confirmed(self):
         await self.begin()

@@ -318,7 +318,12 @@ class Keys:
                 (reading.time, reason, kid),
             )
             self._note(db, reading.time, "key_revoked", kid, by, reason=reason)
-        self.make_missing()
+        try:
+            self.make_missing()
+        except Exception:
+            # The key is revoked, and the caller has to tell others about that. The
+            # program tries again to make a new one all the time.
+            _LOG.exception("there is no new key yet")
 
     def current(self, purpose):
         """Return the key that signs for this purpose, or None."""

@@ -309,14 +309,14 @@ class Proofs:
         return self.issue(agent, found.operation, seconds=seconds)
 
     def revoke(self, name, *, by, agent=None):
-        """Take back a proof, and return whose it was. With ``agent``, only one of
-        that agent. Doing it again changes nothing."""
+        """Take back a proof. Return whose it was, and whether that changed anything.
+        With ``agent``, it is only one of that agent."""
         with self._store.write() as db:
             found = self.find(db, name)
             if found is None or agent not in (None, found.agent):
                 raise unknown("proof")
             if found.revoked:
-                return found.agent
+                return found.agent, False
             db.execute("UPDATE proofs SET revoked = 1 WHERE proof_id = ?", (name,))
             record = new_record(
                 "system_event",
@@ -326,7 +326,7 @@ class Proofs:
                 content={"event": "trust_proof_revoked", "proof_id": name, "by": by},
             )
             self._put(db, record)
-        return found.agent
+        return found.agent, True
 
     def forget(self):
         """Remove every proof that ended a while ago."""

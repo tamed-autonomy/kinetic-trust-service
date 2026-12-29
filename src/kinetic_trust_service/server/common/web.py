@@ -25,7 +25,8 @@ from .certificates import (
 )
 from .documents import moment, read_object
 from .http2 import Answer, Connection
-from .refusal import Refusal
+from .refusal import Refusal, too_much
+from .turns import Allowance
 
 __all__ = [
     "Limits",
@@ -222,39 +223,15 @@ def _request_id(pairs):
     return str(uuid.uuid4())
 
 
-def _too_much():
-    return Refusal(
-        429, "RATE_LIMITED", "Too many requests", headers={"Retry-After": "1"}
-    )
-
-
-class _Allowance:
-    """How much more one caller may use now, of what comes back every second."""
-
-    def __init__(self, rate):
-        self._rate = rate
-        self._left = rate
-        self._at = time.monotonic()
-
-    def take(self, amount=1):
-        now = time.monotonic()
-        self._left = min(self._rate, self._left + (now - self._at) * self._rate)
-        self._at = now
-        if self._left < amount:
-            return False
-        self._left -= amount
-        return True
-
-
 class _Use:
     """What the holder of one certificate uses at the moment."""
 
     def __init__(self, limits):
         self.connections = 0
         self.running = 0
-        self.requests = _Allowance(limits.requests)
-        self.data = _Allowance(limits.data)
-        self.frames = _Allowance(limits.frames * limits.requests)
+        self.requests = Allowance(limits.requests)
+        self.data = Allowance(limits.data)
+        self.frames = Allowance(limits.frames * limits.requests)
 
 
 class Server:
@@ -495,7 +472,7 @@ class Server:
         if revoked or now >= caller.expires_at:
             raise Refusal(401, "AUTH_INVALID", "The credentials are not valid")
         if not use.requests.take():
-            raise _too_much()
+            raise too_much()
 
     def _find(self, method, path):
         parts = path.split("/")[1:]
@@ -577,7 +554,7 @@ class Server:
 
     def _check_body(self, route, request, use, body):
         if body.refused or use.running >= self._limits.running:
-            raise _too_much()
+            raise too_much()
         if body.late:
             raise Refusal(408, "REQUEST_TIMEOUT", "The body did not arrive in time")
         if len(body.raw) != body.size:
