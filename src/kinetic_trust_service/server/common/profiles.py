@@ -65,6 +65,7 @@ class ZoneRules:
             for name, entry in sorted(rules.body["repair"]["classes"].items())
         }
         self.breach_classes = tuple(self.breach_deltas)
+        self.repair_route = rules.body["repair"]["route"]
         self._window = rules.body["repair"]["window_seconds"]
         self._windows = rules.body["repair"]["windows"]
         self._exact, self._ranged = {}, {}

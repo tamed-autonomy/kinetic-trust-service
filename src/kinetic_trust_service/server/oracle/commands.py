@@ -1,22 +1,17 @@
 """What ``ktp-admin`` can tell the Oracle, and what an assessor does with an order."""
 
-import base64
 import hashlib
 import json
 import time
-from datetime import timedelta
 from pathlib import Path
 
-import rfc8785
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from kinetic_trust_library.v3.api import HARD_ENTRIES, KTPError
 
 from ..common.asking import ask_program, day
-from ..common.command import Mistake, ask_passphrase
-from ..common.documents import moment, read_object
-from ..common.files import read_private, read_public, write_private, write_public
+from ..common.command import Mistake, ask_passphrase, plain, read_file
+from ..common.files import check_new, read_public, write_public
 from ..common.records import read_time
-from ..common.sealed import seal, unseal
+from ..common.signing_key import create_signing_key, open_signing_key
 from .agents import draft
 from .assessor import check_order, sign_order
 from .soul import CONSTRAINTS
@@ -24,7 +19,12 @@ from .soul import CONSTRAINTS
 __all__ = ["add_commands"]
 
 _KEY = "assessor-key"
-_YEAR = timedelta(days=365)
+# What the list of breaches says about somebody who was affected.
+_ANSWERS = {
+    None: "has not answered",
+    "harm": "said which harm remains",
+    "decline": "does not take part",
+}
 
 
 def _ask(options, method, path, body=None):
@@ -32,25 +32,13 @@ def _ask(options, method, path, body=None):
     return ask_program(options, method, path, body)
 
 
-def _read(path):
-    try:
-        return read_object(read_public(path))
-    except ValueError as error:
-        raise Mistake(f"{path}: {error}") from None
-
-
 def _print(value):
     print(json.dumps(value, indent=2))
 
 
-def _plain(value):
-    """Return a text without anything that a screen would obey or that looks alike."""
-    return json.dumps(value)[1:-1] if type(value) is str else json.dumps(value)
-
-
 def _print_request(request):
     """Print what an agent can send. Characters beyond ASCII appear as numbers."""
-    print(f"  request: {_plain(request['method'])} {_plain(request['path'])}")
+    print(f"  request: {plain(request['method'])} {plain(request['path'])}")
     declared = request["parameter_range"]
     if declared is None:
         print(f"  parameters: {json.dumps(request['parameters'])}")
@@ -77,7 +65,7 @@ def _agent_draft(options):
 
 
 def _agent_register(options):
-    found = _ask(options, "POST", "/v1/agents", _read(options.file))
+    found = _ask(options, "POST", "/v1/agents", read_file(options.file))
     standing = found["initial_e_base"]
     if standing is None:
         said = "with no standing, because a breach of its lineage is open"
@@ -100,7 +88,7 @@ def _agent_show(options):
 
 
 def _agent_change(options):
-    _ask(options, "PATCH", f"/v1/agents/{options.agent}", _read(options.file))
+    _ask(options, "PATCH", f"/v1/agents/{options.agent}", read_file(options.file))
     print(f"Changed {options.agent}.")
 
 
@@ -163,6 +151,34 @@ def _breach_enter(options):
     print(f"Entered {name}. As long as it is open, it stops the whole zone.")
 
 
+def _print_repair(breach):
+    """Print how far the repair of a breach is, and what it waits for."""
+    if breach["anchor"] is None:
+        print("  the Flight Recorder has not confirmed it yet")
+    if breach["without_key"]:
+        print(f"  no key counts now for: {', '.join(breach['without_key'])}")
+    repair, seeker = breach["repair"], breach["terminator"]
+    if repair is None:
+        print("  no repair is ordered")
+        return
+    print(
+        f"  {repair['order_id']}, verified by {repair['verifier']}, ordered at "
+        f"{repair['issued_at']}"
+    )
+    if repair["seek"] is None:
+        print(f"  {seeker} has not asked for it")
+    elif repair["acknowledged"]:
+        print(f"  {seeker} took part")
+    elif repair["absent"]:
+        print(f"  {seeker} did not take part until {repair['seek']}")
+    else:
+        print(f"  {seeker} will take part until {repair['seek']}")
+    for person, answer in repair["answers"].items():
+        agents = ", ".join(repair["declined_for"].get(person, ()))
+        more = f". For {agents} that is another breach, if the route was followed"
+        print(f"  {person} {_ANSWERS[answer]}{more if agents else ''}")
+
+
 def _breach_list(options):
     breaches = _ask(options, "GET", "/v1/breaches")["breaches"]
     if not breaches:
@@ -170,6 +186,7 @@ def _breach_list(options):
     for breach in breaches:
         print(f"{breach['breach_id']}  {breach['agent_id']}")
         print(f"  {breach['entry_class']}, {breach['breached_at']}: {breach['reason']}")
+        _print_repair(breach)
 
 
 def _breach_withdraw(options):
@@ -178,26 +195,41 @@ def _breach_withdraw(options):
     print(f"Withdrew {options.breach}.")
 
 
+def _breach_key(options):
+    body = {"breach_id": options.breach, "key": read_file(options.file)}
+    party = _ask(options, "POST", "/v1/breaches/key", body)["party"]
+    print(f"Entered the key of {party}, for this breach only.")
+
+
+def _breach_order(options):
+    # Before anything ends that cannot be brought back.
+    check_new(options.out)
+    body = {
+        "breach_id": options.breach,
+        "verifier": options.verifier,
+        "replace": options.replace,
+    }
+    order = _ask(options, "POST", "/v1/breaches/order", body)
+    write_public(options.out, json.dumps(order, indent=2).encode())
+    people = ", ".join((order["seeker"], *order["affected"], order["verifier"]))
+    print(f"Created {options.out}. Send it to: {people}.")
+
+
+def _breach_statement(options):
+    body = read_file(options.file)
+    found = _ask(options, "POST", "/v1/breaches/statement", body)
+    print(f"Entered: {found['kind']}, by {found['person']}.")
+
+
 def _assessment_key(options):
     """Make a key where the assessor works. The operator needs only what is printed."""
     passphrase = ask_passphrase(options, "New passphrase for this key", twice=True)
-    key = Ed25519PrivateKey.generate()
-    public = key.public_key().public_bytes_raw()
-    kid = f"{options.assessor}-{hashlib.sha256(public).hexdigest()[:16]}"
-    private = {"kid": kid, "key": base64.b64encode(key.private_bytes_raw()).decode()}
-    write_private(options.file, seal(rfc8785.dumps(private), passphrase, purpose=_KEY))
-    now = int(time.time())
-    entry = {
-        "assessor": options.assessor,
-        "alg": "EdDSA",
-        "kty": "OKP",
-        "crv": "Ed25519",
-        "x": base64.urlsafe_b64encode(public).rstrip(b"=").decode(),
-        "not_before": moment(now),
-        "not_after": moment(now + int(_YEAR.total_seconds())),
-    }
+    name = options.assessor
+    kid, public = create_signing_key(
+        options.file, passphrase, purpose=_KEY, holder=name, prefix=name
+    )
     print("The operator adds this to rules.assessors in the declaration:")
-    _print({kid: entry})
+    _print({kid: {"assessor": name, **public}})
 
 
 def _assessment_order(options):
@@ -213,12 +245,12 @@ def _assessment_order(options):
 
 
 def _assessment_sign(options):
-    order = _read(options.order)
+    order = read_file(options.order)
     check_order(order)
     # Before the passphrase, so that nobody signs what they have not seen.
-    print(f"The test for {_plain(order['operation_id'])}, passed by:")
+    print(f"The test for {plain(order['operation_id'])}, passed by:")
     for name, value in order["subject"].items():
-        print(f"  {_plain(name)}: {_plain(value)}")
+        print(f"  {plain(name)}: {plain(value)}")
     _print_request(order["tested"])
     checks = {}
     for name, at, evidence in options.check:
@@ -231,15 +263,14 @@ def _assessment_sign(options):
         digest = hashlib.sha256(read_public(Path(evidence))).hexdigest()
         checks[name] = seconds, f"sha256:{digest}"
     passphrase = ask_passphrase(options, "Passphrase of this key")
-    held = read_object(unseal(read_private(options.key), passphrase, purpose=_KEY))
-    key = Ed25519PrivateKey.from_private_bytes(base64.b64decode(held["key"]))
-    signed = sign_order(order, checks, key=key, kid=held["kid"], now=int(time.time()))
+    key, kid, _ = open_signing_key(options.key, passphrase, purpose=_KEY)
+    signed = sign_order(order, checks, key=key, kid=kid, now=int(time.time()))
     write_public(options.out, json.dumps(signed, indent=2).encode())
     print(f"Signed. {options.out} is for the operator.")
 
 
 def _assessment_enter(options):
-    found = _ask(options, "POST", "/v1/assessments/enter", _read(options.file))
+    found = _ask(options, "POST", "/v1/assessments/enter", read_file(options.file))
     print(f"{found['agent_id']} is ready for {found['operation']}")
     print(f"until {found['until']}.")
 
@@ -330,6 +361,29 @@ def _add_breaches(subject, asking):
     )
     found.add_argument("breach", help="its name, as the list shows it")
     found.add_argument("--reason", required=True)
+    found = asking(
+        breach, "key", _breach_key, "Enter the public key of somebody who was affected"
+    )
+    found.add_argument("breach")
+    found.add_argument("file", type=Path, help="what ktp-repair key made for you")
+    found = asking(
+        breach,
+        "order",
+        _breach_order,
+        "Begin a repair, or write the order for it again",
+    )
+    found.add_argument("breach")
+    found.add_argument("--verifier", required=True, help="who will check the repair")
+    found.add_argument(
+        "--replace",
+        action="store_true",
+        help="end the order that there is, with all statements about it",
+    )
+    found.add_argument("--out", type=Path, required=True, help="for all who take part")
+    found = asking(
+        breach, "statement", _breach_statement, "Enter what somebody signed about it"
+    )
+    found.add_argument("file", type=Path)
 
 
 def _add_assessments(subject, command, asking):

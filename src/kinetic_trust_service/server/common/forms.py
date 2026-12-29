@@ -13,6 +13,8 @@ __all__ = [
 
 # Any text that says something, in one line.
 WORDS = re.compile(r"\S(.{0,998}\S)?")
+# Half of a character. No file can hold it, so nobody can sign it.
+_HALVES = re.compile("[\ud800-\udfff]")
 
 
 class DeclarationRefused(Exception):
@@ -29,7 +31,11 @@ def check_object(value, where, *members, optional=()):
 
 
 def check_text(value, form, where):
-    if type(value) is not str or not form.fullmatch(value):
+    if (
+        type(value) is not str
+        or not form.fullmatch(value)
+        or _HALVES.search(value) is not None
+    ):
         raise DeclarationRefused(f"{where}: {value!r} does not fit")
 
 

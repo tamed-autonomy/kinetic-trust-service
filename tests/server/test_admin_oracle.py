@@ -1,6 +1,7 @@
 """The operator's commands for what the Oracle knows, and those of an assessor."""
 
 import asyncio
+import base64
 import json
 import re
 import tempfile
@@ -8,12 +9,19 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from unittest.mock import patch
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kinetic_trust_service.server.common.files import write_private
+from kinetic_trust_service.server.common.sealed import seal
+from kinetic_trust_service.server.common.signing_key import open_signing_key
+from kinetic_trust_service.server.repair.command import main as repair
 
-from .oracle import registration
+from .oracle import OTHER, registration
+from .repairing import CUSTOMER, OWNER, VERIFIER
 from .test_admin import Commands
-from .test_oracle import OracleCase
+from .test_oracle import OracleCase, RepairingCase
 from .zone import (
     AGENT,
     PASSPHRASE,
@@ -151,6 +159,138 @@ class TellingWhatOthersSay(AskingTheOracle):
     async def test_list_the_sensors(self):
         printed = await self.command(self.do, "sensor", "list")
         self.assertRegex(printed, r"anomaly .*monitor .*silent")
+
+
+class RepairingABreach(AskingTheOracle, RepairingCase):
+    """Everybody uses the commands, and each on a computer of their own."""
+
+    def prepare(self):
+        """Those whom the operator knows make their keys before."""
+        people = {}
+        for person in (OWNER, VERIFIER):
+            people |= json.loads(self.make_key(person).read_text())
+        for entry in people.values():
+            entry["verifies"] = entry["person"] == VERIFIER
+        self.body = self.zone.declare(people=people)
+
+    def repair(self, check, *words, text=()):
+        with patch.object(self, "main", repair):
+            return check(*text, *words)
+
+    def make_key(self, person):
+        name = person.replace(" ", "-")
+        public = self.desk / f"{name}.json"
+        words = (self.desk / f"{name}.key", "--person", person, "--out", public)
+        self.repair(self.do, "key", *words)
+        return public
+
+    async def order(self, *, check=None, text=()):
+        self.placed = self.desk / f"order-{len(list(self.desk.iterdir()))}.json"
+        return await self.command(
+            check or self.do, "breach", "order", self.name,
+            "--verifier", VERIFIER, "--out", self.placed, text=text,
+        )  # fmt: skip
+
+    async def say(self, person, kind, *more):
+        """Sign as this person, and hand it in as the operator."""
+        out = self.desk / f"{kind}-{len(list(self.desk.iterdir()))}.json"
+        key = self.desk / f"{person.replace(' ', '-')}.key"
+        words = (kind, self.placed, "--key", key, "--out", out, *more)
+        await asyncio.to_thread(self.repair, self.do, *words)
+        return await self.command(self.do, "breach", "statement", out)
+
+    async def listed(self):
+        return await self.command(self.do, "breach", "list")
+
+    async def break_a_rule(self):
+        await self.register()
+        await self.command(
+            self.do, "breach", "enter", AGENT, "misattestation",
+            "--at", f"{self.day(-1)}T08:00:00Z", "--affected", CUSTOMER,
+            "--reason", "It said that it had asked",
+        )  # fmt: skip
+        (breach,) = self.oracle.knowledge.breaches.listed()
+        self.name = breach["breach_id"]
+        await self.until(self.anchor)
+
+    async def test_from_the_breach_to_what_everybody_says(self):
+        await self.break_a_rule()
+        printed = await self.listed()
+        self.assertIn(f"no key counts now for: {CUSTOMER}", printed)
+        self.assertIn("no repair is ordered", printed)
+        public = self.make_key(CUSTOMER)
+        printed = await self.command(self.do, "breach", "key", self.name, public)
+        self.assertIn(CUSTOMER, printed)
+        self.assertNotIn("no key counts", await self.listed())
+        printed = await self.order()
+        self.assertIn(str(self.placed), printed)
+        for person in (OWNER, CUSTOMER):
+            self.assertIn(person, printed)
+        self.assertIn(f"{OWNER} has not asked for it", await self.listed())
+        printed = await self.say(OWNER, "seek", "--until", self.day(3))
+        self.assertIn(OWNER, printed)
+        printed = await self.listed()
+        self.assertIn(f"{OWNER} will take part until {self.day(3)}T23:59:59", printed)
+        self.assertIn(f"{CUSTOMER} has not answered", printed)
+        await self.say(OWNER, "acknowledge")
+        printed = await self.listed()
+        self.assertIn(f"{OWNER} took part", printed)
+        await self.say(CUSTOMER, "harm", "--remains", "One report is lost")
+        self.assertIn(f"{CUSTOMER} said which harm remains", await self.listed())
+        # The breach is still open.
+        self.assertIn(self.name, printed)
+
+    async def test_a_file_that_cannot_be_written_ends_no_repair(self):
+        await self.break_a_rule()
+        await self.order()
+        await self.say(OWNER, "seek", "--until", self.day(3))
+        first = self.placed
+        words = ("breach", "order", self.name, "--verifier", VERIFIER, "--replace")
+        for out, text in (
+            (first, "exists already"),
+            (self.desk / "missing" / "order.json", "No such file"),
+        ):
+            with self.subTest(text):
+                await self.command(self.refused, *words, "--out", out, text=(text,))
+        self.assertIn("will take part until", await self.listed())
+        # The same order again, for a file that got lost.
+        await self.order()
+        self.assertEqual(self.placed.read_bytes(), first.read_bytes())
+        new = self.desk / "new.json"
+        await self.command(self.do, *words, "--out", new)
+        self.assertNotEqual(new.read_bytes(), first.read_bytes())
+        self.assertIn(f"{OWNER} has not asked for it", await self.listed())
+
+    async def test_a_refusal_is_one_plain_line(self):
+        self.name = "breach-1"
+        await self.order(check=self.refused, text=("no such breach",))
+        self.assertFalse(self.placed.exists())
+        file = self.write("statement.json", {"order_id": "repair-1"})
+        words = ("breach", "statement", file)
+        await self.command(self.refused, *words, text=("no open order",))
+
+    async def test_who_did_not_come_is_shown(self):
+        found = {
+            "breach_id": "breach-1", "agent_id": AGENT, "anchor": None,
+            "entry_class": "misattestation", "breached_at": "x", "reason": "y",
+            "terminator": OWNER, "without_key": [],
+            "repair": {
+                "order_id": "repair-1", "verifier": VERIFIER, "issued_at": "z",
+                "seek": "yesterday", "acknowledged": False, "absent": True,
+                "answers": {CUSTOMER: "decline", "team-others": "decline"},
+                "declined_for": {"team-others": [OTHER]},
+            },
+        }  # fmt: skip
+        with patch.object(self.oracle.knowledge.repairs, "listed", lambda: [found]):
+            printed = await self.listed()
+        self.assertIn("not confirmed it yet", printed)
+        self.assertIn(f"{OWNER} did not take part until yesterday", printed)
+        self.assertIn(f"{CUSTOMER} does not take part\n", printed)
+        self.assertIn(
+            f"team-others does not take part. For {OTHER} that is another breach, if "
+            "the route was followed",
+            printed,
+        )
 
 
 class WithAnAssessor(AskingTheOracle):
@@ -308,6 +448,20 @@ class TestingAnAgent(WithAnAssessor):
         self.assertEqual(entry["assessor"], "assessor-1")
         self.assertEqual(entry["not_after"][:10], self.day(365))
         self.assertEqual(entry["not_before"][:10], self.day(0))
+
+    def test_a_key_from_before_still_opens(self):
+        """It did not say whose it was."""
+        key = Ed25519PrivateKey.generate()
+        body = {
+            "kid": "assessor-1-old",
+            "key": base64.b64encode(key.private_bytes_raw()).decode(),
+        }
+        path = self.desk / "old.key"
+        raw = json.dumps(body).encode()
+        write_private(path, seal(raw, PASSPHRASE, purpose="assessor-key"))
+        found, *names = open_signing_key(path, PASSPHRASE, purpose="assessor-key")
+        self.assertEqual(found.private_bytes_raw(), key.private_bytes_raw())
+        self.assertEqual(names, ["assessor-1-old", None])
 
     def test_only_an_order_is_signed(self):
         file = self.write("order.json", {"required_checks": []})

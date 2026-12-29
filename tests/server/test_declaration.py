@@ -24,7 +24,7 @@ from kinetic_trust_service.server.common.declaration import (
 from kinetic_trust_service.server.common.files import FileRefused
 from kinetic_trust_service.server.common.sealed import SealRefused
 
-from .zone import PASSPHRASE, REPORT, zone_rules
+from .zone import PASSPHRASE, REPORT, person_key, zone_rules
 
 BODY = {
     "zone": "zone:test",
@@ -138,6 +138,95 @@ class Content(unittest.TestCase):
                 check_declaration(changed(path, value))
         with self.assertRaises(DeclarationRefused):
             check_declaration([])
+
+
+class People(unittest.TestCase):
+    """The keys of people stand beside the rules, because a readiness test counts for
+    one version of the rules, and a new key must not end it."""
+
+    @staticmethod
+    def load(people):
+        key = Ed25519PrivateKey.from_private_bytes(bytes(32))
+        raw = sign_declaration({**BODY, "people": people}, key)
+        return load_declaration(raw, key.public_key())
+
+    def test_nobody_has_to_be_there(self):
+        key = Ed25519PrivateKey.from_private_bytes(bytes(32))
+        found = load_declaration(sign_declaration(BODY, key), key.public_key())
+        self.assertEqual(found.people.keys_of("team-reports", at=0), {})
+        self.assertEqual(self.load({}).rules.digest, found.rules.digest)
+
+    def test_a_key_counts_for_its_person_and_its_time(self):
+        start = 1_767_225_600  # 2026-01-01
+        times = {
+            "not_before": "2026-01-01T00:00:00Z",
+            "not_after": "2026-01-02T00:00:00Z",
+        }
+        _, entry = person_key("Team Reports", 1, **times)
+        people = self.load({"key-1": entry}).people
+        public = {name: entry[name] for name in ("alg", "kty", "crv", "x")}
+        for at, found in (
+            (start - 1, {}),
+            (start, {"key-1": public}),
+            (start + 86_399, {"key-1": public}),
+            (start + 86_400, {}),
+        ):
+            with self.subTest(at=at):
+                self.assertEqual(people.keys_of("Team Reports", at=at), found)
+        self.assertEqual(people.keys_of("team reports", at=start), {})
+        self.assertTrue(people.knows("Team Reports"))
+        self.assertFalse(people.knows("team reports"))
+
+    def test_only_some_may_verify(self):
+        entries = {
+            "key-1": person_key("Verifier", 1, verifies=True)[1],
+            "key-2": person_key("Verifier", 2)[1],
+        }
+        people = self.load(entries).people
+        self.assertEqual(set(people.keys_of("Verifier", at=0)), set())
+        now = 1_800_000_000
+        self.assertEqual(set(people.keys_of("Verifier", at=now)), {"key-1", "key-2"})
+        found = people.keys_of("Verifier", at=now, verifies=True)
+        self.assertEqual(set(found), {"key-1"})
+
+    def test_a_key_belongs_to_one_person(self):
+        _, entry = person_key("a", 1)
+        self.load({"key-1": entry, "key-2": person_key("a", 2)[1]})
+        with self.assertRaisesRegex(DeclarationRefused, "people.key-2: .* a already"):
+            self.load({"key-1": entry, "key-2": {**entry, "person": "b"}})
+        found = self.load({"key-1": entry}).people
+        self.assertEqual(found.holder(entry["x"]), "a")
+        self.assertIsNone(found.holder("x"))
+
+    def test_every_member_is_checked(self):
+        for name, value in (
+            ("person", ""),
+            ("person", " a"),
+            ("person", None),
+            # Only one kind of key, because no program of this package makes another.
+            ("alg", "ES256"),
+            ("crv", "Ed448"),
+            ("x", "A" * 43),
+            ("x", None),
+            ("not_after", "2020-01-01T00:00:00Z"),
+            ("not_after", "soon"),
+            ("verifies", 1),
+            ("verifies", None),
+            ("extra", 1),
+        ):
+            entry = {**person_key("a", 1)[1], name: value}
+            with (
+                self.subTest(name=name, value=value),
+                self.assertRaisesRegex(DeclarationRefused, r"\Apeople\.key-1"),
+            ):
+                self.load({"key-1": entry})
+        _, entry = person_key("a", 1)
+        for wrong in ([], None, {"key 1": entry}, {"key-1": []}, {"": entry}):
+            with (
+                self.subTest(wrong),
+                self.assertRaisesRegex(DeclarationRefused, r"\Apeople"),
+            ):
+                self.load(wrong)
 
 
 class Signed(unittest.TestCase):

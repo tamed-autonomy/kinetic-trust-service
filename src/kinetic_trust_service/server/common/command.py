@@ -2,16 +2,25 @@
 
 import argparse
 import getpass
+import json
 import sys
 from pathlib import Path
 
 from .certificates import CertificateRefused
 from .declaration import DeclarationRefused
-from .files import FileRefused, read_private
+from .documents import read_object
+from .files import FileRefused, read_private, read_public
 from .sealed import SealRefused
 from .store import StoreRefused
 
-__all__ = ["Mistake", "ask_passphrase", "passphrase_option", "run_command"]
+__all__ = [
+    "Mistake",
+    "ask_passphrase",
+    "passphrase_option",
+    "plain",
+    "read_file",
+    "run_command",
+]
 
 
 class Mistake(Exception):
@@ -46,6 +55,19 @@ def ask_passphrase(options, prompt, *, twice=False):
     return typed
 
 
+def plain(value):
+    """Return a text without anything that a screen would obey or that looks alike."""
+    return json.dumps(value)[1:-1] if type(value) is str else json.dumps(value)
+
+
+def read_file(path):
+    """Return the JSON object in a file that somebody else can have written."""
+    try:
+        return read_object(read_public(path))
+    except ValueError as error:
+        raise Mistake(f"{path}: {error}") from None
+
+
 def run_command(parser, arguments, *errors):
     """Do what the command line says. Return the exit code.
 
@@ -69,5 +91,7 @@ def run_command(parser, arguments, *errors):
         text, code = text or error.strerror, 1
     else:
         return 0
+    # It can quote a file from somebody else.
+    text = "".join(c if c.isprintable() or c == "\n" else plain(c) for c in text)
     print(f"{parser.prog}: {text}", file=sys.stderr)
     return code

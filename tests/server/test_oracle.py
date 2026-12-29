@@ -7,8 +7,11 @@ import unittest
 from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.oracle.app import UPGRADES, Oracle
 from kinetic_trust_service.server.oracle.assessor import sign_order
+from kinetic_trust_service.server.recorder.app import UPGRADES as RECORDER_UPGRADES
+from kinetic_trust_service.server.recorder.app import Recorder
 
 from .oracle import crisis, digest, registration
+from .repairing import CUSTOMER, CUSTOMER_ENTRY, OWNER, PEOPLE, VERIFIER, said
 from .test_program import ProgramCase
 from .test_web import client_for
 from .zone import AGENT, ASSESSOR, REPORT
@@ -96,6 +99,9 @@ class Allowing(OracleCase):
             ("POST", SOUL): ("operator",),
             ("POST", BREACHES): ("operator",),
             ("POST", f"{BREACHES}/withdraw"): ("operator",),
+            ("POST", f"{BREACHES}/key"): ("operator",),
+            ("POST", f"{BREACHES}/order"): ("operator",),
+            ("POST", f"{BREACHES}/statement"): ("operator",),
             ("POST", ASSESSMENTS): ("operator",),
             ("POST", f"{ASSESSMENTS}/enter"): ("operator",),
             ("POST", f"{ASSESSMENTS}/suspend"): ("operator",),
@@ -308,6 +314,69 @@ class Entering(OracleCase):
             {key["key_id"].rsplit("-", 1)[0] for key in keys},
             {"trust-proof", "readiness-decision"},
         )
+
+
+class RepairingCase(OracleCase):
+    """An Oracle with a Flight Recorder, because a repair needs a confirmed breach."""
+
+    declared = {"people": PEOPLE}
+
+    async def begin(self):
+        home = self.zone.program("recorder", upgrades=RECORDER_UPGRADES)
+        self.recorder = Recorder(home, self.zone.directory, ask=self.fail)
+        self.addCleanup(self.recorder.program.close)
+        await self.start(self.recorder.program, self.recorder.routes)
+        await super().begin()
+
+    def anchor(self):
+        (breach,) = self.oracle.knowledge.breaches.listed()
+        return breach["anchor"]
+
+
+class Repairing(RepairingCase):
+    async def test_from_the_breach_to_what_everybody_says(self):
+        await self.begin()
+        await self.do("POST", AGENTS, registration(), status=201)
+        body = {
+            "agent_id": AGENT,
+            "entry_class": "misattestation",
+            "breached_at": self.at(),
+            "affected": [CUSTOMER],
+            "reason": "It said that it had asked",
+        }
+        name = (await self.do("POST", BREACHES, body, status=201))["breach_id"]
+        await self.until(self.anchor)
+        key = {"breach_id": name, "key": {"key-9": CUSTOMER_ENTRY}}
+        self.assertEqual(
+            await self.do("POST", f"{BREACHES}/key", key, status=201),
+            {"breach_id": name, "party": CUSTOMER},
+        )
+        body = {"breach_id": name, "verifier": VERIFIER, "replace": False}
+        order = await self.do("POST", f"{BREACHES}/order", body, status=201)
+        self.assertEqual(order["breach"]["anchor"], self.anchor())
+        for kind, person in (
+            ("seek", OWNER),
+            ("acknowledge", OWNER),
+            ("decline", CUSTOMER),
+        ):
+            now = int(time.time())
+            more = {"attend_until": now + 60} if kind == "seek" else {}
+            signed = said(order, kind, person, at=now, **more)
+            self.assertEqual(
+                await self.do("POST", f"{BREACHES}/statement", signed, status=201),
+                {"breach_id": name, "kind": kind, "person": person},
+            )
+        (breach,) = (await self.do("GET", BREACHES))["breaches"]
+        self.assertEqual(breach["repair"]["answers"], {CUSTOMER: "decline"})
+        self.assertEqual(breach["without_key"], [])
+        # KTP-REPAIR: the anchor is the hash of the record in the audit chain.
+        with self.recorder.program.store.read() as db:
+            query = """SELECT record_hash, raw FROM chain
+                       JOIN contents USING (position)"""
+            rows = db.execute(query).fetchall()
+        wanted = b'"event":"breach_entered"'
+        (found,) = (each for each, raw in rows if wanted in raw)
+        self.assertEqual(found, breach["anchor"])
 
 
 if __name__ == "__main__":

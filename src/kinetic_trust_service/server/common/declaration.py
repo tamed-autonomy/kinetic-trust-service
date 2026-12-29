@@ -28,6 +28,7 @@ from .forms import (
     check_object,
     check_text,
 )
+from .people import People, read_people
 from .profiles import ZoneRules
 from .records import RECORD_TYPES
 from .sealed import seal, unseal
@@ -127,6 +128,7 @@ def check_declaration(body):
         "records",
         "replay_domain",
         "rules",
+        optional=("people",),
     )
     check_text(body["zone"], ZONE, "zone")
     check_number(body["version"], 2**53 - 1, "version")
@@ -152,7 +154,12 @@ def check_declaration(body):
         check_number(value, 10_000, f"limits.{name}")
     _check_records(body["records"])
     check_number(body["replay_domain"], 2**53 - 1, "replay_domain")
+    _people(body)
     return ZoneRules(body)
+
+
+def _people(body):
+    return read_people(body.get("people", {}))
 
 
 @dataclass(frozen=True)
@@ -161,6 +168,8 @@ class ZoneDeclaration:
 
     digest: str
     rules: ZoneRules
+    # Beside the rules, because a new key must not end the readiness tests.
+    people: People
     _body: dict
 
     @property
@@ -290,4 +299,5 @@ def load_declaration(raw, key):
         raise DeclarationRefused("the operator did not sign this declaration") from None
     rules = check_declaration(file["declaration"])
     digest = "sha256:" + hashlib.sha256(content).hexdigest()
-    return ZoneDeclaration(digest, rules, file["declaration"])
+    people = _people(file["declaration"])
+    return ZoneDeclaration(digest, rules, people, file["declaration"])

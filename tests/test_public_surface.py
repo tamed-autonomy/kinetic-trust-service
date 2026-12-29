@@ -81,6 +81,7 @@ class PublicSurfaceTests(unittest.TestCase):
                 "ktp-enforce": "kinetic_trust_service.server.enforcement.app:main",
                 "ktp-oracle": "kinetic_trust_service.server.oracle.app:main",
                 "ktp-recorder": "kinetic_trust_service.server.recorder.app:main",
+                "ktp-repair": "kinetic_trust_service.server.repair.command:main",
             },
         )
         self.assertEqual(project["license"], "Apache-2.0")

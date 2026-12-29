@@ -274,6 +274,40 @@ class Zonewide(BreachCase):
         self.assertNotIn(self.evidence().ledger["ledger_head"], heads)
 
 
+class InTheChain(BreachCase):
+    """KTP-REPAIR names a breach by the hash of its record in the audit chain."""
+
+    def setUp(self):
+        super().setUp()
+        self.name = self.enter()
+        self.record = self.records()[-1]["record_id"]
+
+    def confirm(self, name, digit):
+        with self.store.write() as db:
+            self.knowledge.breaches.confirmed(db, name, "sha256:" + digit * 64)
+
+    def anchor(self):
+        (entry,) = self.evidence().breaches
+        return entry["breach_anchor"]
+
+    def test_the_hash_becomes_its_name(self):
+        before = self.anchor()
+        self.assertIsNone(self.knowledge.breaches.listed()[0]["anchor"])
+        self.confirm("fr-other", "b")
+        self.assertEqual(self.anchor(), before)
+        self.confirm(self.record, "a")
+        self.assertEqual(self.anchor(), "sha256:" + "a" * 64)
+        (listed,) = self.knowledge.breaches.listed()
+        self.assertEqual(listed["anchor"], "sha256:" + "a" * 64)
+        self.open()
+        self.assertEqual(self.anchor(), "sha256:" + "a" * 64)
+
+    def test_a_breach_bars_before_and_after(self):
+        self.assertFalse(self.repair().reentry_eligible)
+        self.confirm(self.record, "a")
+        self.assertFalse(self.repair().reentry_eligible)
+
+
 class Entering(BreachCase):
     def test_a_breach_is_recorded(self):
         name = self.enter()
@@ -294,8 +328,74 @@ class Entering(BreachCase):
                 "standing_at_breach": self.written(),
                 "terminator": "team-reports",
                 "affected": ["zone:test"],
+                "parties": {"zone:test": ["zone:test"]},
             },
         )
+
+    def test_the_owner_of_an_agent_that_was_harmed_is_a_party(self):
+        """KTP-REPAIR names each party by the terminator of its chain."""
+        self.enter(affected=[OTHER, "customer 12"])
+        content = self.records()[-1]["content"]
+        self.assertEqual(content["affected"], [OTHER, "customer 12"])
+        self.assertEqual(
+            content["parties"],
+            {"team-others": [OTHER], "customer 12": ["customer 12"]},
+        )
+        (entry,) = self.evidence().breaches
+        self.assertEqual(
+            set(entry["required_parties"]),
+            {"team-reports", "team-others", "customer 12"},
+        )
+        unknown = "agent:guarantor:7gen:optimized:00000000"
+        self.refused(400, f"{unknown} was never", self.enter, affected=[unknown])
+
+    def test_the_owner_then_counts_and_not_the_one_now(self):
+        self.now += 5000
+        metadata = {"owner": "team-new"}
+        self.knowledge.agents.remove(OTHER, by=OPERATOR)
+        self.now += 5000
+        self.register(
+            agent_id=OTHER,
+            lineage_id="lineage-2",
+            metadata={"name": "x", "purpose": "x", **metadata},
+        )
+        self.enter(affected=[OTHER], late=8000)
+        content = self.records()[-1]["content"]
+        self.assertEqual(content["parties"], {"team-others": [OTHER]})
+
+    def test_a_change_of_the_agent_does_not_change_whose_it_was(self):
+        """KTP-REPAIR attaches a breach to who answered for the agent then."""
+        start = self.now
+        change = self.knowledge.agents.change
+        for number in (1, 2, 3):
+            self.now += 1000
+            change(AGENT, {"metadata": {"owner": f"team-{number}"}}, by=OPERATOR)
+        # The last one of a moment holds from then on.
+        change(AGENT, {"metadata": {"owner": "team-4"}}, by=OPERATOR)
+        self.now += 1000
+        for late, owner in (
+            (5000, "team-reports"),
+            (4000, "team-reports"),
+            (3001, "team-reports"),
+            (3000, "team-1"),
+            (1001, "team-2"),
+            (1000, "team-4"),
+            (0, "team-4"),
+        ):
+            with self.subTest(late):
+                self.enter(affected=[AGENT], late=late)
+                content = self.records()[-1]["content"]
+                self.assertEqual(content["terminator"], owner)
+                self.assertEqual(content["parties"], {owner: [AGENT]})
+        self.knowledge.agents.remove(AGENT, by=OPERATOR)
+        self.enter(affected=[AGENT], late=2500)
+        self.assertEqual(self.records()[-1]["content"]["terminator"], "team-1")
+        self.assertEqual(self.now, start + 4000)
+
+    def test_a_breach_does_not_affect_more_people_than_a_record_can_name(self):
+        names = [f"customer {number}" for number in range(101)]
+        self.refused(400, "affected.*100", self.enter, affected=names)
+        self.enter(affected=names[1:])
 
     def test_a_breach_that_was_a_mistake_can_be_withdrawn(self):
         first, second = self.enter(), self.enter()
@@ -333,7 +433,10 @@ class Entering(BreachCase):
                 "entry_class": ENTRY,
                 "breached_at": write_time(self.now),
                 "entered_at": write_time(self.now),
+                "anchor": None,
+                "terminator": "team-reports",
                 "affected": ["zone:test"],
+                "parties": {"zone:test": ["zone:test"]},
                 "reason": "It wrote another report than it had asked for",
             },
         )

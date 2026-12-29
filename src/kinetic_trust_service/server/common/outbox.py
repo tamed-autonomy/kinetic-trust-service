@@ -43,7 +43,9 @@ class Outbox:
     """The records of one program that ``recorder`` does not have yet.
 
     ``connect`` makes a client for the recorder, ``now`` gives milliseconds since
-    1970, and ``again`` is the pause after a failure in seconds.
+    1970, and ``again`` is the pause after a failure in seconds. ``watchers`` are
+    functions that hear of each receipt, in the transaction that stores it. They get
+    this transaction, the name of the record, and its hash in the chain.
     """
 
     def __init__(self, store, *, recorder, connect, now, again=1):
@@ -52,6 +54,7 @@ class Outbox:
         self._connect = connect
         self._now = now
         self._again = again
+        self.watchers = []
         self._start = None
         self._started = False
         self._failure = None
@@ -138,7 +141,8 @@ class Outbox:
             or not _HASH.fullmatch(record_hash)
         ):
             return self._failed("its receipt cannot be read")
-        await asyncio.to_thread(self._confirm, number, position, record_hash)
+        receipt = position, record_hash
+        await asyncio.to_thread(self._confirm, number, record["record_id"], *receipt)
         self._failure = self._final = None
         if record["record_id"] == self._start:
             self._started = True
@@ -150,8 +154,10 @@ class Outbox:
         self._failure = why
         return False
 
-    def _confirm(self, number, position, record_hash):
+    def _confirm(self, number, name, position, record_hash):
         with self._store.write() as db:
+            for watcher in self.watchers:
+                watcher(db, name, record_hash)
             db.execute("DELETE FROM outbox WHERE number = ?", (number,))
             db.execute(
                 """INSERT INTO receipts VALUES (?, ?, ?)

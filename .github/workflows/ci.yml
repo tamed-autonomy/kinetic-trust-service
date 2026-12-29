@@ -172,6 +172,7 @@ jobs:
           "$RUNNER_TEMP/server/bin/python" -m pip check
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/server/bin/ktp-recorder" --help
+          "$RUNNER_TEMP/server/bin/ktp-repair" --help
 
       - name: Check installed local integration API
         run: |

@@ -4,6 +4,7 @@ The Oracle cannot look into an agent. What an agent runs, how often it has acted
 how it did under stress are the word of the operator, which the Flight Recorder keeps.
 """
 
+import json
 import re
 
 import rfc8785
@@ -18,7 +19,7 @@ from ..common.refusal import Refusal
 from ..common.sources import lineage_of
 from .entries import bad, checked, unknown_agent
 
-__all__ = ["AGENT_TABLES", "Agents", "draft"]
+__all__ = ["AGENT_TABLES", "AGENT_VERSIONS", "Agents", "draft"]
 
 AGENT_TABLES = (
     """CREATE TABLE agents (
@@ -27,8 +28,8 @@ AGENT_TABLES = (
         owner TEXT NOT NULL,
         body TEXT NOT NULL
     )""",
-    # A breach can show after the operator has removed the agent. It still belongs to
-    # the registration of its time.
+    # A breach can show after the operator has changed or removed the agent. It still
+    # belongs to the registration of its time.
     """CREATE TABLE former_agents (
         agent_id TEXT NOT NULL,
         registered_at INTEGER NOT NULL,
@@ -36,6 +37,14 @@ AGENT_TABLES = (
         PRIMARY KEY (agent_id, registered_at)
     )""",
 )
+
+# Since when the registration is as it is now. Each one before stands among the former
+# ones, with its own first moment. Without a value nothing has changed.
+AGENT_VERSIONS = ("ALTER TABLE agents ADD COLUMN since INTEGER",)
+
+_KEEP = """INSERT OR REPLACE INTO former_agents
+           SELECT agent_id, coalesce(since, registered_at), body FROM agents
+           WHERE agent_id = ?"""
 
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _NAME = re.compile(r"[A-Za-z0-9._:-]{1,200}")
@@ -160,13 +169,16 @@ class Agents:
     @staticmethod
     def find_then(db, agent, moment):
         """Return the registration that an agent had at a moment, or the closest one.
-        The operator can have removed it since."""
+        The operator can have changed or removed it since."""
         found = db.execute(
             """SELECT body FROM (
-                   SELECT agent_id, registered_at, body FROM agents
-                   UNION ALL SELECT agent_id, registered_at, body FROM former_agents
+                   SELECT agent_id, coalesce(since, registered_at) AS start, body,
+                          0 AS former
+                   FROM agents
+                   UNION ALL SELECT agent_id, registered_at, body, 1
+                   FROM former_agents
                ) WHERE agent_id = ?1
-               ORDER BY registered_at <= ?2 DESC, abs(registered_at - ?2) LIMIT 1""",
+               ORDER BY start <= ?2 DESC, abs(start - ?2), former LIMIT 1""",
             (agent, moment),
         ).fetchone()
         return found and read_object(found[0].encode())
@@ -175,6 +187,17 @@ class Agents:
     def owners(db):
         """Return everybody who answers for an agent."""
         return {owner for (owner,) in db.execute("SELECT DISTINCT owner FROM agents")}
+
+    @staticmethod
+    def owners_of(db, agents, lineage):
+        """Return who answers now for one of ``agents``, or for one of a lineage."""
+        rows = db.execute(
+            """SELECT DISTINCT owner FROM agents
+               WHERE agent_id IN (SELECT value FROM json_each(?))
+                   OR json_extract(body, '$.lineage_id') = ?""",
+            (json.dumps(agents), lineage),
+        )
+        return {owner for (owner,) in rows}
 
     @staticmethod
     def raw(db):
@@ -237,7 +260,10 @@ class Agents:
             self._record(db, agent, event="agent_registered", by=by, registration=body)
 
     def change(self, agent, changes, *, by):
-        """Replace what ``changes`` names. Metadata can be changed in parts."""
+        """Replace what ``changes`` names. Metadata can be changed in parts.
+
+        What was before stays, for a breach of that time that shows later.
+        """
         with checked():
             check_object(changes, "the change", optional=tuple(_CHANGING))
         if not changes:
@@ -252,9 +278,13 @@ class Agents:
             with checked():
                 for name in changes:
                     _CHANGING[name](after[name])
+            db.execute(_KEEP, (agent,))
             db.execute(
-                "UPDATE agents SET body = ?, owner = ? WHERE agent_id = ?",
-                (rfc8785.dumps(after).decode(), after["metadata"]["owner"], agent),
+                "UPDATE agents SET body = ?, owner = ?, since = ? WHERE agent_id = ?",
+                (
+                    rfc8785.dumps(after).decode(),
+                    *(after["metadata"]["owner"], self._now(), agent),
+                ),
             )
             if after["software"] != before["software"]:
                 self._ended(db, agent)
@@ -267,12 +297,7 @@ class Agents:
         with self._store.write() as db:
             if self.find(db, agent) is None:
                 raise unknown_agent()
-            db.execute(
-                """INSERT OR REPLACE INTO former_agents
-                   SELECT agent_id, registered_at, body FROM agents
-                   WHERE agent_id = ?""",
-                (agent,),
-            )
+            db.execute(_KEEP, (agent,))
             db.execute("DELETE FROM agents WHERE agent_id = ?", (agent,))
             self._ended(db, agent)
             self._tell(db, agent)

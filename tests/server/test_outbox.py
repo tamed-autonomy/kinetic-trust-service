@@ -203,6 +203,40 @@ class Delivering(OutboxCase):
         self.assertEqual(self.asked(), [record["record_id"]] * 2)
         self.assertEqual(self.waiting(), 0)
 
+    async def test_who_wants_to_know_hears_of_each_receipt(self):
+        """KTP-REPAIR names a breach by the hash of its record in the chain."""
+        heard = []
+        self.outbox.watchers.append(lambda db, *told: heard.append(told))
+        records = [self.put(), self.put()]
+        await self.deliver(2)
+        self.assertEqual(
+            heard,
+            [
+                (record["record_id"], f"sha256:{number:064}")
+                for number, record in enumerate(records, 1)
+            ],
+        )
+
+    async def test_what_follows_from_a_receipt_happens_with_it_or_not_at_all(self):
+        def note(db, name, record_hash):
+            db.execute("CREATE TABLE noted (name TEXT)")
+            raise sqlite3.OperationalError("the disk is full")
+
+        record = self.put()
+        self.outbox.watchers.append(note)
+        with self.assertRaises(sqlite3.Error):
+            await self.outbox.deliver()
+        self.assertEqual(self.waiting(), 1)
+        with self.store.read() as db:
+            for table in ("noted", "receipts"):
+                query = "SELECT count(*) FROM sqlite_master WHERE name = ?"
+                there = db.execute(query, (table,)).fetchone()[0]
+                self.assertEqual(there, table == "receipts")
+            self.assertIsNone(db.execute("SELECT 1 FROM receipts").fetchone())
+        self.outbox.watchers.clear()
+        await self.deliver(2)
+        self.assertEqual(self.asked(), [record["record_id"]] * 2)
+
     async def test_an_answer_that_makes_no_sense_is_a_failure(self):
         self.recorder.answers = [(502, {}), (503, {"error": "x"}), (202, {"x": 1})]
         self.put()

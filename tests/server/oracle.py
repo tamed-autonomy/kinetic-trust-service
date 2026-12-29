@@ -6,11 +6,13 @@ import unittest
 from pathlib import Path
 
 from kinetic_trust_service.server.common.outbox import OUTBOX_TABLES
+from kinetic_trust_service.server.common.people import read_people
 from kinetic_trust_service.server.common.profiles import ZoneRules
 from kinetic_trust_service.server.common.records import pack_record, write_time
 from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.server.common.web import Refusal
 from kinetic_trust_service.server.oracle.evidence import KNOWLEDGE_TABLES, Knowledge
+from kinetic_trust_service.server.oracle.repairs import REPAIR_TABLES
 
 from .test_rules import body
 from .zone import AGENT, REPORT
@@ -71,7 +73,8 @@ def registration(**changes):
 
 
 class KnowledgeCase(unittest.TestCase):
-    UPGRADES = (OUTBOX_TABLES, KNOWLEDGE_TABLES)
+    UPGRADES = (OUTBOX_TABLES, KNOWLEDGE_TABLES, REPAIR_TABLES)
+    people = read_people({})
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -91,8 +94,11 @@ class KnowledgeCase(unittest.TestCase):
         self.addCleanup(self.store.close)
         self.rules_body = body(rules)
         self.rules = ZoneRules(self.rules_body)
-        self.knowledge = Knowledge(
-            self.rules, self.store, put=self.put, now=lambda: self.now
+        self.knowledge = self.know(self.put)
+
+    def know(self, put):
+        return Knowledge(
+            self.rules, self.store, put=put, now=lambda: self.now, people=self.people
         )
 
     @staticmethod
@@ -127,7 +133,7 @@ class KnowledgeCase(unittest.TestCase):
         def fail(db, record):
             raise OSError("the disk is gone")
 
-        return Knowledge(self.rules, self.store, put=fail, now=lambda: self.now)
+        return self.know(fail)
 
 
 class Voices:

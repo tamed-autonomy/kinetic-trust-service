@@ -209,6 +209,7 @@ class Admin(Commands, unittest.TestCase):
         draft.write_text(self.do("declaration", "draft", self.zone, answers=()))
         body = json.loads(draft.read_text())
         self.assertEqual((body["zone"], body["version"]), (ZONE, 1))
+        self.assertEqual(body["people"], {})
         # Nobody but the operator can know these two.
         words = ("declaration", "sign", self.zone, draft)
         self.refused("who is responsible", *words, answers=(PASSPHRASE,))
@@ -232,6 +233,12 @@ class Admin(Commands, unittest.TestCase):
         self.do("declaration", "sign", self.zone, draft, answers=(PASSPHRASE,))
         again = json.loads(self.do("declaration", "draft", self.zone, answers=()))
         self.assertEqual(again, {**body, "version": 3})
+        # One from before there were people gets the place for them.
+        del body["people"]
+        draft.write_text(json.dumps({**body, "version": 3}))
+        self.do("declaration", "sign", self.zone, draft, answers=(PASSPHRASE,))
+        again = json.loads(self.do("declaration", "draft", self.zone, answers=()))
+        self.assertEqual(again, {**body, "version": 4, "people": {}})
 
     def test_a_short_time_for_soul_vetoes_is_pointed_out(self):
         """KTP-AUDIT asks for seven years, unless the law says something else."""
