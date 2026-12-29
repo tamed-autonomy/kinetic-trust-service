@@ -454,7 +454,7 @@ ktp-oracle run /srv/ktp/oracle --zone /srv/ktp/zone
 | `DELETE /v1/trust-proofs/{proof_id}` | The agent of the proof, operators | Revokes it |
 | `GET /v1/trust-proofs/{proof_id}/evidence` | The enforcement point | Shows what a proof rests on |
 | `POST /v1/facts` | The enforcement point | Measures again for one request |
-| `GET /v1/agents` | Operators, auditors | Shows all agents |
+| `GET /v1/agents` | Operators, auditors | Shows all agents, without their history |
 | `GET /v1/agents/{agent_id}` | Operators, auditors, the agent itself | Shows one, with its present standing |
 | `POST /v1/agents`, `PATCH` and `DELETE /v1/agents/{agent_id}` | Operators | Registers, changes and removes an agent |
 | `POST /v1/sensors/{sensor_id}/readings` and `…/readings/batch` | The sensor of this feed | Takes one reading, or up to 1,000 |
@@ -469,8 +469,8 @@ that is not trusted, the Oracle takes nothing.
 
 The commands below need the directory of a certificate of the kind `operator`, as for
 the [signing keys](#signing-keys). `ktp-admin program status /srv/ktp/zone --as
-~/ktp-operator oracle` warns about silent sensors, missing answers, open breaches, and
-actions that no agent can do.
+~/ktp-operator oracle` warns about silent sensors, missing answers, open breaches,
+actions that no agent can do, and agents that the rules do not entitle.
 
 ### Agents
 
@@ -492,9 +492,10 @@ Fill in the empty places of the draft first.
 
 **All of this is your word.** The Oracle cannot look into an agent. `agent list`,
 `agent show`, `agent change` and `agent remove` do the rest. `change` takes a file
-with only the members that change.
+with only the members that change. The registration of a removed agent stays in the
+database, because a breach can show later.
 
-An agent of the generations 0 to 2 needs the bond of a sponsor. Nothing here keeps
+The class of the agent has to be in `rules.boundary.entitled_subjects`. An agent of the generations 0 to 2 needs the bond of a sponsor. Nothing here keeps
 such bonds yet, so these agents are refused. The answer to a registration also leaves
 out the tier, the bond and the credential that the example of KTP-TRANSPORT shows. A
 tier follows from each measurement, and the credential is the certificate.
@@ -532,8 +533,8 @@ ktp-admin soul answer /srv/ktp/zone --as ~/ktp-operator \
   FRAMEWORK OPERATION clear --until 2027-02-01 --reason 'Who answered, and how'
 ```
 
-An answer counts for 31 days at most, and only for the action as the rules describe it
-now. `veto` in place of `clear` forbids the action. It also needs `--type` and
+An answer counts to the end of the day that you name, for 31 days at most, and only for
+the action as the rules describe it now. `veto` in place of `clear` forbids the action. It also needs `--type` and
 `--authority`.
 
 ### Breaches
@@ -547,7 +548,12 @@ ktp-admin breach enter /srv/ktp/zone --as ~/ktp-operator AGENT_ID misattestation
 breach with a reconciliation that everyone affected agrees to. Nothing here can do
 that yet. So a breach stays open until you withdraw it with `ktp-admin breach
 withdraw`, which is only for something that never happened. To stop one agent without
-stopping the zone, remove it or suspend its readiness tests.
+stopping the zone, remove it or suspend its readiness tests. If you find out later that
+it was a breach, you can still enter it. It then belongs to the lineage that the agent
+had at the time of `--at`.
+
+`standing_at_breach` in the record is the standing at the time when you enter the
+breach, from the registration that held when it happened.
 
 ### Readiness tests
 
@@ -557,7 +563,8 @@ Oracle uses, or the test proves nothing.
 
 1. The assessor runs `ktp-admin assessment key assessor.key --assessor assessor-1` and
    gives the operator what it prints. The operator adds that to `rules.assessors`,
-   signs the declaration again and restarts the programs. A key lasts one year.
+   signs the declaration again and restarts the programs. A key lasts one year, and a
+   test ends with it. An assessor can have two keys, but no two assessors the same one.
 2. The operator orders a test, and gives the file to the assessor:
    ```bash
    ktp-admin assessment order /srv/ktp/zone --as ~/ktp-operator \
@@ -591,6 +598,10 @@ The answer has the proof as a compact JWS in `jws`, with `proof_id`, `expires_at
 member. It is needed here, because the sovereignty frameworks, the demand and the
 readiness test are all about one action.
 
+An agent gets as many proofs in 10 seconds as twice the number of the declared
+actions, and 10 more. After that the answer is 429 with `Retry-After`. Its requests
+are worked on one after the other, so no agent can keep the others waiting.
+
 A proof lasts 8 seconds, or less if the agent sets `validity_seconds` or if the
 readiness test ends before. KTP allows 10 seconds, but the readings and answers behind
 a proof are too old by then. `refresh` measures again and gives a new proof. The
@@ -614,10 +625,17 @@ An agent falls into Hibernation with one score below 22. It wakes up after a min
 scores of 24 or more, with a new one every 10 seconds at least. So it has to go on
 asking. This survives a restart of the Oracle.
 
+**An agent that does not ask is not measured.** If it is silent during a crisis, it
+does not fall into Hibernation. Its next proof is measured with the readings of that
+moment, so no proof says more than the zone allows.
+
 The proof says what was measured. It does not say that the agent may act: the tier and
 the demand of the action are for the enforcement point to compare. Each proof and each
 refusal goes to the Flight Recorder with all the readings, answers and breaches that
-it rests on. The record of a proof is stored before the agent gets the proof.
+it rests on. The record of a proof is stored before the agent gets the proof. The
+record of a refusal also says why Library refused and which inputs were unknown. The
+agent does not hear that. If the score moves by 5 points or more, or into another tier,
+that has a record of its own.
 
 `POST /v1/trust-proofs/validate` does not exist here. Whoever needs to check a proof
 does it with Library and `GET /v1/keys`.
@@ -642,7 +660,9 @@ once, and waits 2 seconds at most. The answer has the header `X-KTP-Stop`:
   that was checked just before can still go through. The Flight Recorder has the
   reason, and `ktp-admin` prints a warning.
 
-Neither stops work that has already begun.
+Neither stops work that has already begun. Changing or removing an agent also revokes
+its proofs. If an agent revokes its own proof again, nothing changes, so there is no
+stop and no header.
 
 ## Revoke and renew certificates
 
@@ -736,3 +756,8 @@ program stops, it takes no new request and gives the running ones ten seconds.
   server has no answer for, such as the zone type, the ingress and the governance.
 - KTP-TRANSPORT shows `AGENT_HIBERNATING` in its example for a refused proof, and
   `AUTHZ_HIBERNATING` in its registry of codes. The Oracle uses the one of the example.
+- KTP-ORACLE gives each revocation a reason, and tells the agent. Here a revoked proof
+  has no reason, and the agent finds out at its next request.
+- When Soul refuses a proof, the Oracle answers with `AUTHZ_SOUL_VETO` of
+  KTP-TRANSPORT. The headers `X-KTP-Veto` and `X-KTP-Veto-Type` of KTP-CORE belong to
+  the refusal of an action, and no action was tried yet.
