@@ -66,7 +66,10 @@ RECORDS = {
         # KTP-AUDIT asks for 7 years, or for what the jurisdiction requires.
         "soul_veto": {"days": 2557, "purpose": "Show that a Soul veto was obeyed"},
         "attestation": {"days": 365, "purpose": "Explain an agent's standing"},
-        "reconciliation": {"days": 365, "purpose": "Explain differing records"},
+        "reconciliation": {
+            "days": 365,
+            "purpose": "Show how a breach was repaired, and by whom",
+        },
         "system_event": {
             "days": 730,
             "purpose": "Show who changed keys and holds, and who read records",
