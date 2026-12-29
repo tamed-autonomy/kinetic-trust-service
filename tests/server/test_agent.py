@@ -9,8 +9,9 @@ from kinetic_trust_service.server import agent as agents
 from kinetic_trust_service.server.agent import Agent, Refused, Unknown
 from kinetic_trust_service.server.agent_command import main
 from kinetic_trust_service.server.common.files import write_private
-from kinetic_trust_service.server.common.client import CallFailed, Client
+from kinetic_trust_service.server.common.client import CallFailed, Client, Reply
 from kinetic_trust_service.server.common.turns import Turns
+from kinetic_trust_service.server.enforcement import gate
 from kinetic_trust_service.server.common.declaration import (
     load_declaration,
     read_operator_key,
@@ -132,8 +133,78 @@ class Acting(AgentCase):
                     await self.agent.act(*request)
         self.assertEqual(self.seen, [])
 
+    async def test_each_action_has_its_own_proof(self):
+        await self.begin()
+
+        async def ask(method, path, wish):
+            proof = {"jws": wish["action"], "valid_for_seconds": 8}
+            return Reply(201, {}, json.dumps(proof).encode())
+
+        with patch.object(self.agent._oracle, "ask", ask):
+            for action in ("first", "second", "first"):
+                proof = await self.agent._get_proof(action)
+                self.assertEqual(proof["jws"], action)
+
+    async def test_the_zone_has_another_declaration(self):
+        """Then the agent would not know what it asks for."""
+        await self.begin()
+        self.zone.declare(version=2, programs=self.body["programs"])
+        self.agent = self.join()
+        with self.assertRaisesRegex(CallFailed, "another declaration"):
+            await self.agent.act(*WRITE)
+
+
+class Answers(unittest.TestCase):
+    """What a refusal looks like, whatever the server is."""
+
+    def refused(self, body, **headers):
+        return Refused("the Oracle", Reply(403, headers, json.dumps(body).encode()))
+
+    def test_how_long_to_wait(self):
+        body = {"error": {"code": "RATE_LIMITED", "message": "Too many"}}
+        self.assertIsNone(self.refused(body).wait)
+        for text, seconds in (("7", 7), ("Fri, 01 Jan 2027 00:00:00 GMT", None)):
+            with self.subTest(text=text):
+                found = self.refused(body, **{"retry-after": text})
+                self.assertEqual(found.wait, seconds)
+
+    def test_an_answer_without_a_code(self):
+        for body in ({}, {"error": {"code": 5, "message": "x"}}, {"error": "x"}):
+            with self.subTest(body=body):
+                with self.assertRaisesRegex(CallFailed, "403 has no code"):
+                    self.refused(body)
+
 
 class Refusing(AgentCase):
+    async def test_a_proof_that_never_counts(self):
+        """It tries once more, and then it is refused. Nothing got lost."""
+        await self.begin()
+        behind = self.oracle.proofs.behind
+
+        def revoked(name):
+            return {**behind(name), "revoked": True}
+
+        with patch.object(self.oracle.proofs, "behind", revoked):
+            refused = await self.refused(*WRITE)
+        self.assertEqual((refused.status, refused.code), (401, "INVALID_TRUST_PROOF"))
+        self.assertEqual(self.seen.count(f"PUT {REPORTS}"), 2)
+        self.assertEqual(self.written(), 0)
+
+    async def test_a_name_that_is_none(self):
+        await self.begin()
+        for name in ("a/b", "", "..", "a" * 256):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "no req"):
+                await self.agent.act(*WRITE, request_id=name)
+        self.assertEqual(self.seen, [])
+
+    async def test_no_result(self):
+        """That is no answer to the question whether it was done."""
+        await self.begin()
+        with patch.object(gate, "find_report", side_effect=OSError):
+            with self.assertRaises(Refused) as caught:
+                await self.agent.result("report-1")
+        self.assertGreaterEqual(caught.exception.status, 500)
+
     async def test_the_oracle_gives_no_proof(self):
         await self.begin()
         await self.do("POST", SOUL, self.soul("veto"), status=201)
@@ -335,7 +406,7 @@ class Commanding(AgentCase):
             await self.assertSays(1, text, *self.write)
         self.oracle._turns = Turns(1, seconds=60)
         await self.command(*self.write)
-        await self.assertSays(1, "Wait [1-9][0-9]* seconds?", *self.write)
+        await self.assertSays(1, "Seconds to wait: [1-9]", *self.write)
 
     async def test_a_mistake(self):
         await self.begin()
@@ -349,6 +420,8 @@ class Commanding(AgentCase):
         self.home = self.zone.issue("operator", "somebody").certificate.parent
         write_private(self.home / "secret", SECRET)
         await self.assertSays(1, "is no agent", "result", "a")
+        (self.zone.directory / "declaration.json").unlink()
+        await self.assertSays(1, "the zone has no declaration yet", "result", "a")
 
 
 if __name__ == "__main__":

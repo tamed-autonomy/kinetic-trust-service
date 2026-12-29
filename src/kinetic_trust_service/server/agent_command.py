@@ -30,7 +30,7 @@ def _ask(options, question):
         if error.remedy is not None:
             said.append(error.remedy)
         if error.wait is not None:
-            said.append(f"Wait {error.wait} second{'s'[: error.wait != 1]}.")
+            said.append(f"Seconds to wait: {error.wait}")
         raise Mistake("\n".join(said)) from None
     except (CallFailed, ValueError) as error:
         raise Mistake(str(error)) from None
