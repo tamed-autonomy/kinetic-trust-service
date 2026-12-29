@@ -496,6 +496,49 @@ class Routing(WebCase):
             with self.subTest(raw=raw[:20]):
                 self.assertError(await send(raw), 400, "BAD_REQUEST")
 
+    async def test_one_route_can_take_whatever_fits_no_other(self):
+        """The enforcement point has to know of every attempt, to record it."""
+        await self.serve([Route("*", "*", echo)])
+        client, frames = await self.client(), await self.frames()
+        reply = await client.get(self.url + "/who")
+        self.assertEqual(reply.json()["kind"], "agent")
+        for number, (method, path) in enumerate(
+            (
+                ("PUT", "/none"),
+                ("PATCH", "/"),
+                ("GET", "/files/%61"),
+                ("DELETE", "/files//a"),
+                ("PUT", "/files/../files/a"),
+                ("POST", "/files/a/"),
+                ("REPORT", "/none"),
+                ("PUT", "/files/a b"),
+            )
+        ):
+            with self.subTest(method=method, path=path):
+                stream = 2 * number + 1
+                more = () if method in ("GET", "DELETE") else (JSON,)
+                await frames.ask(stream, method, path + "?x=1", *more)
+                await frames.receive(0.2)
+                self.assertEqual(frames.status(stream), "200")
+                found = json.loads(frames.body(stream))
+                self.assertEqual((found["method"], found["path"]), (method, path))
+                self.assertEqual((found["parts"], found["query"]), ({}, {"x": "1"}))
+
+    async def test_other_methods_of_an_own_page_do_not_reach_that_route(self):
+        await self.serve([Route("*", "*", echo)])
+        client = await self.client()
+        self.assertError(
+            await client.put(self.url + "/who", json={}), 405, "METHOD_NOT_ALLOWED"
+        )
+
+    async def test_that_route_takes_a_body_only_where_one_belongs(self):
+        await self.serve([Route("*", "*", echo)])
+        client = await self.client()
+        reply = await client.request("DELETE", self.url + "/none", json={"a": 1})
+        self.assertError(reply, 400, "BAD_REQUEST")
+        reply = await client.post(self.url + "/none", content=b"{}")
+        self.assertError(reply, 415, "UNSUPPORTED_MEDIA_TYPE")
+
     async def test_two_routes_never_compete(self):
         for second in (
             Route("GET", "/who", echo),
@@ -551,6 +594,22 @@ class Replies(WebCase):
         self.assertEqual(reply.json()["error"]["message"], "Used already")
         self.assertEqual(reply.json()["error"]["details"], {"since": 5})
         self.assertEqual(reply.headers["x-ktp-veto"], "true")
+
+    async def test_a_handler_can_say_401_without_the_end_of_the_connection(self):
+        """Only its caller's certificate has no standing any more, or it has."""
+
+        async def refuse(request):
+            if request.query:
+                raise Refusal(401, "NO_PROOF", "There is no proof")
+            return Response(401)
+
+        await self.serve([Route("GET", "/proof", refuse)])
+        frames = await self.frames()
+        for number, path in ((1, "/proof"), (3, "/proof?x=1"), (5, "/who")):
+            await frames.ask(number, "GET", path)
+            await frames.receive(0.2)
+        statuses = [frames.status(number) for number in (1, 3, 5)]
+        self.assertEqual(statuses, ["401", "401", "200"])
 
     async def test_a_reply_never_shows_an_internal_message(self):
         async def fail(request):
