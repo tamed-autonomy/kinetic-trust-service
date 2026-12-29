@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -558,6 +559,8 @@ class Living(EnforcingCase):
                 _, record = self.denied("CLOCK_UNTRUSTED", *POLICY, request_id=name)
                 self.assertEqual(len(readings), max(self.LAST))
                 self.assertGreater(record["content"]["live_e_trust"], 22)
+                # Without a clock nothing is signed, also not with an early signature.
+                self.assertEqual(record["carrier"] is None, last == 4)
 
     def test_the_decision_ends_in_the_last_moment(self):
         for last in self.LAST:
@@ -687,13 +690,14 @@ class Waiting(EnforcingCase):
         self.assertEqual(len(self.decisions()), 1)
 
     def test_facts_that_are_always_too_old(self):
-        self.oracle.after = self.later(0.101)
+        self.oracle.after = self.later(0.1004)
         with self.assertLogs("kinetic_trust_service.server", "WARNING") as log:
             self.denied("FACTS_TOO_OLD", *SILENT)
-        # An operator has to see that this computer is too slow, and by how much.
+        # An operator has to see that this computer is too slow, by how much, and where.
         self.assertEqual(len(log.output), 3)
         for line in log.output:
-            self.assertRegex(line, r"were 101 ms old, and may be 100\Z")
+            text = r"were 100.4 ms old, and may be 100. The Oracle took 100.4 of them\Z"
+            self.assertRegex(line, text)
         self.assertEqual(self.oracle.asked, [EVIDENCE, FACTS, FACTS, FACTS])
         # Nothing was decided about this request.
         self.assertEqual(self.reserved(), [])
@@ -1119,16 +1123,57 @@ class Signing(EnforcingCase):
 
     def test_the_signature_is_made_before_the_question(self):
         """It takes long, and nothing in it depends on the facts."""
-        with self.slowly():
+        with self.slowly(), self.assertNoLogs(level="WARNING"):
             self.assertEqual(self.send().status, 200)
         (record,) = self.decisions()
         self.check(record)
         self.assertEqual(self.steady, 0.2)
 
+    def test_the_early_signature_can_not_be_made(self):
+        """There is still time to do it later."""
+        failed, read = [], self.pep_store.read
+
+        def fail_once(*_, **more):
+            failed.append(1)
+            if len(failed) == 1:
+                raise sqlite3.OperationalError
+            return sign_geometry(*_, **more)
+
+        with unittest.mock.patch.object(cases, "sign_geometry", fail_once):
+            self.assertEqual(self.send().status, 200)
+
+        def fail_between():
+            # After the evidence came, and before the facts are asked for.
+            if self.oracle.asked[-1:] == [EVIDENCE]:
+                failed.append(2)
+                raise sqlite3.OperationalError
+            return read()
+
+        self.start()
+        with unittest.mock.patch.object(self.pep_store, "read", fail_between):
+            self.assertEqual(self.send(request_id="request-2").status, 200)
+        self.assertEqual(failed, [1, 1, 2])
+        for record in self.decisions():
+            self.check(record)
+
+    def test_an_early_signature_of_something_else(self):
+        real = Case.sign_ahead
+
+        def other(case, *arguments, **more):
+            real(case, *arguments, **more)
+            (_, *same), _ = case._ahead
+            case._ahead = (b"{}", *same), "of something else"
+
+        with unittest.mock.patch.object(Case, "sign_ahead", other):
+            self.assertEqual(self.send().status, 200)
+        (record,) = self.decisions()
+        self.check(record)
+
     def test_a_decision_that_ends_sooner_is_signed_again(self):
         """Its signature must not last longer, and takes its time once more."""
-        with self.slowly(), ending_sooner(3):
+        with self.slowly(), ending_sooner(3), self.assertLogs(level="WARNING") as log:
             self.denied("FACTS_TOO_OLD", *SILENT)
+        self.assertRegex(log.output[0], r"The Oracle took 0.0 of them\Z")
 
     def revoked_before_the_answer(self, revoke):
         """What comes after a revocation does not have a signature of this key."""
@@ -1144,12 +1189,36 @@ class Signing(EnforcingCase):
             lambda: self.pep_keys.revoke(kid, "key_compromise", by=OPERATOR)
         )
 
-    def test_nobody_noticed_that_the_key_was_revoked(self):
-        def revoke():
-            with self.pep_store.write() as db:
-                db.execute("UPDATE signing_keys SET sealed = NULL, revoked_at = 1")
+    def revoke_unnoticed(self):
+        with self.pep_store.write() as db:
+            db.execute("UPDATE signing_keys SET sealed = NULL, revoked_at = 1")
 
-        self.revoked_before_the_answer(revoke)
+    def test_nobody_noticed_that_the_key_was_revoked(self):
+        self.revoked_before_the_answer(self.revoke_unnoticed)
+
+    def test_nobody_noticed_it_and_the_decision_is_signed_again(self):
+        with ending_sooner(3):
+            self.revoked_before_the_answer(self.revoke_unnoticed)
+
+    def test_a_key_that_ends_after_it_has_signed(self):
+        """An action needs a signature that is good at that time."""
+        for late in (0, 1):
+            with self.subTest(late=late):
+                self.start()
+                key = self.pep_keys.current(GEOMETRY)
+                key = replace(key, not_after=self.now // 1000 + 1)
+                self.oracle.after = lambda what, late=late: (
+                    what == FACTS and self.pass_time(1 + late)
+                )
+                with (
+                    unittest.mock.patch.object(
+                        self.pep_keys, "current", return_value=key
+                    ),
+                    self.assertLogs("kinetic_trust_service.server", "ERROR"),
+                ):
+                    name = f"request-{late}"
+                    _, record = self.denied("RECORD_UNSIGNED", *POLICY, request_id=name)
+                self.assertIsNone(record["carrier"])
 
     def test_the_time_for_the_signature_counts(self):
         """An action does not begin with facts that got old meanwhile."""
