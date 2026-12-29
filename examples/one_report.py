@@ -34,6 +34,7 @@ ZONE = "zone:example"
 AGENT = "agent:guarantor:7gen:optimized:a1b2c3d4"
 WRITE = "urn:ktp:operation:write-report"
 DIGEST = "sha256:" + "0" * 64
+_TRIES = 10
 # What each sensor says while nothing is wrong.
 CALM = {
     "actions": 1,
@@ -260,7 +261,18 @@ class Example:
         report = self.write("report.json", {"text": "All programs are running."})
         zone = (self.zone, "--as", self.home / "agent")
         words = ("act", *zone, "PUT", "/reports/2026", report)
-        print(await self.do(ACT, *words, **more), end="")
+        for left in reversed(range(_TRIES)):
+            try:
+                print(await self.do(ACT, *words, **more), end="")
+                return
+            except Failed as error:
+                # The facts for an action count for a tenth of a second only. If
+                # the computer needs longer, nothing was done, and the agent may ask
+                # again.
+                if not left or "ORACLE_UNAVAILABLE" not in str(error):
+                    raise
+            print("This computer was too slow just now. The agent asks again.")
+            await asyncio.sleep(3)
 
     async def audit(self):
         """Show the decisions, and check the whole chain with its signatures."""
