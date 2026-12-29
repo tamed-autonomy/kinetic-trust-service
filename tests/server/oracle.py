@@ -140,12 +140,12 @@ class Voices:
                 body = {"timestamp": write_time(self.now), "value": value}
                 self.knowledge.readings.add(feed, body, by=SENSOR)
 
-    def answer(self, state="clear"):
+    def answer(self, state="clear", operation=REPORT):
         veto = {"constraint_type": "ocap", "authority": "https://example.com/ocap"}
         self.knowledge.soul.answer(
             {
                 "framework": "example-registry",
-                "operation": REPORT,
+                "operation": operation,
                 "state": state,
                 "until": write_time(self.now + DAY),
                 "reason": "Asked on the phone",

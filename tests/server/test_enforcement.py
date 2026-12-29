@@ -15,13 +15,15 @@ import rfc8785
 
 from kinetic_trust_service.server.common.refusal import Refusal
 from kinetic_trust_service.server.enforcement import gate
+from kinetic_trust_service.server.enforcement.attempt import read_attempt
+from kinetic_trust_service.server.enforcement.case import Case
 
 from .crashing import ENDED, MOMENTS
 from .enforcing import EVIDENCE, FACTS, TEXT, EnforcingCase, silent
 from .oracle import OPERATOR, OTHER, crisis, digest, registration
 from .test_oracle_measuring import CRISIS
 from .test_rules import changed
-from .zone import AGENT, REPORT
+from .zone import AGENT, REPORT, zone_rules
 
 INVALID = 401, "INVALID_TRUST_PROOF"
 POLICY = 403, "POLICY_VIOLATION"
@@ -663,27 +665,64 @@ class Silent(EnforcingCase):
         self.assertEqual(self.send().status, 200)
 
 
-class Limiting(EnforcingCase):
-    """The permission has limits, and the program can keep only those it knows."""
+class Declaring(EnforcingCase):
+    """The operator declares other actions, or the same one with other numbers."""
 
-    def test_a_text_that_is_longer_than_permitted(self):
-        size = len(rfc8785.dumps(TEXT))
-        for limit, permitted in ((size, True), (size - 1, False)):
-            with self.subTest(limit=limit):
-                self.limit(limit)
-                if permitted:
-                    self.assertEqual(self.send(request_id="r-1").status, 200)
-                else:
-                    self.denied("CONSTRAINTS_EXCEEDED", *POLICY)
-
-    def limit(self, size):
-        """Declare another limit, and start everything again with it."""
-        self.open(changed(f"actions/{REPORT}/limits/max_bytes", size))
-        self.answer()
-        self.assess()
+    def declare(self, rules, *actions):
+        """Start everything again with other rules."""
+        self.open(rules)
+        for action in actions or (REPORT,):
+            self.answer(operation=action)
+            self.assess(operation=action)
         self.pass_time(1)
         self.proof = self.issue()
         self.start()
+
+    def test_the_proof_of_another_action(self):
+        other = {**zone_rules()["actions"][REPORT], "path": "/reports/2027"}
+        self.declare(changed("actions/urn:ktp:operation:next", other), REPORT)
+        self.denied("PROOF_FOR_ANOTHER_ACTION", *POLICY, path="/reports/2027")
+        self.assertEqual(self.send().status, 200)
+
+    def test_an_action_that_needs_a_person(self):
+        """Nobody can supervise anything here, so it is refused."""
+        self.declare(changed(f"actions/{REPORT}/demand", 33))
+        _, record = self.denied("SUPERVISION_POLICY_REQUIRED", *POLICY)
+        self.assertNotEqual(
+            record["content"]["geometry"]["result"]["supervision"], "stable"
+        )
+
+    def test_a_text_that_is_longer_than_permitted(self):
+        size = len(rfc8785.dumps(TEXT))
+        limit = f"actions/{REPORT}/limits/max_bytes"
+        self.declare(changed(limit, size))
+        self.assertEqual(self.send().status, 200)
+        self.declare(changed(limit, size - 1))
+        self.denied("CONSTRAINTS_EXCEEDED", *POLICY, request_id="request-2")
+
+    def test_what_a_permission_requires(self):
+        """Library permits it, and this program could not keep to the limits."""
+        found = Case(
+            self.rules, read_attempt(self.rules, self.request()), decision_id=""
+        )
+        known = {"magnitude": "max_bytes", "max": 1000}
+        for supervision, ceilings, reason in (
+            ("stable", [known], None),
+            ("assisted", [known], "SUPERVISION_UNAVAILABLE"),
+            ("stable", [], "CONSTRAINTS_UNSUPPORTED"),
+            (
+                "stable",
+                [known, {"magnitude": "rate", "max": 1}],
+                "CONSTRAINTS_UNSUPPORTED",
+            ),
+            ("stable", [{**known, "max": 1}], "CONSTRAINTS_EXCEEDED"),
+        ):
+            with self.subTest(supervision=supervision, ceilings=ceilings):
+                decision = SimpleNamespace(
+                    supervision=supervision,
+                    tightened_constraints_bytes=rfc8785.dumps({"ceilings": ceilings}),
+                )
+                self.assertEqual(found._unmet(decision), reason)
 
 
 class Ending(EnforcingCase):
