@@ -6,6 +6,7 @@ facts that are only a moment old, inside of the transaction that does the action
 """
 
 import json
+import logging
 from types import SimpleNamespace
 
 import rfc8785
@@ -28,10 +29,12 @@ from ..common.proof_check import DECISION, FULLY_VERIFIED, PROOF, proof_check
 from ..common.reservations import reserve
 from ..common.rules import ALGORITHM
 from ..common.sources import Evidence, LiveSources, Sources, claims_again
+from .signature import sign_geometry
 from .target import size_of
 
 __all__ = ["Case"]
 
+_LOG = logging.getLogger(__name__)
 # Library compares this evidence with nothing. The request itself is at hand here.
 _RECEIVED = b"received-by-this-program"
 
@@ -138,6 +141,37 @@ class Case:
         )
         return source.reproduce(evaluated_at=basis["evaluated_at"])
 
+    @property
+    def geometry_verifier(self):
+        """Return Library's check of what this case has calculated."""
+        return InstalledGeometryVerifier(
+            _Known(self._geometry), self._proofs, ALGORITHM
+        )
+
+    def sign(self, decision, signer, *, now, clock_healthy):
+        """Return what the decision rests on with a signature, or None without one."""
+        raw = decision.canonical_geometry_bytes
+        if raw is None:
+            return None
+        ends = [self._basis["metadata"]["exp"]]
+        if decision.expires_at is not None:
+            ends.append(decision.expires_at)
+        try:
+            return sign_geometry(
+                raw,
+                signer,
+                verifier=self.geometry_verifier,
+                proof=self.attempt.proof,
+                request=self._geometry.actual_request_bytes,
+                ends=ends,
+                now=now,
+                clock_healthy=clock_healthy,
+            )
+        except Exception as error:
+            # The message can quote private evidence.
+            _LOG.error("a decision has no signature: %s", type(error).__name__)
+            return None
+
     def decide(self, db, facts, *, now, clock_healthy):
         """Return the decision, and use the request up in the transaction of ``db``."""
         try:
@@ -201,7 +235,7 @@ class Case:
             InstalledReadinessDecisionVerifier(
                 rules.readiness_verifier(readiness), proofs
             ),
-            InstalledGeometryVerifier(_Known(self._geometry), proofs, ALGORITHM),
+            self.geometry_verifier,
             self._basis["evaluated_at"],
             self._basis["metadata"]["exp"],
             boundary_verifier=sources.boundary,

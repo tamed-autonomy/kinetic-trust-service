@@ -205,9 +205,9 @@ restart all of them. Operators, auditors, agents and sensors are not refused.
 ## Signing keys
 
 The Oracle has one key for Trust Proofs and one for readiness decisions, and the
-enforcement point has one for its decision records, which it does not use yet. All of them are P-256 keys and
-sign with ES256, which KTP-CRYPTO requires at Level 1. A program makes its keys
-itself when it first runs with a trusted clock.
+enforcement point has one for its [decisions](#the-signature-of-a-decision). All of
+them are P-256 keys and sign with ES256, which KTP-CRYPTO requires at Level 1. A
+program makes its keys itself when it first runs with a trusted clock.
 
 The operator changes keys while the program runs. This needs a certificate of the
 kind `operator`. Keep its files in one directory, named `secret`, `tls.key` and
@@ -224,6 +224,10 @@ ktp-admin key revoke /srv/ktp/zone --as ~/ktp-operator oracle KEY --reason key_c
   beyond its own year, and is listed for 30 more.
 - **Revoke** a key as soon as it may be known to others. It stops at once, and the
   program makes a new one. Signatures of a revoked key fail for good.
+
+After a new key of the enforcement point, a Trust Proof from before it does not count
+any more, because the key was not yet valid when the Oracle issued that proof. Agents
+get the next one within seconds.
 
 If the computer's clock was ahead when a key was made, that key is not valid yet. The
 program reports this as a problem. Set the clock right and rotate the key.
@@ -276,9 +280,10 @@ other programs waiting, and that stops the zone.
 All can be null except the first three and `content`, which is an object for whatever
 else belongs to the record. An `authorization_decision` also needs `agent_id`,
 `action` and `supervision`. Numbers from 2^53 on are refused, because not every
-reader of canonical JSON takes them. `carrier` holds the signed Decision Geometry exactly as it
-was signed. The types and the identifiers are those of KTP-AUDIT. It has no schema for
-the rest, so that is this package's choice.
+reader of canonical JSON takes them. `carrier` holds a [signed
+decision](#the-signature-of-a-decision) exactly as it was signed. The types and the
+identifiers are those of KTP-AUDIT. It has no schema for the rest, so that is this
+package's choice.
 
 **The chain.** A search also returns what binds each record to the one before it, so
 an auditor can compute everything again without this package:
@@ -303,6 +308,25 @@ next page. This is recorded like a search.
 how many of them have no content any more (`contents_deleted`). `chain_unbroken` is
 about the first, and `verified` is true only if no content is missing. KTP-AUDIT asks
 that evidence which is gone never counts as verified.
+
+**Signatures.** `verify` also checks the `carrier` of each record that has one. The key
+for it comes from the chain itself: the same program must have announced it in a record
+before that one, and not given it up in between. So this still works years later, when
+the program has forgotten the key. The signed part must also name the same decision,
+agent and proof as the rest of the record.
+
+`signatures_checked` counts the right ones. `signatures_unchecked` counts those whose
+key is not in the chain, or not any more. `signatures_valid` is false if one is wrong,
+and `problem` says which is the first. It is null if there is none to check, or if a
+key is missing, because then nobody can say it. `verified` is true only if every one of
+them is right.
+
+A key that was revoked later still counts for the records from before that. If it was
+revoked because others may know it, decide yourself since when you do not trust it.
+
+A wrong signature does not break the chain, and the recorder goes on: it stored what it
+got. Look at the program that sent it. The recorder does not check signatures on its
+own, only when somebody asks. One takes about 2 milliseconds.
 
 **When something is wrong.** At each start the recorder checks its newest 100,000
 records before it does anything else. If there are more, it then checks the whole
@@ -358,8 +382,7 @@ and `end`, which is not included. Each has at most 1,000 characters. A page has 
 error, so that a mistyped one does not look like a complete result. Each search is
 itself recorded, with who searched and which records they got.
 
-**Still missing:** `signatures_valid` is null, because the recorder does not yet know the keys of the
-other programs. `anchors_verified` is 0: KTP-AUDIT also wants anchors in another
+**Still missing:** `anchors_verified` is 0: KTP-AUDIT also wants anchors in another
 system, which KTP-CONFORMANCE requires only at its highest level. The records in the
 database are not encrypted, so use a computer with an encrypted disk. KTP-TRANSPORT
 also shows a page for many records at once and a filter for the environment. Neither
@@ -728,6 +751,25 @@ has to begin in that time. If that fails three times, the answer is 503. A
 
 The report, the end of the request ID and the record of the decision are one
 transaction. If the program is killed, all three are there, or none.
+
+### The signature of a decision
+
+The Flight Recorder is another program, and other people read it. So the enforcement
+point signs what each decision rests on: the Decision Geometry of the RFC, as a compact
+JWS of the type `ktp-decision-geometry-v1`, in `carrier`. In a record that has it,
+`geometry` in `content` is null, because it would say the same twice. A decision that
+ended before there was a geometry has no signature. If a permitted one cannot be
+signed, it is refused.
+
+Library's `verify_archived_carrier` checks such a signature without a server. It needs
+the key, which the enforcement point announced in a `system_event` with the `event`
+`key_created`. It says who evaluated the decision, not
+that the action was done, and it never permits anything again.
+
+`request_digest` and `proof_digest` in `content` are plain SHA-256 values, as in the
+decision about the readiness test. Those of the same names inside the signed part are
+others: `request-binding.md` puts a label before the bytes. The RFC wants both kinds
+kept apart.
 
 ### What a refused agent hears
 

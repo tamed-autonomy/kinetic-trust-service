@@ -10,17 +10,28 @@ import threading
 import unittest
 import unittest.mock
 from pathlib import Path
+from dataclasses import replace
 from types import SimpleNamespace
 
 import rfc8785
+from kinetic_trust_library.v3.api import InstalledGeometryCarrierVerifier
 
+from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.common.refusal import Refusal
 from kinetic_trust_service.server.enforcement import gate
 from kinetic_trust_service.server.enforcement.attempt import read_attempt
 from kinetic_trust_service.server.enforcement.case import Case
 
 from .crashing import ENDED, MOMENTS
-from .enforcing import EVIDENCE, FACTS, TEXT, EnforcingCase, silent
+from .enforcing import (
+    EVIDENCE,
+    FACTS,
+    GEOMETRY,
+    TEXT,
+    EnforcingCase,
+    geometry_of,
+    silent,
+)
 from .oracle import OPERATOR, OTHER, crisis, digest, registration
 from .test_oracle_measuring import CRISIS
 from .test_rules import changed
@@ -92,7 +103,7 @@ class Permitting(EnforcingCase):
         self.assertEqual(content["facts_taken_at"], self.at())
         reading = content["evidence"]["readings"]["anomaly"]
         self.assertEqual(reading["world.security.anomaly_score"]["raw"], 33)
-        geometry = content["geometry"]
+        geometry = geometry_of(record)
         self.assertEqual(geometry["decision_id"], record["record_id"])
         self.assertEqual(geometry["result"]["supervision"], "stable")
         ceilings = [{"magnitude": "max_bytes", "max": 1000}]
@@ -433,8 +444,9 @@ class Living(EnforcingCase):
         self.clock.healthy = False
         self.denied("RB_PROOF", *INVALID, request_id="request-2")
 
-    # It reads the clock before each of its two steps, and before it acts.
-    LAST = (4,)
+    # It reads the clock before each of its two steps, and then before and after it
+    # signs. So these are the last two readings.
+    LAST = (4, 5)
 
     def change_clock(self, *numbers, later=0, healthy=True):
         """Change these readings of the enforcement point's clock."""
@@ -758,9 +770,7 @@ class Declaring(EnforcingCase):
         """Nobody can supervise anything here, so it is refused."""
         self.declare(changed(f"actions/{REPORT}/demand", 33))
         _, record = self.denied("SUPERVISION_POLICY_REQUIRED", *POLICY)
-        self.assertNotEqual(
-            record["content"]["geometry"]["result"]["supervision"], "stable"
-        )
+        self.assertNotEqual(geometry_of(record)["result"]["supervision"], "stable")
 
     def test_a_text_that_is_longer_than_permitted(self):
         size = len(rfc8785.dumps(TEXT))
@@ -847,6 +857,143 @@ class Ending(EnforcingCase):
                     self.assertEqual(left, ([], [], 0))
                     self.assertEqual(self.send().status, 200)
                 self.assertEqual(self.written(), ["request-1"])
+
+
+class Signing(EnforcingCase):
+    """What a decision rests on leaves this program only with its signature."""
+
+    def registry(self):
+        """Return the program's keys as somebody else would install them."""
+        return {
+            kid: {
+                **key.jwk,
+                "curve": key.jwk["crv"],
+                "issuer": self.rules.audience,
+                "audience": self.rules.audience,
+                "role": "decision-geometry-evaluator",
+                "not_before": key.not_before,
+                "not_after": key.not_after,
+                "revoked": key.revoked,
+            }
+            for kid, key in self.pep_keys.listed(GEOMETRY).items()
+        }
+
+    def check(self, record):
+        """Library accepts the signature now. Return what was signed."""
+        content, compact = record["content"], record["carrier"]
+        geometry = geometry_of(record)
+        self.assertIsNone(content["geometry"])
+        behind = self.proofs.behind(self.proof["proof_id"])
+        case = Case(
+            self.rules,
+            read_attempt(self.rules, self.request(request_id=content["request_id"])),
+            decision_id=record["record_id"],
+        )
+        now = self.now // 1000
+        self.assertIsNone(case.prepare(behind, now=now, clock_healthy=True))
+        context = {
+            "identity": {
+                name: geometry[name]
+                for name in ("evaluator", "audience", "evaluated_at")
+            },
+            "proof": self.proof["jws"],
+            "request": json.loads(case.request_bytes),
+            "profile_expires_at": behind["basis"]["metadata"]["exp"],
+        }
+        verifier = InstalledGeometryCarrierVerifier(
+            rfc8785.dumps(self.registry()),
+            rfc8785.dumps(context),
+            case.geometry_verifier,
+        )
+        result = verifier.verify(compact, now=now, clock_healthy=True)
+        self.assertEqual(result.reason, "DG_CARRIER_VALID")
+        return json.loads(result.canonical_payload_bytes)
+
+    def test_a_permitted_action(self):
+        self.assertEqual(self.send().status, 200)
+        (record,) = self.decisions()
+        payload = self.check(record)
+        content, geometry = record["content"], payload["geometry"]
+        self.assertEqual(
+            (geometry["decision_id"], geometry["subject"]),
+            (record["record_id"], record["agent_id"]),
+        )
+        self.assertEqual(geometry["association"]["proof_jti"], content["proof_id"])
+        self.assertEqual(
+            write_time(payload["expires_at"] * 1000), content["expires_at"]
+        )
+
+    def test_a_refused_action(self):
+        self.suspend_test()
+        _, record = self.denied("READINESS_UNAVAILABLE", *POLICY)
+        self.assertEqual(
+            write_time(self.check(record)["expires_at"] * 1000),
+            self.proof["expires_at"],
+        )
+
+    def test_a_signature_ends_with_the_decision(self):
+        """The decision can end before the proof, for example with a key."""
+        real = Case.decide
+
+        def shorter(case, *arguments, **more):
+            decision = real(case, *arguments, **more)
+            return replace(decision, expires_at=decision.expires_at - 3)
+
+        with unittest.mock.patch.object(Case, "decide", shorter):
+            self.assertEqual(self.send().status, 200)
+        (record,) = self.decisions()
+        ends = record["content"]["expires_at"]
+        self.assertLess(ends, self.proof["expires_at"])
+        self.assertEqual(write_time(self.check(record)["expires_at"] * 1000), ends)
+
+    def test_a_decision_without_a_geometry_has_no_signature(self):
+        _, record = self.denied("ACTION_UNDECLARED", *POLICY, path="/reports/1")
+        self.assertIsNone(record["carrier"])
+        self.assertIsNone(record["content"]["geometry"])
+
+    def test_nothing_is_done_that_can_not_be_signed(self):
+        """The key was revoked a moment ago, and this program did not notice yet."""
+        with self.pep_store.write() as db:
+            db.execute("UPDATE signing_keys SET sealed = NULL, revoked_at = 1")
+        with self.assertLogs("kinetic_trust_service.server", "ERROR") as log:
+            answer, record = self.denied("RECORD_UNSIGNED", *POLICY)
+        # Only the kind of the error, because its text can quote evidence.
+        self.assertRegex(log.output[0], r": KeyRefused\Z")
+        self.assertRegex(answer.found["message"], "unavailable")
+        self.assertIsNone(record["carrier"])
+        self.assertEqual(geometry_of(record)["result"]["supervision"], "stable")
+        self.assertEqual(self.reserved(), ["request-1"])
+
+    def test_a_refusal_is_recorded_without_a_signature_if_need_be(self):
+        self.suspend_test()
+        with self.pep_store.write() as db:
+            db.execute("UPDATE signing_keys SET sealed = NULL, revoked_at = 1")
+        with self.assertLogs("kinetic_trust_service.server", "ERROR"):
+            _, record = self.denied("READINESS_UNAVAILABLE", *POLICY)
+        self.assertIsNone(record["carrier"])
+        self.assertIsNotNone(record["content"]["geometry"])
+
+    def test_a_new_key_signs_nothing_from_before_it(self):
+        self.pass_time(2)
+        kid = self.pep_keys.current(GEOMETRY).kid
+        self.pep_keys.revoke(kid, "key_compromise", by=OPERATOR)
+        with self.assertLogs("kinetic_trust_service.server", "ERROR"):
+            self.denied("RECORD_UNSIGNED", *POLICY)
+        self.proof = self.issue()
+        self.assertEqual(self.send(request_id="request-2").status, 200)
+        *_, record = self.decisions()
+        self.check(record)
+
+    def test_the_time_for_the_signature_counts(self):
+        """An action does not begin with facts that got old meanwhile."""
+        real = Case.sign
+
+        def slow(case, *arguments, **more):
+            self.steady += 0.2
+            return real(case, *arguments, **more)
+
+        with unittest.mock.patch.object(Case, "sign", slow):
+            self.denied("FACTS_TOO_OLD", 503, "ORACLE_UNAVAILABLE")
 
 
 class Together(EnforcingCase):

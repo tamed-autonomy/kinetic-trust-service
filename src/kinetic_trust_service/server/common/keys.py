@@ -344,6 +344,15 @@ class Keys:
         """A clock that was set back must not bring a former key back."""
         return max(self._clock.read().time, self._clock.latest)
 
+    @staticmethod
+    def check_inside(db, kid):
+        """Raise if this key does not sign any more, as the transaction ``db`` has it."""
+        found = db.execute(
+            "SELECT 1 FROM signing_keys WHERE kid = ? AND sealed IS NOT NULL", (kid,)
+        ).fetchone()
+        if found is None:
+            raise KeyRefused(f"{kid}: this key was replaced or revoked")
+
     def signer(self, purpose):
         return _Signer(self, purpose)
 

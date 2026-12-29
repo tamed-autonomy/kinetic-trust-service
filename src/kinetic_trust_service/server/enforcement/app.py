@@ -8,6 +8,7 @@ import sys
 from functools import partial
 
 from ..common.client import Link
+from ..common.geometry import GEOMETRY
 from ..common.program import SIGNING_TABLES, Program
 from ..common.refusal import Refusal
 from ..common.start import start
@@ -18,7 +19,6 @@ __all__ = ["UPGRADES", "Enforcer", "main"]
 
 UPGRADES = (*SIGNING_TABLES, ENFORCEMENT_TABLES)
 
-_GEOMETRY = "decision-geometry"
 _ORACLE = frozenset({"oracle"})
 
 
@@ -32,7 +32,7 @@ class Enforcer:
             kind="pep",
             upgrades=UPGRADES,
             ask=ask,
-            purposes=(_GEOMETRY,),
+            purposes=(GEOMETRY,),
         )
         program = self.program
         self.oracle = Link(partial(program.client, "oracle"))
@@ -41,6 +41,7 @@ class Enforcer:
             program.store,
             put=program.outbox.put,
             clock=program.clock,
+            keys=program.keys,
             oracle=self.oracle.ask,
             problems=program.problems,
         )

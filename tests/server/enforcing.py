@@ -2,11 +2,14 @@
 
 import asyncio
 import json
+from base64 import urlsafe_b64decode
 from types import SimpleNamespace
 
 import rfc8785
 
 from kinetic_trust_service.server.common.client import CallFailed, Reply
+from kinetic_trust_service.server.common.geometry import GEOMETRY
+from kinetic_trust_service.server.common.keys import KEY_TABLES, Keys
 from kinetic_trust_service.server.common.outbox import OUTBOX_TABLES
 from kinetic_trust_service.server.common.records import pack_record
 from kinetic_trust_service.server.common.refusal import Refusal
@@ -15,10 +18,10 @@ from kinetic_trust_service.server.common.web import Request
 from kinetic_trust_service.server.enforcement.gate import ENFORCEMENT_TABLES, Gate
 
 from .issuing import IssuingCase
-from .zone import AGENT
+from .zone import AGENT, SECRET
 
 TEXT = {"text": "All programs are running."}
-UPGRADES = (OUTBOX_TABLES, ENFORCEMENT_TABLES)
+UPGRADES = (KEY_TABLES, OUTBOX_TABLES, ENFORCEMENT_TABLES)
 EVIDENCE, FACTS = "evidence", "facts"
 
 
@@ -74,12 +77,23 @@ class EnforcingCase(IssuingCase):
         self.pep_store = Store(self.pep_path, owner=self.pep, upgrades=UPGRADES)
         self.addCleanup(self.pep_store.close)
         self.oracle = Direct(self)
+        self.pep_keys = Keys(
+            self.pep_store,
+            SECRET,
+            zone=self.rules.zone,
+            owner=self.pep,
+            purposes=(GEOMETRY,),
+            clock=self.clock,
+            record=self.put,
+        )
+        self.pep_keys.make_missing()
         self.gate = Gate(
             self.rules,
             self.pep_store,
             **{
                 "put": self.put,
                 "clock": self.clock,
+                "keys": self.pep_keys,
                 "oracle": self.oracle.ask,
                 "steady": lambda: self.steady,
                 **changes,
@@ -135,14 +149,20 @@ class EnforcingCase(IssuingCase):
     def reserved(self):
         return [name for (name,) in self.select("SELECT request_id FROM reservations")]
 
-    def decisions(self):
+    def sent(self):
         """Return what the Flight Recorder would get from the enforcement point."""
         rows = self.select("SELECT raw FROM outbox ORDER BY number")
         found = [json.loads(raw) for (raw,) in rows]
         for record in found:
-            self.assertEqual(record["record_type"], "authorization_decision")
             pack_record(record)
         return found
+
+    def decisions(self):
+        """Return the records of decisions. The others are about the program's key."""
+        decision, others = "authorization_decision", {"system_event"}
+        found = self.sent()
+        self.assertLessEqual({r["record_type"] for r in found}, {decision, *others})
+        return [r for r in found if r["record_type"] == decision]
 
     def denied(self, reason, status, error, request=None, **changes):
         """The action is refused and nothing is written. Return answer and record."""
@@ -159,6 +179,14 @@ class EnforcingCase(IssuingCase):
             # The reason is for the audit only.
             self.assertNotIn(reason, json.dumps(answer.found))
         return answer, record
+
+
+def geometry_of(record):
+    """Return the geometry of a decision, from its signature or without one."""
+    if record["carrier"] is None:
+        return record["content"]["geometry"]
+    _, payload, _ = record["carrier"].split(".")
+    return json.loads(urlsafe_b64decode(payload + "=="))["geometry"]
 
 
 def silent(what):

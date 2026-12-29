@@ -17,7 +17,7 @@ import re
 import sqlite3
 import time
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import rfc8785
 
@@ -27,6 +27,7 @@ from ..common.records import (
     pack_record,
     write_time,
 )
+from .signatures import SignatureReport, Signatures
 
 __all__ = [
     "CHAIN_TABLES",
@@ -53,6 +54,8 @@ CHAIN_TABLES = (
         deleted_by INTEGER
     )""",
     "CREATE INDEX by_sender ON chain (sender, position)",
+    """CREATE INDEX by_program ON chain (sender, position)
+       WHERE record_type = 'system_event'""",
     "CREATE INDEX by_deletion ON chain (deleted_by) WHERE deleted_by IS NOT NULL",
     # What a search needs stands beside the content, so that it goes with it.
     """CREATE TABLE contents (
@@ -115,11 +118,13 @@ class Report:
     """How many records were right, and what is wrong with the next one.
 
     Of the ``deleted`` ones among them, only the place in the chain could be checked.
+    ``signatures`` is None if nobody asked for them.
     """
 
     checked: int
     problem: str | None
     deleted: int = 0
+    signatures: SignatureReport | None = None
 
 
 @dataclass(frozen=True)
@@ -404,17 +409,26 @@ class Chain:
             "The recorder does not have the record of this receipt",
         )
 
-    def verify(self, first=None, last=None, *, most=_LONGEST_PART):
-        """Check the whole chain, or the part between two records."""
+    def verify(self, first=None, last=None, *, signatures=False, most=_LONGEST_PART):
+        """Check the whole chain, or the part between two records.
+
+        With ``signatures``, this also checks those of the records that are right.
+        """
         with self._store.read() as db:
-            if first is None:
-                return self._examine(db, None, None)
-            start, end = (self._position(db, name) for name in (first, last))
-            if not 0 <= end - start < most:
-                raise RecordRefused(
-                    "BAD_REQUEST", f"Ask for 1 to {most} records, the oldest first"
-                )
-            return self._examine(db, start, end)
+            found = Signatures(db) if signatures else None
+            report = self._examine(db, *self._part(db, first, last, most), found)
+        return replace(report, signatures=found and found.report)
+
+    def _part(self, db, first, last, most):
+        """Return the numbers of the first and the last record of a part."""
+        if first is None:
+            return None, None
+        start, end = (self._position(db, name) for name in (first, last))
+        if not 0 <= end - start < most:
+            raise RecordRefused(
+                "BAD_REQUEST", f"Ask for 1 to {most} records, the oldest first"
+            )
+        return start, end
 
     @staticmethod
     def _position(db, name):
@@ -430,7 +444,7 @@ class Chain:
         """Return the position, the hash and the record of the last shortening."""
         return db.execute("SELECT * FROM shortened").fetchone() or (0, None, None)
 
-    def _examine(self, db, first, last):
+    def _examine(self, db, first, last, signatures=None):
         """Compute every hash again, from the oldest record to the newest."""
         cut, previous, by = self._cut(db)
         if first is None:
@@ -464,6 +478,8 @@ class Chain:
                     return Report(number - first, flaw, deleted)
                 previous = row[7]
                 deleted += by is not None
+                if signatures is not None and by is None:
+                    signatures.look(number, row[3], row[10])
         except sqlite3.Error:
             # The row that comes after the last good one, for example no UTF-8.
             number += 1

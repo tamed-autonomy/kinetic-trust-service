@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.serialization import load_der_public_key
 from kinetic_trust_library.v3._jws_keys import public_key
 
+from kinetic_trust_service.server.common.geometry import GEOMETRY, geometry_keys
 from kinetic_trust_service.server.common.keys import KEY_TABLES, KeyRefused, Keys
 from kinetic_trust_service.server.common.records import check_record, write_time
 from kinetic_trust_service.server.common.sealed import SealRefused
@@ -139,6 +140,23 @@ class Making(KeysCase):
         self.assertRegex(keys.problem(), "no key")
         with self.assertRaises(KeyRefused):
             keys.signer("decision-geometry").sign(b"", algorithm="ES256", kid="a")
+
+    def test_a_key_as_others_check_decisions_with_it(self):
+        keys = self.open(purposes=(GEOMETRY,))
+        keys.make_missing()
+        old = keys.current(GEOMETRY)
+        self.later(1)
+        keys.revoke(old.kid, "key_compromise", by="operator")
+        found = geometry_keys(
+            keys.listed(GEOMETRY).values(), evaluator="us", audience="them"
+        )
+        self.assertEqual(len(found), 2)
+        for kid, entry in found.items():
+            with self.subTest(old=kid == old.kid):
+                self.assertEqual((entry["issuer"], entry["audience"]), ("us", "them"))
+                self.assertIs(entry["revoked"], kid == old.kid)
+                start = old.not_before if kid == old.kid else self.clock.time
+                self.assertEqual(entry["not_before"], start)
 
     def test_an_unknown_purpose_is_a_mistake(self):
         with self.assertRaises(ValueError):
