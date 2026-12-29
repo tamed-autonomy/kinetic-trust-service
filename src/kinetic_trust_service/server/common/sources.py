@@ -90,7 +90,8 @@ class Evidence:
     """What the zone knows about one agent and one action at one moment.
 
     Every member is JSON, so that evidence can travel and be kept. ``None`` says that
-    a source gave no answer, which is never the same as "nothing".
+    a source gave no answer, which is never the same as "nothing". Only on the way to
+    the enforcement point, ``None`` for the agent says "the same as for the proof".
     """
 
     # Milliseconds since 1970.
