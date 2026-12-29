@@ -234,6 +234,18 @@ class SendingFreeText(AgentCase):
             [record["content"]["outcome"] for record in records], ["written"] * 2
         )
 
+    async def test_a_used_name_with_another_text(self):
+        """What was done under this name says nothing about this text."""
+        await self.begin()
+        await self.agent.act("PUT", REPORTS, {"text": "First."}, request_id="report-1")
+        for lost in ((), (False,)):
+            with self.subTest(lost=lost), self.losing(*lost):
+                with self.assertRaisesRegex(ValueError, "report-1 is the name of"):
+                    await self.agent.act(
+                        "PUT", REPORTS, {"text": "Second."}, request_id="report-1"
+                    )
+        self.assertEqual(self.written(), 1)
+
     async def test_a_text_outside_of_the_range_is_not_even_sent(self):
         await self.begin()
         for text in ("", "a" * 61, "What?"):

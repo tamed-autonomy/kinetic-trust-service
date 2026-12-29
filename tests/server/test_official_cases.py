@@ -485,20 +485,17 @@ class Requesting(OfficialCase):
                 proof = self.sign(await self.issue(), change)
                 await self.refused_proof(step["expected"]["proof_reason"], proof)
 
-    @official(REQUEST, "replay", "same-id-changed-content", "same-id-changed-proof")
+    @official(REQUEST, "replay", "same-id-changed-proof")
     async def test_a_name_counts_once(self):
-        await self.begin(LISTING)
+        await self.begin()
         for case in self.cases():
             name, expected = case["id"], case["steps"][1]["expected"]["reason"]
-            proof, more = await self.issue(), {}
+            proof = await self.issue()
             with self.subTest(case=name):
                 await self.done(proof, name)
-                if name == "same-id-changed-content":
-                    proof = await self.issue(action=LISTING)
-                    more = {"path": LISTINGS, "json": ORDERED}
-                elif name == "same-id-changed-proof":
+                if name == "same-id-changed-proof":
                     proof = await self.issue()
-                await self.refused(POLICY, proof, name, **more)
+                await self.refused(POLICY, proof, name)
                 self.assertEqual(self.last["reason"], expected)
 
     @official(REQUEST, "jti-collision")
@@ -544,6 +541,43 @@ class Requesting(OfficialCase):
             db.execute("ALTER TABLE reservations RENAME TO lost")
         await self.refused(POLICY, proof)
         self.assertEqual(self.last["reason"], "RB_REPLAY_STATE")
+
+
+class Ranged(OfficialCase):
+    """The rules let the path in the official request be one of two."""
+
+    def setUp(self):
+        super().setUp()
+        rules = official_rules()
+        paths = {"kind": "choice", "values": ["/reports/2026", "/reports/2027"]}
+        rules["actions"][REPORT]["parameter_range"] = {
+            "version": "parameter-range-v1",
+            "parameters": {
+                "path": paths,
+                "overwrite": {"kind": "fixed", "value": False},
+                "format": {"kind": "fixed", "value": "json"},
+            },
+        }
+        self.body = self.zone.declare(version=3, rules=rules)
+
+    @official(REQUEST, "proof-jti-reused-new-request", "same-id-changed-content")
+    async def test_other_content_with_the_same_proof(self):
+        await self.begin()
+        proof = await self.issue()
+        for case in self.cases():
+            first, second = case["steps"]
+            for step in (first, second):
+                asked = json.loads(step["request_json"])
+                name = f"{case['id']}-{asked['request_id']}"
+                reason = step["expected"]["reason"]
+                with self.subTest(case=case["id"], reason=reason):
+                    more = {"json": asked["parameters"]}
+                    if reason == "RB_BOUND":
+                        await self.done(proof, name, **more)
+                    else:
+                        await self.refused(POLICY, proof, name, **more)
+                        self.assertEqual(self.last["reason"], reason)
+        self.assertEqual(self.written(), 3)
 
 
 class Failing(OfficialCase):
@@ -893,7 +927,16 @@ class Listed(unittest.TestCase):
     def test_every_case_is_run_or_has_a_reason(self):
         run = {name: set() for name in SUITES}
         for group in (
-            *(Transport, Requesting, Failing, Limiting, Exact, Restarting, Declared),
+            *(
+                Transport,
+                Requesting,
+                Ranged,
+                Failing,
+                Limiting,
+                Exact,
+                Restarting,
+                Declared,
+            ),
         ):
             for name, test in vars(group).items():
                 for suite, case, _ in getattr(test, "official", ()):
