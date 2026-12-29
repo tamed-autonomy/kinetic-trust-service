@@ -158,8 +158,10 @@ def check_statement(signed, order):
 
 
 def make_statement(order, kind, *, person, key, kid, now, **more):
-    """Return the signed statement of ``person``, if the Oracle would take it."""
-    check_order(order)
+    """Return the signed statement of ``person``, if the Oracle would take it.
+
+    ``check_order`` comes first, with an order that somebody sent.
+    """
     body = {
         **_about(order),
         "kind": kind,

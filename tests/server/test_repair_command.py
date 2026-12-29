@@ -1,11 +1,15 @@
 """``ktp-repair``: what somebody does who takes part in the repair of a breach."""
 
+import io
 import json
+import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from kinetic_trust_service.server.common.people import read_people
 from kinetic_trust_service.server.common.jws import check_over
@@ -86,6 +90,15 @@ class RepairCommands(Commands, unittest.TestCase):
         self.assertEqual(key.read_bytes(), before)
         self.assertFalse((self.home / "other.json").exists())
 
+    def test_there_is_no_key_without_its_public_half(self):
+        """Nobody is even asked for a passphrase."""
+        there = self.write(self.order)
+        for file, out in ((self.home / "new.key", there), (there, self.home / "new")):
+            with self.subTest(file):
+                words = ("key", file, "--person", "x", "--out", out)
+                self.refused(str(there), *words, answers=())
+                self.assertEqual(list(self.home.iterdir()), [there])
+
     def test_who_answers_for_the_agent_asks_and_takes_part(self):
         printed = self.sign("seek", OWNER, "--until", self.day(9))
         self.assertIn(f"{self.day(9)}T23:59:59Z", printed)
@@ -126,12 +139,22 @@ class RepairCommands(Commands, unittest.TestCase):
                 self.assertEqual(code, 2)
 
     def test_everybody_sees_the_order_before_the_passphrase(self):
-        self.sign("decline", CUSTOMER)
-        self.out.unlink()
-        key = self.home / "customer-12.key"
-        words = ("decline", self.file, "--key", key, "--out", self.out)
-        code, printed = self.run_command(*words, answers=("a wrong one",))
-        self.assertEqual(code, 1)
+        key = self.make_key(CUSTOMER)
+        out = self.home / "signed.json"
+        words = ("decline", self.file, "--key", key, "--out", out)
+        seen = []
+
+        def ask(prompt):
+            seen.append(sys.stdout.getvalue())
+            return "a wrong one"
+
+        with (
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+            patch("getpass.getpass", ask),
+        ):
+            self.assertEqual(main([str(word) for word in words]), 1)
+        (printed,) = seen
         breach = self.order["breach"]
         for text in (
             *(breach[name] for name in breach),
@@ -139,7 +162,8 @@ class RepairCommands(Commands, unittest.TestCase):
             *self.order["affected"],
         ):
             self.assertIn(text, printed)
-        self.assertFalse(self.out.exists())
+        self.assertIn("You do not take part", printed)
+        self.assertFalse(out.exists())
 
     def test_an_order_cannot_change_what_the_screen_shows(self):
         self.order["breach"] = {**self.order["breach"], "reason": "\x1b[2K\u0430"}

@@ -232,6 +232,7 @@ class Ordering(RepairCase):
         self.enter(entry_class=AWAY, late=10_000)
         self.refused(409, AWAY, self.order, confirmed=False)
         self.enter(OTHER, entry_class=AWAY)
+        self.enter()
         self.refused(409, AWAY, self.order, confirmed=False)
         self.enter(entry_class=AWAY)
         self.order()

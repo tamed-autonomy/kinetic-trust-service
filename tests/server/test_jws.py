@@ -1,5 +1,6 @@
 """A signature over canonical JSON counts for all of it, and for nothing else."""
 
+import string
 import unittest
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -53,8 +54,18 @@ class Checking(unittest.TestCase):
             with self.subTest(name):
                 self.assertFalse(self.check(value))
 
+    def test_the_last_character_has_one_spelling(self):
+        """It carries two bits only, so 15 others decode to the same signature."""
+        right = signed()
+        *_, last = text = right["signature"]
+        alphabet = string.ascii_uppercase + string.ascii_lowercase + string.digits
+        index = alphabet.index(last)
+        self.assertEqual(index % 16, 0)
+        for other in alphabet[index + 1 : index + 14]:
+            value = {**right, "signature": "".join(text[:-1]) + other}
+            self.assertFalse(self.check(value), other)
+
     def test_every_character_of_the_signature_counts(self):
-        """The last one carries four bits only. The others have to be zero."""
         right = signed()
         text = right["signature"]
         for index in range(len(text)):
