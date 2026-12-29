@@ -28,7 +28,8 @@ _SETTINGS = (
     "PRAGMA foreign_keys = ON",
     # What is deleted is also overwritten.
     "PRAGMA secure_delete = ON",
-    # A commit returns only when the disk has it. macOS needs both settings.
+    # A commit returns only when the disk has it, apart from ``write(wait=False)``.
+    # macOS needs both settings.
     "PRAGMA synchronous = FULL",
     "PRAGMA fullfsync = ON",
 )
@@ -166,10 +167,22 @@ class Store:
                 self._db.execute(f"PRAGMA user_version = {number}")
 
     @contextmanager
-    def write(self):
-        """Lend the only connection that can write. All of it counts, or nothing."""
-        with self._lock, _transaction(self._db, "BEGIN IMMEDIATE") as db:
-            yield db
+    def write(self, *, wait=True):
+        """Lend the only connection that can write. All of it counts, or nothing.
+
+        Without ``wait``, this returns before the disk has it. Every reader sees it,
+        and it survives the end of the program. If the power fails before the next
+        change that waits, it can be gone.
+        """
+        with self._lock:
+            if not wait:
+                self._db.execute("PRAGMA synchronous = NORMAL")
+            try:
+                with _transaction(self._db, "BEGIN IMMEDIATE") as db:
+                    yield db
+            finally:
+                if not wait:
+                    self._db.execute("PRAGMA synchronous = FULL")
 
     @contextmanager
     def read(self):

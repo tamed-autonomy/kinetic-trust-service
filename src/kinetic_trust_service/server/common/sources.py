@@ -11,7 +11,6 @@ from dataclasses import asdict, dataclass
 from decimal import Decimal
 from fractions import Fraction
 
-import rfc8785
 from kinetic_trust_library import ValidationError, project_wire_trust, wire_number
 from kinetic_trust_library.v3.api import (
     AuthenticatedAmbientContext,
@@ -40,6 +39,7 @@ from kinetic_trust_library.v3.api import (
     NativeCoreClaimsSource,
     NativeCoreContext,
     SoulGateState,
+    canonical_json,
     digest_demand_operation,
     native_schema_bundle,
     project_classified_native_core,
@@ -115,7 +115,7 @@ class Evidence:
         An agent can have a history of hundreds of acts. The record of its
         registration holds them.
         """
-        agent = digest_of(rfc8785.dumps(self.agent), algorithm)
+        agent = digest_of(canonical_json(self.agent), algorithm)
         return {**asdict(self), "agent": agent}
 
 
@@ -192,7 +192,7 @@ def sensor_configuration(name, factor, feeds):
             }
             for index, signal in enumerate(signals)
         ]
-    return rfc8785.dumps(configuration)
+    return canonical_json(configuration)
 
 
 def _ordered_feeds(deployment, configurations):
@@ -237,7 +237,7 @@ class Scope:
         """Return canonical JSON with ``members``, for this evaluation only."""
         if profile is not None:
             members["profile_digest"] = digest_of(profile, self.algorithm)
-        return rfc8785.dumps(
+        return canonical_json(
             {
                 **self._digests,
                 **members,
@@ -355,7 +355,7 @@ class _History:
 
     def verify(self, evidence, *, evaluated_at, **scope):
         return AuthenticatedStandingEvidence(
-            rfc8785.dumps(
+            canonical_json(
                 {
                     **self._read(evaluated_at).agent,
                     "subject": self._scope.operation["actor"],
@@ -378,7 +378,7 @@ class _Soul:
                 _ORIGIN,
                 None
                 if answer["constraint"] is None
-                else rfc8785.dumps(answer["constraint"]),
+                else canonical_json(answer["constraint"]),
             )
             for framework, answer in self._read(evaluated_at).soul.items()
         )
@@ -426,7 +426,7 @@ def environment_evidence(deployment, configurations, readings):
     used = {signal for factor in factors.values() for signal in factor["signals"]}
     labelled = used & set(deployment.get("label_sets", {}))
     return AuthenticatedEnvironmentEvidence(
-        rfc8785.dumps({"factors": factors}), tuple(sorted(labelled))
+        canonical_json({"factors": factors}), tuple(sorted(labelled))
     )
 
 
@@ -451,7 +451,7 @@ class Sources:
     def __init__(self, policy, operation, read):
         self._policy = policy
         self._operation = operation
-        self._operation_bytes = rfc8785.dumps(operation)
+        self._operation_bytes = canonical_json(operation)
         self._read = read
         self._deployment = read_object(policy.deployment)
         self._action = policy.action(operation)
@@ -542,7 +542,7 @@ class Sources:
         agent = self._operation["actor"]
         roots = select_assessed_roots(
             (),
-            context_bytes=rfc8785.dumps(
+            context_bytes=canonical_json(
                 {
                     "subject": agent,
                     "subject_profile": "software",
@@ -640,7 +640,7 @@ def claims_of(computed, metadata, previous):
         core,
         standing,
         context,
-        rfc8785.dumps(metadata),
+        canonical_json(metadata),
         previous_measurement=None
         if previous is None
         else AuthenticatedTrustMeasurement(
@@ -697,11 +697,11 @@ def proof_verifier(
     answer for the Oracle's keys and for each proof, at the moment of the check.
     """
     none = _NoRoots()
-    root_context = rfc8785.dumps({"subject": agent, "subject_profile": "software"})
+    root_context = canonical_json({"subject": agent, "subject_profile": "software"})
     return InstalledProofVerifier(
         native_schema_bundle(),
         b"{}",
-        rfc8785.dumps(
+        canonical_json(
             {
                 "issuer": issuer,
                 "audience": audience,

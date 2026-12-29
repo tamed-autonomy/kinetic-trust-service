@@ -35,6 +35,10 @@ MEASURING_TABLES = (
 _LARGE_CHANGE = 5
 
 
+class _Matters(Exception):
+    """What is stored has to be on the disk before anybody gets an answer."""
+
+
 @dataclass(frozen=True)
 class Measured:
     """One calculation. ``core`` is missing if Library refused the evidence."""
@@ -138,27 +142,50 @@ class Measuring:
         )
         if accepted or not reading.good:
             waiting[reading] = None
-        with self._store.write() as db:
-            memory = self._memory(db, agent)
-            before = memory.state()
-            if before is not None and is_behind(self._now() // 1000, before):
-                # The clock never goes back by itself, so an operator corrected it.
-                # Nobody knows what the readings from that future were worth.
-                memory.restart(at)
-            stored = tuple(waiting)
-            for reading in stored:
-                memory.add(reading)
-            state = memory.state(at)
-            self._note(db, measured, state)
+        stored = tuple(waiting)
+        try:
+            with self._store.write(wait=False) as db:
+                state = self._store_readings(db, measured, stored, only_good=True)
+        except _Matters:
+            with self._store.write() as db:
+                state = self._store_readings(db, measured, stored)
         for reading in stored:
             waiting.pop(reading, None)
         return state
 
+    def _store_readings(self, db, measured, readings, *, only_good=False):
+        """Return the state of the agent after these readings.
+
+        With ``only_good``, raise if there is a low one, a clock that was corrected, or
+        something to record. If the power fails and good ones get lost, a sleeping
+        agent sleeps for longer. So nobody has to wait until the disk has them, while
+        the facts for an action get old. They could also have shown that the clock was
+        ahead, but for that the program stores its latest time every few seconds.
+        """
+        memory = self._memory(db, measured.agent)
+        before = memory.state()
+        if before is not None and is_behind(self._now() // 1000, before):
+            # The clock never goes back by itself, so an operator corrected it.
+            # Nobody knows what the readings from that future were worth.
+            if only_good:
+                raise _Matters
+            memory.restart(measured.at)
+        for reading in readings:
+            memory.add(reading)
+        state = memory.state(measured.at)
+        noted = self._note(db, measured, state)
+        if only_good and (noted or not all(reading.good for reading in readings)):
+            raise _Matters
+        return state
+
     def _note(self, db, measured, state):
-        """Tell the Flight Recorder about another tier, or a large change."""
+        """Tell the Flight Recorder about another tier, or a large change.
+
+        Return whether anything was written.
+        """
         agent, at, trust = measured.agent, measured.at, measured.trust
         if trust is None or state is None:
-            return
+            return False
         tier = "hibernation" if state.hibernating else classify_trust_tier(trust)
         known = db.execute(
             "SELECT tier, since, trust FROM noted_scores WHERE agent_id = ?", (agent,)
@@ -167,7 +194,7 @@ class Measuring:
         if known is not None:
             former, since, before = known
             if tier == former and abs(trust - before) < _LARGE_CHANGE:
-                return
+                return False
             change = {
                 "e_trust_before": before,
                 "e_trust_after": trust,
@@ -191,6 +218,7 @@ class Measuring:
             "INSERT OR REPLACE INTO noted_scores VALUES (?, ?, ?, ?)",
             (agent, tier, since, trust),
         )
+        return True
 
     def _record(self, db, measured, kind, content):
         at = measured.evidence.taken_at

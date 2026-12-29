@@ -7,6 +7,7 @@ confirmed is known to every action that is done later.
 
 import asyncio
 import logging
+from contextlib import suppress
 
 from ..common.client import CallFailed
 from ..common.clock import steady
@@ -167,11 +168,14 @@ class Gate:
                 stops = self._stops_for(case.attempt.agent)
                 asked_at = self._steady()
                 facts = await self._ask_facts(case.attempt)
+                waited = self._steady() - asked_at
                 if facts is None:
                     refused = case.refuse("PROOF_UNKNOWN", proof_is_invalid=True)
                     return await self._refuse(case, refused)
                 try:
-                    return await _to_its_end(self._settle, case, facts, stops, asked_at)
+                    return await _to_its_end(
+                        *(self._settle, case, facts, stops, asked_at, waited)
+                    )
                 except _TooOld:
                     continue
         except _NoAnswer as error:
@@ -222,9 +226,16 @@ class Gate:
         if refused is None:
             # Only of a proof that is right, or anybody could fill the memory.
             self._behind[case.attempt.proof_id] = behind
+            # If this fails, the signature is made later, and that says why.
+            with suppress(Exception), self._store.read() as db:
+                case.sign_ahead(
+                    KeyInside(self._keys, db),
+                    now=reading.time,
+                    clock_healthy=reading.healthy,
+                )
         return refused
 
-    def _settle(self, case, facts, stops, asked_at):
+    def _settle(self, case, facts, stops, asked_at, waited):
         """Decide, do the action if that is permitted, and record it, all at once.
 
         A refusal counts even if the facts for it are older. It permits nothing.
@@ -249,7 +260,14 @@ class Gate:
             # To sign took time as well.
             decision, reading = self._look_again(case, decision)
             if decision.reason == VALID:
-                if self._steady() - asked_at > _FRESH_SECONDS:
+                age = self._steady() - asked_at
+                if age > _FRESH_SECONDS:
+                    # If it is always so slow, nothing can be permitted.
+                    _LOG.warning(
+                        "the facts for a decision were %.1f ms old, and may be %d. "
+                        "The Oracle took %.1f of them",
+                        *(each * 1000 for each in (age, _FRESH_SECONDS, waited)),
+                    )
                     raise _TooOld
                 write_report(
                     db,

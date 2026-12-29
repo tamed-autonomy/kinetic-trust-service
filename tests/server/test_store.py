@@ -9,6 +9,7 @@ import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 from kinetic_trust_service.server.common.files import FileRefused
 from kinetic_trust_service.server.common.store import Store, StoreRefused
@@ -236,6 +237,46 @@ class Transactions(StoreCase):
             self.assertEqual(db.execute("PRAGMA fullfsync").fetchone(), (1,))
             self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone(), (1,))
             self.assertEqual(db.execute("PRAGMA secure_delete").fetchone(), (1,))
+
+    def test_a_write_that_does_not_wait_for_the_disk(self):
+        """Only this one. The next write waits again, whatever happened."""
+        for error in (None, ValueError):
+            with self.subTest(error=error):
+                try:
+                    with self.store.write(wait=False) as db:
+                        found = db.execute("PRAGMA synchronous").fetchone()
+                        db.execute("INSERT INTO note VALUES ('quick')")
+                        if error:
+                            raise error
+                except ValueError:
+                    pass
+                self.assertEqual(found, (1,))
+                self.test_every_write_reaches_the_disk()
+        with self.store.read() as db:
+            count = "SELECT count(*) FROM note WHERE text = 'quick'"
+            self.assertEqual(db.execute(count).fetchone(), (1,))
+
+    def test_no_other_write_has_the_setting_of_one_that_does_not_wait(self):
+        """Whoever has the lock next, or still has it, waits for the disk."""
+        real, found = self.store._lock, []
+
+        def note():
+            query = "PRAGMA synchronous"
+            found.append(self.store._db.execute(query).fetchone()[0])
+
+        class Watched:
+            def __enter__(self):
+                note()
+                return real.__enter__()
+
+            def __exit__(self, *error):
+                note()
+                return real.__exit__(*error)
+
+        with patch.object(self.store, "_lock", Watched()):
+            with self.store.write(wait=False) as db:
+                db.execute("INSERT INTO note VALUES ('quick')")
+        self.assertEqual(found, [2, 2])
 
     def test_deleted_content_leaves_the_disk(self):
         """The log beside the file would keep it until somebody writes much more."""

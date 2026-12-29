@@ -1,6 +1,9 @@
 """Every score of an agent, and what follows from it."""
 
 import unittest
+from contextlib import contextmanager
+from dataclasses import replace
+from unittest.mock import patch
 
 from .issuing import IssuingCase
 from .oracle import AGENT, OPERATOR, OTHER
@@ -14,6 +17,13 @@ class MeasuringCase(IssuingCase):
     def take(self, *, accepted=True, start=True, **more):
         measured = self.measuring.measure(AGENT, REPORT, request_id="r-1")
         return self.measuring.keep(measured, accepted=accepted, start=start, **more)
+
+    def set_back(self, seconds):
+        """The operator corrects a clock that was ahead."""
+        self.now -= seconds * 1000
+        self.open()
+        self.report()
+        self.answer()
 
     def kinds(self, kind):
         return [
@@ -103,13 +113,6 @@ class Sleeping(MeasuringCase):
         self.pass_time(1)
         self.assertFalse(self.take().hibernating)
 
-    def set_back(self, seconds):
-        """The operator corrects a clock that was ahead."""
-        self.now -= seconds * 1000
-        self.open()
-        self.report()
-        self.answer()
-
     def test_readings_from_a_wrong_future_are_forgotten(self):
         """Nobody can say what they were worth, so the agent starts asleep."""
         self.pass_time(1000)
@@ -148,6 +151,94 @@ class Sleeping(MeasuringCase):
 
     def test_a_stranger_has_no_score(self):
         self.assertIsNone(self.measuring.measure(OTHER, REPORT, request_id="r-1"))
+
+
+class Waiting(MeasuringCase):
+    """Facts count only for a moment, and to wait for the disk takes long."""
+
+    def waited(self, **more):
+        """Take a reading, and tell whether what is stored now is on the disk."""
+        real, waits = self.store.write, []
+
+        @contextmanager
+        def write(*, wait=True):
+            with real(wait=wait) as db:
+                yield db
+            waits.append(wait)
+
+        with patch.object(self.store, "write", write):
+            self.take(**more)
+        (wait,) = waits
+        return wait
+
+    def test_a_good_score_does_not_wait_unless_something_changes(self):
+        """If the power fails then, a sleeping agent sleeps for longer."""
+        self.assertTrue(self.waited())
+        self.pass_time(1)
+        self.assertFalse(self.waited())
+        self.assertFalse(self.waited(accepted=False))
+        self.pass_time(1, **CRISIS)
+        self.assertTrue(self.waited())
+        self.pass_time(1)
+        # So large a change is recorded.
+        self.assertTrue(self.waited())
+        for _ in range(6):
+            self.pass_time(10)
+            self.assertFalse(self.waited())
+        self.pass_time(10)
+        # Now it wakes up.
+        self.assertTrue(self.waited())
+        self.assertFalse(self.waited())
+        self.assertEqual(self.measuring.state(AGENT).read_at, self.now // 1000)
+
+    def test_a_low_score_that_was_not_stored_makes_a_good_one_wait(self):
+        self.take()
+        self.pass_time(1, **CRISIS)
+        self.take()
+        self.pass_time(1)
+        self.take()
+        self.pass_time(1, **CRISIS)
+        with patch.object(self.store, "write", side_effect=OSError("the disk is full")):
+            with self.assertRaises(OSError):
+                self.take()
+        self.pass_time(1)
+        self.assertTrue(self.waited())
+        self.assertFalse(self.waited())
+        state = self.measuring.state(AGENT)
+        self.assertEqual(state.recovering_since, self.now // 1000)
+
+    def test_a_correction_of_the_clock_waits(self):
+        """It takes the recovery from a sleeping agent."""
+        self.take()
+        self.pass_time(1, **CRISIS)
+        self.take()
+        for _ in range(4):
+            self.pass_time(10)
+            self.take()
+        self.assertFalse(self.waited())
+        self.set_back(20)
+        self.assertTrue(self.waited())
+        self.assertFalse(self.waited())
+        state = self.measuring.state(AGENT)
+        self.assertEqual(state.recovering_since, self.now // 1000)
+
+    def test_a_record_waits(self):
+        self.take()
+        self.pass_time(1, anomaly=100)
+        self.assertTrue(self.waited())
+        self.assertEqual(len(self.kinds("trust_score_change")), 1)
+
+    def test_a_score_that_says_nothing_waits(self):
+        self.take()
+        self.pass_time(1)
+        with patch.object(self.measuring, "measure", self.refused):
+            self.assertTrue(self.waited())
+
+    def refused(self, agent, action, *, request_id):
+        measured = type(self.measuring).measure(
+            self.measuring, agent, action, request_id=request_id
+        )
+        return replace(measured, trust=None, soul_clear=None)
 
 
 class Noting(MeasuringCase):

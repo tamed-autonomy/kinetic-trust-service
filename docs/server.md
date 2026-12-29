@@ -657,6 +657,11 @@ An agent falls into Hibernation with one score below 22. It wakes up after a min
 scores of 24 or more, with a new one every 10 seconds at least. So it has to go on
 asking. This survives a restart of the Oracle.
 
+A low score is on the disk before anybody gets an answer, and so is every score that
+changes something else. A good one is written without that wait, because the facts for an
+action count for a tenth of a second only. If the power fails in the next few seconds, it
+can get lost. Then a sleeping agent sleeps for longer.
+
 **An agent that does not ask is not measured.** If it is silent during a crisis, it
 does not fall into Hibernation. Its next proof is measured with the readings of that
 moment, so no proof says more than the zone allows.
@@ -761,8 +766,12 @@ It decides one request after the other, and takes 200 in 10 seconds from one age
    are looked at again, right before the action is done.
 
 The facts count for a tenth of a second from the moment of the question, and the action
-has to begin in that time. If that fails three times, the answer is 503. A
-[stop](#when-something-is-taken-away) ends all facts at once. If the Oracle confirms
+has to begin in that time. If that fails three times, the answer is 503. **So the
+computer has to be fast enough.** If it is not, or if it has too much other work, nothing
+is permitted. The log of the enforcement point then says how old the facts were, and how
+much of that the Oracle took.
+
+A [stop](#when-something-is-taken-away) ends all facts at once. If the Oracle confirms
 `complete`, every action that was let through before is done, and later ones know.
 
 The report, the end of the request ID and the record of the decision are one
@@ -806,7 +815,7 @@ sovereignty constraint there is also `X-KTP-Veto-Type`.
 | 403 `TRUST_INSUFFICIENT` | The trust of now is too low for this risk |
 | 403 `TIER_RESTRICTION` | The agent hibernates, or its tier does not permit this |
 | 403 `POLICY_VIOLATION` | Anything else, such as an action that nobody declared, a breach, no readiness test, or a request ID that was used |
-| 503 `ORACLE_UNAVAILABLE` | The Oracle does not answer, or not soon enough |
+| 503 `ORACLE_UNAVAILABLE` | The Oracle does not answer, or its facts got too old three times before the action could begin |
 
 The agent does not hear the exact reason. The Flight Recorder has it, together with what
 the decision rests on: the geometry, the readings, the answers of the frameworks, the
@@ -830,8 +839,8 @@ answers 503 and records nothing, because then it cannot.
 ### What it cannot do yet
 
 - **Fast decisions.** KTP-ENFORCE names 15 milliseconds as a target. On one Mac, a
-  request takes about 100, of which the facts are 30. The history of an agent makes
-  most of that: the measured one has 500 acts.
+  request takes about 40, of which the facts are 14. The measured agent has a history
+  of 500 acts, which is the longest that the Oracle takes.
 - **Stop work that has begun.** An action here is one short write.
 - **Supervision.** An action that needs a person is refused.
 - **Sign a refusal with the facts of now.** Library makes a geometry only of the
