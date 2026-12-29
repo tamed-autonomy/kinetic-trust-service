@@ -4,9 +4,9 @@ This is a guide to `kinetic_trust_service.server`. It will become three programs
 on one computer: the Oracle, the enforcement point and the Flight Recorder. Each
 will have its own files and its own system user.
 
-**So far** there are the zone's certificates, the `ktp-admin` command and the HTTPS
-server that all three programs will share. No program exists yet, so nothing here
-protects anything. Do not use it in production.
+**So far** there is what all three programs will share: certificates, the signed
+zone declaration, the HTTPS server, the database file and the trusted clock. No
+program exists yet, so nothing here protects anything. Do not use it in production.
 
 It runs on Linux and macOS. Install it with its extra packages:
 
@@ -22,9 +22,33 @@ The operator makes the zone once. The directory must not exist yet.
 ktp-admin zone create /srv/ktp/zone --zone zone:example
 ```
 
-`authority.pem` and `revoked.pem` in that directory are for every program. The rest
-is in `private`: the authority's encrypted key and a copy of each certificate.
-Only the passphrase opens the key, and nobody can recover it.
+`authority.pem`, `revoked.pem` and `operator.pem` in that directory are for every
+program. The rest is in `private`: the encrypted keys of the authority and of the
+operator, and a copy of each certificate. Only the passphrase opens the keys, and
+nobody can recover it.
+
+## Declare what holds in the zone
+
+One signed file tells every program what the operator decided.
+
+```bash
+ktp-admin declaration draft /srv/ktp/zone > draft.json
+ktp-admin declaration sign /srv/ktp/zone draft.json
+```
+
+`draft` prints the next version: the first one with default values, or the present
+one with a higher number. Edit it before you sign it.
+
+| Member | Content |
+|---|---|
+| `zone`, `version`, `authority` | The zone, a number that must rise, and the digest of the authority's key |
+| `programs` | For each program its name, the address it listens on, its host name and its port |
+| `time_servers` | Host and port of each time server. The list can be empty. |
+| `limits` | Connections, and requests in a second, that one caller may use |
+
+Restart the programs after signing. A program refuses a declaration that is older
+than the one it used last, or that has another content under the same number. Every
+reply names the declaration in `X-KTP-Declaration`.
 
 ## Give a component its certificate
 
@@ -58,6 +82,33 @@ need a `--host`. An agent needs its KTP identifier in `--agent-id`.
 
 These are the fields of KTP-TRANSPORT, with one restriction that this package
 adds: an agent's certificate cannot belong to a server.
+
+## What each program keeps
+
+A program has a directory that only its own system user can open: `secret`,
+`tls.key`, `tls.pem` and `state.db`. The database belongs to one program with one
+name. It remembers the operator, and the highest number of the declaration, of the
+list of revoked certificates and of the clock that the program has seen.
+
+- A program does not start if a file is missing, damaged or open to other users. It
+  never makes a new database by itself, because an empty one would have forgotten
+  everything.
+- Only one program can use a database at a time.
+- A program refuses a zone whose operator's key has changed. There is no way yet to
+  change that key.
+
+**The clock.** A program trusts the computer's clock while it keeps step with the
+steady clock and does not run behind the newest time that the program has stored. If
+the zone declares time servers, most of those that answer must agree with it to a
+second. They are asked every five minutes. After an hour without an answer, the
+clock is no longer trusted. The answers are not signed, so a network attacker can
+stop a program this way. Without time servers, nobody notices a clock that is wrong
+from the start. These numbers are this package's choice.
+
+**Two pages.** `GET /v1/health` is for everyone in the zone. It answers 200, or 503
+when the program cannot work. `GET /v1/status` is for operators and auditors, and
+names the problems. KTP-TRANSPORT also shows `mesh_status` on the health page. It is
+left out, because one Oracle is no mesh.
 
 ## Revoke and renew
 

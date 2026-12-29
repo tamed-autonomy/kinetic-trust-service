@@ -1,6 +1,7 @@
 """The operator's command."""
 
 import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,10 @@ from cryptography import x509
 
 from kinetic_trust_service.server.admin import main
 from kinetic_trust_service.server.common.certificates import Identity, Revocations
+from kinetic_trust_service.server.common.declaration import (
+    load_declaration,
+    read_operator_key,
+)
 from kinetic_trust_service.server.common.files import write_private
 
 from .zone import AGENT, PASSPHRASE, ZONE
@@ -182,6 +187,46 @@ class Admin(unittest.TestCase):
         )  # fmt: skip
         self.assertEqual((home / "tls.pem").read_bytes(), before)
         self.assertEqual(len(list(issued.iterdir())), 1)
+
+    def test_a_declaration_is_drafted_and_signed(self):
+        self.do("zone", "create", self.zone, "--zone", ZONE)
+        draft = self.home / "draft.json"
+        draft.write_text(self.do("declaration", "draft", self.zone, answers=()))
+        body = json.loads(draft.read_text())
+        self.assertEqual((body["zone"], body["version"]), (ZONE, 1))
+        self.do("declaration", "sign", self.zone, draft, answers=(PASSPHRASE,))
+        key, _ = read_operator_key(self.zone)
+        path = self.zone / "declaration.json"
+        self.assertEqual(load_declaration(path.read_bytes(), key).body, body)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+        # The next draft starts from what counts now.
+        body["limits"]["requests"] = 50
+        body["version"] = 2
+        draft.write_text(json.dumps(body))
+        self.do("declaration", "sign", self.zone, draft, answers=(PASSPHRASE,))
+        again = json.loads(self.do("declaration", "draft", self.zone, answers=()))
+        self.assertEqual(again, {**body, "version": 3})
+
+    def test_a_wrong_declaration_is_not_signed(self):
+        self.do("zone", "create", self.zone, "--zone", ZONE)
+        draft = self.home / "draft.json"
+        body = json.loads(self.do("declaration", "draft", self.zone, answers=()))
+        words = ("declaration", "sign", self.zone, draft)
+        draft.write_text(json.dumps(body))
+        self.do(*words, answers=(PASSPHRASE,))
+        before = (self.zone / "declaration.json").read_bytes()
+        for change, text in (
+            ({}, "version"),
+            ({"version": 2, "zone": "zone:other"}, "zone"),
+            ({"version": 2, "authority": "sha256:" + "0" * 64}, "authority"),
+            ({"version": 2, "limits": {}}, "limits"),
+        ):
+            draft.write_text(json.dumps({**body, **change}))
+            with self.subTest(change=change):
+                self.refused(text, *words, answers=(PASSPHRASE,))
+        draft.write_text("no json")
+        self.refused("draft.json", *words, answers=(PASSPHRASE,))
+        self.assertEqual((self.zone / "declaration.json").read_bytes(), before)
 
     def test_it_runs_as_a_program(self):
         done = subprocess.run(

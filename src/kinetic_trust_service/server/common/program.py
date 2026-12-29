@@ -1,0 +1,226 @@
+"""What every program does when it starts, while it runs and when it stops.
+
+A program has a directory of its own, which only its system user can open:
+``secret``, ``tls.key``, ``tls.pem`` and ``state.db``. It reads the zone's public
+files from the operator's directory: ``authority.pem``, ``revoked.pem``,
+``operator.pem`` and ``declaration.json``.
+"""
+
+import asyncio
+import time
+from datetime import UTC, datetime
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+
+from .certificates import (
+    SERVERS,
+    Identity,
+    Revocations,
+    check_component,
+    component_id,
+    create_request,
+    read_authority,
+)
+from .clock import TrustedClock, ask_time_server
+from .declaration import load_declaration, read_operator_key
+from .files import FileRefused, read_public, write_public
+from .sealed import create_secret, load_secret
+from .store import Store
+from .web import Limits, Route, Server, json_response
+
+__all__ = ["Program", "ProgramRefused", "create_program"]
+
+_LOOK_EVERY = 5
+
+try:
+    _VERSION = version("kinetic-trust-service")
+except PackageNotFoundError:  # run from a checkout
+    _VERSION = "unknown"
+
+
+class ProgramRefused(Exception):
+    """This program is not the one that the zone declares."""
+
+
+def create_program(directory, zone_directory, *, kind, name, upgrades, passphrase=None):
+    """Make the files of a new program, and a request for its certificate.
+
+    Its database remembers who the operator is, so that nobody can take the zone
+    over by exchanging the operator's files.
+    """
+    check_component(kind, name, kinds=SERVERS)
+    zone, _ = read_authority(zone_directory / "authority.pem")
+    _, operator = read_operator_key(zone_directory)
+    directory = Path(directory)
+    try:
+        directory.mkdir(mode=0o700)
+    except FileExistsError:
+        raise FileRefused(f"{directory}: this directory exists already") from None
+    create_secret(directory / "secret", passphrase)
+    secret = load_secret(directory / "secret", lambda: passphrase)
+    write_public(directory / "tls.csr", create_request(directory / "tls.key", secret))
+    owner = component_id(kind, zone, name)
+    Store.create(directory / "state.db", owner=owner, upgrades=upgrades)
+    store = Store(directory / "state.db", owner=owner, upgrades=upgrades)
+    store.raise_floor("operator", 1, operator)
+    store.close()
+
+
+class Program:
+    """One running program: its identity, declaration, database and clock.
+
+    Whatever is missing, damaged, older than before or meant for another program
+    keeps it from starting. ``checks`` are functions that return a problem or None.
+    """
+
+    def __init__(self, directory, zone_directory, *, kind, upgrades, ask):
+        directory, zone_directory = Path(directory), Path(zone_directory)
+        key, operator = read_operator_key(zone_directory)
+        raw = read_public(zone_directory / "declaration.json")
+        self.declaration = load_declaration(raw, key)
+        self._address = self.declaration.program(kind)
+        body = self.declaration.body
+        found = read_authority(zone_directory / "authority.pem")
+        if found != (body["zone"], body["authority"]):
+            raise ProgramRefused("the declaration names another certificate authority")
+        self.identity = Identity(
+            zone=body["zone"],
+            certificate=directory / "tls.pem",
+            key=directory / "tls.key",
+            secret=load_secret(directory / "secret", ask),
+            authority=zone_directory / "authority.pem",
+            revoked=zone_directory / "revoked.pem",
+        )
+        # This also shows that the key and the certificate belong together.
+        self.identity.context(server=True)
+        self.ktp_id = self.identity.caller().ktp_id
+        declared = component_id(kind, body["zone"], self._address["name"])
+        if self.ktp_id != declared:
+            raise ProgramRefused(f"this is {self.ktp_id}, but declared is {declared}")
+        self.store = Store(directory / "state.db", owner=self.ktp_id, upgrades=upgrades)
+        try:
+            if self.store.floor("operator") != (1, operator):
+                raise ProgramRefused("the zone has another operator than before")
+            self.declaration.check_floor(self.store.floor("declaration"))
+            self.store.raise_floor(
+                "declaration", self.declaration.version, self.declaration.digest
+            )
+            self.revocations = Revocations(
+                self.identity.revoked,
+                self.identity.authority,
+                floor=self.store.floor("revocations")[0],
+            )
+            self.clock = TrustedClock(
+                body["time_servers"],
+                floor=self.store.floor("clock")[0],
+                ask=ask_time_server,
+            )
+        except BaseException:
+            self.close()
+            raise
+        self.checks = [
+            lambda: None if self.clock.read().healthy else "the clock is not trusted"
+        ]
+        self.port = None
+        self._limits = Limits(**body["limits"])
+        self._started = time.monotonic()
+
+    def problems(self):
+        """Say what keeps this program from doing its work."""
+        return [problem for check in self.checks if (problem := check()) is not None]
+
+    async def run(self, routes, stop):
+        """Serve until ``stop`` is set, or until the program cannot go on."""
+        headers = {"X-KTP-Declaration": self.declaration.tag}
+        if self.identity.caller().kind == "oracle":
+            headers["X-KTP-Oracle-ID"] = self.ktp_id
+        server = Server(
+            [
+                Route("GET", "/v1/health", self._health),
+                Route(
+                    "GET",
+                    "/v1/status",
+                    self._status,
+                    callers=frozenset({"operator", "auditor"}),
+                ),
+                *routes,
+            ],
+            identity=self.identity,
+            revocations=self.revocations,
+            limits=self._limits,
+            headers=headers,
+            now=self._latest_time,
+        )
+        await server.start(self._address["listen"], self._address["port"])
+        self.port = server.port
+        looking = asyncio.create_task(self._look())
+        stopping = asyncio.create_task(stop.wait())
+        try:
+            await asyncio.wait({looking, stopping}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stopping.cancel()
+            await server.stop()
+            self.port = None
+            if not looking.done():
+                looking.cancel()
+                await asyncio.wait({looking})
+        if not looking.cancelled():
+            looking.result()
+        self._remember()
+
+    def _latest_time(self):
+        """A clock that was set back must not make a certificate valid again."""
+        return max(self.clock.read().time, self.clock.latest)
+
+    async def _look(self):
+        """Ask the time servers when it is time, and store what must not go back."""
+        while True:
+            if self.clock.due:
+                await self.clock.check()
+            self.clock.read()
+            await asyncio.to_thread(self._remember)
+            await asyncio.sleep(_LOOK_EVERY)
+
+    def _remember(self):
+        self.store.raise_floor("clock", self.clock.latest)
+        self.store.raise_floor("revocations", self.revocations.number)
+
+    def close(self):
+        self.store.close()
+
+    def _names(self):
+        names = {"component_id": self.ktp_id, "zone_id": self.declaration.zone}
+        if self.identity.caller().kind == "oracle":
+            names["oracle_id"] = self.ktp_id
+        return names
+
+    async def _health(self, request):
+        healthy = not self.problems()
+        now = datetime.fromtimestamp(self.clock.read().time, UTC)
+        return json_response(
+            {
+                **self._names(),
+                "status": "healthy" if healthy else "unhealthy",
+                "timestamp": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            },
+            200 if healthy else 503,
+        )
+
+    async def _status(self, request):
+        return json_response(
+            {
+                **self._names(),
+                "version": _VERSION,
+                "uptime_seconds": int(time.monotonic() - self._started),
+                "declaration": {
+                    "version": self.declaration.version,
+                    "digest": self.declaration.digest,
+                },
+                "time_servers": {
+                    "declared": len(self.declaration.body["time_servers"]),
+                    "checked": self.clock.checked,
+                },
+                "revoked_certificates_list": self.revocations.number,
+                "problems": self.problems(),
+            }
+        )
