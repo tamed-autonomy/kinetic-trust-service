@@ -6,6 +6,7 @@ from base64 import urlsafe_b64decode, urlsafe_b64encode
 
 import rfc8785
 
+from kinetic_trust_service.server.common.records import new_name, pack_record
 from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.server.recorder.chain import CHAIN_TABLES, Chain
 from kinetic_trust_service.server.recorder.signatures import ANNOUNCED
@@ -279,6 +280,54 @@ class Wrong(SignedCase):
                 self.send()
                 self.deliver(lambda r, m={name: value}: self.altered(r, **m))
                 self.assertSignatures(0, problem="DG_CARRIER_KEY")
+
+    def test_a_key_that_signs_something_else(self):
+        self.send()
+        key, decision = self.sent()
+        content = {**key["content"], "purpose": "trust-proof"}
+        self.store_record({**key, "content": content})
+        self.store_record(decision)
+        self.assertSignatures(0, unchecked=1)
+
+    def test_nobody_replaces_a_key_under_its_name(self):
+        self.send()
+        key, decision = self.sent()
+        other = {**key["content"], "public_key": self.other_key()}
+        name = new_name("system_event")
+        self.store_record(key)
+        self.store_record({**key, "record_id": name, "content": other})
+        self.store_record(decision)
+        self.assertSignatures(1)
+
+    def other_key(self):
+        self.pep_keys.rotate(GEOMETRY, by=OPERATOR)
+        return self.pep_keys.current(GEOMETRY).jwk
+
+    def test_a_key_stays_given_up(self):
+        """It was replaced, and only later revoked. In between it signed nothing."""
+        self.send()
+        self.pass_time(1)
+        kid = self.pep_keys.current(GEOMETRY).kid
+        self.pep_keys.rotate(GEOMETRY, by=OPERATOR)
+        self.pep_keys.revoke(kid, "key_compromise", by=OPERATOR)
+        created, decision, *more, revoked = self.sent()
+        self.assertEqual(revoked["content"]["event"], "key_revoked")
+        for record in (created, *more, decision, revoked):
+            self.store_record(record)
+        self.assertSignatures(0, problem="DG_CARRIER_KEY")
+
+    def test_a_key_that_somebody_changed_in_the_file(self):
+        """The record of the key can lie outside the part that is checked."""
+        self.send()
+        key, decision = self.sent()
+        self.store_record(key)
+        self.store_record(decision)
+        _, raw = pack_record({**key, "reason": "Something else"})
+        with self.recorder_store.write() as db:
+            db.execute("UPDATE contents SET raw = ? WHERE position = 1", (raw,))
+        name = decision["record_id"]
+        found = self.signatures(name, name)
+        self.assertEqual((found.checked, found.unchecked), (0, 1))
 
     def test_a_key_whose_record_is_gone(self):
         self.send()

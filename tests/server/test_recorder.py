@@ -15,6 +15,8 @@ from kinetic_trust_service.server.common.records import (
     write_time,
 )
 from kinetic_trust_service.server.recorder.app import UPGRADES, Recorder
+from kinetic_trust_service.server.recorder.chain import Report
+from kinetic_trust_service.server.recorder.signatures import SignatureReport
 
 from .test_program import MODULE, ProgramCase
 from .test_records import decision
@@ -453,6 +455,18 @@ class Reading(RecorderCase):
         self.assertEqual(
             [found[f"signatures_{name}"] for name in ("checked", "unchecked")], [0, 1]
         )
+
+    async def test_every_signature_has_to_be_checked(self):
+        await self.begin()
+        first = (await self.post()).json()["record_id"]
+        for checked, unchecked, valid in ((2, 0, True), (2, 1, None), (0, 0, None)):
+            with self.subTest(checked=checked, unchecked=unchecked):
+                report = Report(3, None, 0, SignatureReport(checked, unchecked, None))
+                more = {"return_value": report}
+                with patch.object(self.recorder.chain, "verify", **more):
+                    found = (await self.check(first, first)).json()
+                self.assertIs(found["signatures_valid"], valid)
+                self.assertIs(found["verified"], not unchecked)
 
     async def test_a_broken_chain_stops_the_recorder(self):
         """KTP-AUDIT: preserve the evidence, and do not try to fix the chain."""
