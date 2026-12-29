@@ -340,6 +340,9 @@ class Checked(unittest.TestCase):
             (f"{action}/resource", None),
             (f"{action}/parameters", []),
             (f"{action}/parameter_range", 5),
+            (f"{action}/parameter_range", 0),
+            (f"{action}/parameter_range", ""),
+            (f"{action}/parameter_range", {}),
             (f"{action}/parameter_range", {**RANGE, "version": "parameter-range-v2"}),
             (f"{action}/parameter_range", {**RANGE, "parameters": {}}),
             (f"{action}/class", "Write"),
@@ -458,7 +461,7 @@ class Checked(unittest.TestCase):
                 with self.subTest(names=names, ranged=second is other):
                     each = {**rules["actions"], names[-1]: second}
                     changed = {**rules, "actions": {n: each[n] for n in names}}
-                    with self.assertRaisesRegex(DeclarationRefused, "same request"):
+                    with self.assertRaisesRegex(DeclarationRefused, "has a range"):
                         ZoneRules(body(changed))
         # Two addresses can have the same range.
         other["path"] = "/reports/2027"

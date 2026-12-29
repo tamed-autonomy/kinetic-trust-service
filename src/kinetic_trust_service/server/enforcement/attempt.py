@@ -1,8 +1,8 @@
 """What a request asks for, before anybody knows whether it may.
 
 The caller's certificate says who asks. The method, the path and the body say what for,
-and an action counts only if the operator declared exactly that. So no other spelling
-of a path can reach the data.
+and an action counts only if the operator declared exactly that, or a range around the
+body. So no other spelling of a path can reach the data.
 """
 
 import base64

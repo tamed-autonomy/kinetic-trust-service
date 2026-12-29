@@ -56,19 +56,19 @@ def _one_of(value, values, where):
 
 def _question(action):
     """Return the digest of everything about an action that an answer depends on."""
-    return digest(
-        {
-            "method": action.method,
-            "path": action.path,
-            "resource": action.resource,
-            "parameters": json.loads(action.parameters),
-            "parameter_range": action.tested["parameter_range"],
-            "class": action.action_class,
-            "demand": action.demand,
-            "limits": action.limits,
-            "affected_outside": list(action.affected_outside),
-        }
-    )
+    question = {
+        "method": action.method,
+        "path": action.path,
+        "resource": action.resource,
+        "parameters": json.loads(action.parameters),
+        "class": action.action_class,
+        "demand": action.demand,
+        "limits": action.limits,
+        "affected_outside": list(action.affected_outside),
+    }
+    if action.parameter_range is not None:
+        question["parameter_range"] = action.tested["parameter_range"]
+    return digest(question)
 
 
 def _read_constraint(state, value):
@@ -192,6 +192,11 @@ class Soul:
             for operation in self._actions
             if (framework, operation) not in known
         ]
+
+    def request(self, operation):
+        """Return what an agent sends for this action, for those who are asked."""
+        names = ("method", "path", "parameters", "parameter_range")
+        return {name: self._actions[operation].tested[name] for name in names}
 
     def known(self, db, operation):
         """Return the answers about one action, in the form of ``Evidence``."""

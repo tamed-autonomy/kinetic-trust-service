@@ -124,7 +124,9 @@ class Ordering(AssessmentCase):
         self.refused(400, "every key of assessor-1 has ended", self.order)
 
     def test_an_order_is_recorded(self):
+        """The scope names the content by its digest. A record holds none of it."""
         order = self.order()
+        del order["tested"]
         record = self.records()[-1]
         self.assertEqual((record["agent_id"], record["action"]), (AGENT, REPORT))
         self.assertEqual(
@@ -271,6 +273,8 @@ class Entering(AssessmentCase):
             self.enter(self.sign(order))
         self.assertEqual(tested["parameter_range"], RANGE)
         wider = {**RANGE, "parameters": {**RANGE["parameters"], "more": 1}}
+        with self.assertRaisesRegex(AssessmentRefused, "subject"):
+            self.sign({**order, "subject": [AGENT]})
         for other in (None, wider, 5):
             with (
                 self.subTest(range=other),

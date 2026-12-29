@@ -93,7 +93,9 @@ that it is independent.
 **Actions.** An action is one method, one path and one content, and nothing else is
 the same action. The method is `PATCH`, `POST` or `PUT`. The paths `/v1/…` and
 `/.well-known/…` belong to the programs. `class` and `demand` say how risky it is, and
-`limits.max_bytes` how large the content of a request can be.
+`limits.max_bytes` how large the content of a request can be. What counts is its
+canonical JSON, without the spaces around it. A line feed counts two there, and a letter
+beyond ASCII two to four.
 
 **Free text.** One content means that every other text is another action with another
 readiness test. With `parameter_range`, an action takes any content inside of the
@@ -116,6 +118,11 @@ may write:
 ```
 
 - `parameters` is then one example, and has to be inside too.
+- Three characters with a hyphen in the middle are a first and a last one, with all
+  between them. So `" -."` is not a space, a hyphen and a dot, but everything from the
+  space to the dot, `$` and `&` too.
+- `limits.max_bytes` has to be large enough. The draft allows 1000, and 500 line feeds
+  need 1011 here.
 - **One readiness test, one answer of each framework and one `demand` hold for all of
   it.** So they have to be right for the worst text that these characters allow. Nothing
   here reads a text before it is written.
@@ -593,6 +600,9 @@ is silent. If a signal has no reading at all, nobody gets a Trust Proof.
 
 Until each framework of the rules has answered about an action, nobody can do it.
 
+`ktp-admin soul list` shows which answers are missing, and what an agent could send. Give
+that to whoever answers for the framework, and enter the answer:
+
 ```bash
 ktp-admin soul answer /srv/ktp/zone --as ~/ktp-operator \
   FRAMEWORK OPERATION clear --until 2027-02-01 --reason 'Who answered, and how'
@@ -645,8 +655,11 @@ Oracle uses, or the test proves nothing.
    ktp-admin assessment sign order.json --key assessor.key --out signed.json \
      --check rollback 2027-01-15T08:00:00Z rollback.log
    ```
-   This prints what the signature is about. Compare it with what was tested. Characters
-   beyond ASCII are printed as numbers, such as `\u0430`, because some look like others.
+   This prints what the signature will be about, and then asks for the passphrase.
+   Compare it with what was tested before you type that. Characters beyond ASCII are
+   printed as numbers, such as `\u0430`, because some look like others. For `A-Z` and
+   the like it says how many characters that means. With `--passphrase-file` nobody is
+   asked, so whoever writes that call has to look first.
 4. The operator enters it with `ktp-admin assessment enter`.
 
 A test counts once, for exactly this software, this action or its range, and these
@@ -773,7 +786,7 @@ bound to. Here it is so:
 |---|---|
 | `actor`, `subject` | The certificate of the caller, which has to be an agent |
 | `operation`, `resource`, `demand` | The declared action with this method and this path that has this content, or a range around it |
-| `parameters` | The content, exactly as it was sent |
+| `parameters` | The content that was sent, in its canonical form |
 | `request_id` | `X-KTP-Request-ID`, from 1 to 255 letters, digits, `.`, `_`, `~`, `:` or `-` |
 | `audience`, `replay_domain`, `classification_profile` | The declaration |
 

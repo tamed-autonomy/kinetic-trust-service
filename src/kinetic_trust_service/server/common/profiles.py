@@ -75,8 +75,14 @@ class ZoneRules:
             else:
                 self._ranged[address] = action
         # A range has its address for itself. So nobody has to compare two ranges.
-        shared = any(key[:2] in self._ranged for key in self._exact)
-        if shared or len(self._exact) + len(self._ranged) != len(self.actions):
+        addresses = [(action.method, action.path) for action in self.actions.values()]
+        for address, action in self._ranged.items():
+            if addresses.count(address) > 1:
+                raise DeclarationRefused(
+                    f"rules.actions.{action.operation}: has a range, so no other "
+                    "action can have the same method and path"
+                )
+        if len(self._exact) + len(self._ranged) != len(self.actions):
             raise DeclarationRefused("rules.actions: two of them mean the same request")
         try:
             self._compose(rules.body)
