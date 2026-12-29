@@ -684,8 +684,8 @@ of the request and the proof. The Oracle measures again and answers with the evi
 the state of the agent, whether the proof is revoked, the keys, and a signed decision
 about the readiness test. These facts count for that moment only.
 
-In the evidence, `agent` is null if the agent is still registered as it was for the
-proof. The enforcement point has its history from there already.
+In the evidence, `agent` is null if it is still the same as for the proof. The
+enforcement point has it from there already, with the whole history.
 
 ### When something is taken away
 
