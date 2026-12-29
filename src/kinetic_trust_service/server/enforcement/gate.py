@@ -229,6 +229,12 @@ class Gate:
         if refused is None:
             # Only of a proof that is right, or anybody could fill the memory.
             self._behind[case.attempt.proof_id] = behind
+            with self._store.read() as db:
+                case.sign_ahead(
+                    KeyInside(self._keys, db),
+                    now=reading.time,
+                    clock_healthy=reading.healthy,
+                )
         return refused
 
     def _settle(self, case, facts, stops, asked_at):
@@ -256,7 +262,13 @@ class Gate:
             # To sign took time as well.
             decision, reading = self._look_again(case, decision)
             if decision.reason == VALID:
-                if self._steady() - asked_at > _FRESH_SECONDS:
+                age = self._steady() - asked_at
+                if age > _FRESH_SECONDS:
+                    # A computer that is too slow for this can permit nothing.
+                    _LOG.warning(
+                        "the facts for a decision were %d ms old, and may be %d",
+                        *(round(age * 1000), round(_FRESH_SECONDS * 1000)),
+                    )
                     raise _TooOld
                 write_report(
                     db,

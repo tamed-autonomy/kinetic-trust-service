@@ -19,9 +19,11 @@ from kinetic_trust_library.v3.api import InstalledGeometryCarrierVerifier
 from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.common.clock import _STEADY
 from kinetic_trust_service.server.common.refusal import Refusal
+from kinetic_trust_service.server.enforcement import case as cases
 from kinetic_trust_service.server.enforcement import gate
 from kinetic_trust_service.server.enforcement.attempt import read_attempt
 from kinetic_trust_service.server.enforcement.case import Case
+from kinetic_trust_service.server.enforcement.signature import sign_geometry
 
 from .crashing import ENDED, MOMENTS
 from .enforcing import (
@@ -691,7 +693,12 @@ class Waiting(EnforcingCase):
 
     def test_facts_that_are_always_too_old(self):
         self.oracle.after = self.later(0.101)
-        answer, _ = self.denied("FACTS_TOO_OLD", *SILENT)
+        with self.assertLogs("kinetic_trust_service.server", "WARNING") as log:
+            self.denied("FACTS_TOO_OLD", *SILENT)
+        # An operator has to see that this computer is too slow, and by how much.
+        self.assertEqual(len(log.output), 3)
+        for line in log.output:
+            self.assertRegex(line, r"were 101 ms old, and may be 100\Z")
         self.assertEqual(self.oracle.asked, [EVIDENCE, FACTS, FACTS, FACTS])
         # Nothing was decided about this request.
         self.assertEqual(self.reserved(), [])
@@ -1105,6 +1112,49 @@ class Signing(EnforcingCase):
         self.assertEqual(self.send(request_id="request-2").status, 200)
         *_, record = self.decisions()
         self.check(record)
+
+    def slowly(self):
+        """Let each signature take longer than facts may be old."""
+
+        def slow(*arguments, **more):
+            self.steady += 0.2
+            return sign_geometry(*arguments, **more)
+
+        return unittest.mock.patch.object(cases, "sign_geometry", slow)
+
+    def test_the_signature_is_made_before_the_question(self):
+        """It takes long, and nothing in it depends on the facts."""
+        with self.slowly():
+            self.assertEqual(self.send().status, 200)
+        (record,) = self.decisions()
+        self.check(record)
+        self.assertEqual(self.steady, 0.2)
+
+    def test_a_decision_that_ends_sooner_is_signed_again(self):
+        """Its signature must not last longer, and takes its time once more."""
+        with self.slowly(), ending_sooner(3):
+            self.denied("FACTS_TOO_OLD", *SILENT)
+
+    def revoked_before_the_answer(self, revoke):
+        """What comes after a revocation does not have a signature of this key."""
+        self.pass_time(2)
+        self.oracle.after = lambda what: what == FACTS and revoke()
+        with self.assertLogs("kinetic_trust_service.server", "ERROR"):
+            _, record = self.denied("RECORD_UNSIGNED", *POLICY)
+        self.assertIsNone(record["carrier"])
+
+    def test_a_key_that_is_revoked_after_it_has_signed(self):
+        kid = self.pep_keys.current(GEOMETRY).kid
+        self.revoked_before_the_answer(
+            lambda: self.pep_keys.revoke(kid, "key_compromise", by=OPERATOR)
+        )
+
+    def test_nobody_noticed_that_the_key_was_revoked(self):
+        def revoke():
+            with self.pep_store.write() as db:
+                db.execute("UPDATE signing_keys SET sealed = NULL, revoked_at = 1")
+
+        self.revoked_before_the_answer(revoke)
 
     def test_the_time_for_the_signature_counts(self):
         """An action does not begin with facts that got old meanwhile."""

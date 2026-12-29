@@ -7,6 +7,7 @@ facts that are only a moment old, inside of the transaction that does the action
 
 import json
 import logging
+from contextlib import suppress
 from types import SimpleNamespace
 
 import rfc8785
@@ -52,6 +53,8 @@ class Case:
         self._proofs = None
         self._geometry = None
         self._basis = None
+        # The signature from before the facts: what, by which key, until when.
+        self._ahead = None
         if attempt.action is None:
             self.operation = None
         else:
@@ -156,24 +159,48 @@ class Case:
             _Known(self._geometry), self._proofs, ALGORITHM
         )
 
+    def sign_ahead(self, signer, *, now, clock_healthy):
+        """Sign what the proof rests on, before the facts are asked for.
+
+        This takes long, and facts count only for a moment. The signature is of use
+        if the decision lasts as long as the proof. If it cannot be made, ``sign``
+        tries again and says why.
+        """
+        raw, ends = self._geometry.body_bytes, self.proof_ends
+        with suppress(Exception):
+            compact = self._sign(
+                raw, signer, ends=ends, now=now, clock_healthy=clock_healthy
+            )
+            self._ahead = (raw, signer.key.kid, ends), compact
+
+    def _sign(self, raw, signer, *, ends, now, clock_healthy):
+        return sign_geometry(
+            raw,
+            signer,
+            verifier=self.geometry_verifier,
+            proof=self.attempt.proof,
+            request=self._geometry.actual_request_bytes,
+            ends=[ends],
+            now=now,
+            clock_healthy=clock_healthy,
+        )
+
     def sign(self, decision, signer, *, now, clock_healthy):
         """Return what the decision rests on with a signature, or None without one."""
         raw = decision.canonical_geometry_bytes
         if raw is None:
             return None
-        ends = [self.proof_ends]
+        ends = self.proof_ends
         if decision.expires_at is not None:
-            ends.append(decision.expires_at)
+            ends = min(ends, decision.expires_at)
         try:
-            return sign_geometry(
-                raw,
-                signer,
-                verifier=self.geometry_verifier,
-                proof=self.attempt.proof,
-                request=self._geometry.actual_request_bytes,
-                ends=ends,
-                now=now,
-                clock_healthy=clock_healthy,
+            if self._ahead is not None:
+                signed, compact = self._ahead
+                if signed == (raw, signer.key.kid, ends):
+                    signer.check()
+                    return compact
+            return self._sign(
+                raw, signer, ends=ends, now=now, clock_healthy=clock_healthy
             )
         except Exception as error:
             # The message can quote private evidence.
