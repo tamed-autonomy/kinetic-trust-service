@@ -1,0 +1,165 @@
+"""An enforcement point with the parts of an Oracle beside it, and no network."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import rfc8785
+
+from kinetic_trust_service.server.common.client import CallFailed, Reply
+from kinetic_trust_service.server.common.outbox import OUTBOX_TABLES
+from kinetic_trust_service.server.common.records import pack_record
+from kinetic_trust_service.server.common.refusal import Refusal
+from kinetic_trust_service.server.common.store import Store
+from kinetic_trust_service.server.common.web import Request
+from kinetic_trust_service.server.enforcement.gate import ENFORCEMENT_TABLES, Gate
+
+from .issuing import IssuingCase
+from .zone import AGENT
+
+TEXT = {"text": "All programs are running."}
+UPGRADES = (OUTBOX_TABLES, ENFORCEMENT_TABLES)
+EVIDENCE, FACTS = "evidence", "facts"
+
+
+class Direct:
+    """Answers for the Oracle. ``before`` and ``after`` run around an answer."""
+
+    def __init__(self, test):
+        self._test = test
+        self.asked = []
+        self.before = self.after = lambda what: None
+        self.change = lambda what, answer: answer
+
+    async def ask(self, method, path, value=None, **more):
+        # As over a network, nothing but JSON arrives.
+        value = None if value is None else json.loads(rfc8785.dumps(value))
+        what = FACTS if path == "/v1/facts" else EVIDENCE
+        self.asked.append(what)
+        try:
+            self.before(what)
+            if what == FACTS:
+                self._test.assertEqual(method, "POST")
+                answer = self._test.facts.about(value)
+            else:
+                self._test.assertEqual(method, "GET")
+                _, _, _, name, last = path.split("/")
+                self._test.assertEqual(last, "evidence")
+                answer = self._test.proofs.behind(name)
+            reply = Reply(200, {}, rfc8785.dumps(self.change(what, answer)))
+        except Refusal as refusal:
+            error = {"error": {"code": refusal.code}}
+            reply = Reply(refusal.status, {}, rfc8785.dumps(error))
+        self.after(what)
+        return reply
+
+
+class EnforcingCase(IssuingCase):
+    """The agent has a proof, and the enforcement point is ready for a request."""
+
+    def setUp(self):
+        super().setUp()
+        self.pep_path = self.path.with_name("pep.db")
+        self.pep = "pep:zone:test:pep-1"
+        Store.create(self.pep_path, owner=self.pep, upgrades=UPGRADES)
+        self.pep_store = None
+        self.steady = 0.0
+        self.start()
+        self.proof = self.issue()
+
+    def start(self, **changes):
+        """Start the enforcement point, or start it again."""
+        if self.pep_store is not None:
+            self.pep_store.close()
+        self.pep_store = Store(self.pep_path, owner=self.pep, upgrades=UPGRADES)
+        self.addCleanup(self.pep_store.close)
+        self.oracle = Direct(self)
+        self.gate = Gate(
+            self.rules,
+            self.pep_store,
+            **{
+                "put": self.put,
+                "clock": self.clock,
+                "oracle": self.oracle.ask,
+                "steady": lambda: self.steady,
+                **changes,
+            },
+        )
+
+    def request(self, **changes):
+        """Return the request that the proof is for, with other members if wanted."""
+        headers = {
+            "x-trust-proof": self.proof["jws"],
+            "x-ktp-request-id": changes.get("request_id", "request-1"),
+        }
+        found = {
+            "caller": SimpleNamespace(kind="agent", ktp_id=AGENT),
+            "method": "PUT",
+            "path": "/reports/2026",
+            "parts": {},
+            "query": {},
+            "headers": headers,
+            "body": rfc8785.dumps(TEXT),
+            "request_id": "request-1",
+            "received_at": 0,
+            **changes,
+        }
+        return Request(**found)
+
+    def without(self, name, **changes):
+        """Return the usual request without one of its headers."""
+        usual = self.request(**changes)
+        headers = {k: v for k, v in usual.headers.items() if k != name}
+        return self.request(**{**changes, "headers": headers})
+
+    def send(self, request=None, **changes):
+        """Return the answer, with its body as ``found``."""
+        request = request or self.request(**changes)
+        response = asyncio.run(self.gate.enforce(request))
+        self.assertEqual(response.media_type, "application/json")
+        return SimpleNamespace(
+            status=response.status,
+            headers=response.headers,
+            found=json.loads(response.body),
+        )
+
+    def select(self, query):
+        with self.pep_store.read() as db:
+            return db.execute(query).fetchall()
+
+    def written(self):
+        """Return the request ID of each report that was written."""
+        query = "SELECT request_id FROM reports ORDER BY number"
+        return [name for (name,) in self.select(query)]
+
+    def reserved(self):
+        return [name for (name,) in self.select("SELECT request_id FROM reservations")]
+
+    def decisions(self):
+        """Return what the Flight Recorder would get from the enforcement point."""
+        rows = self.select("SELECT raw FROM outbox ORDER BY number")
+        found = [json.loads(raw) for (raw,) in rows]
+        for record in found:
+            self.assertEqual(record["record_type"], "authorization_decision")
+            pack_record(record)
+        return found
+
+    def denied(self, reason, status, error, request=None, **changes):
+        """The action is refused and nothing is written. Return answer and record."""
+        reports, before = self.written(), len(self.decisions())
+        answer = self.send(request, **changes)
+        self.assertEqual((answer.status, answer.found["error"]), (status, error))
+        self.assertEqual(self.written(), reports)
+        *earlier, record = self.decisions()
+        self.assertEqual(len(earlier), before)
+        self.assertEqual(record["reason"], reason)
+        self.assertEqual(record["supervision"], "silent_veto")
+        self.assertEqual(record["content"]["outcome"], "denied")
+        if reason != error:
+            # The reason is for the audit only.
+            self.assertNotIn(reason, json.dumps(answer.found))
+        return answer, record
+
+
+def silent(what):
+    raise CallFailed("oracle:zone:test:oracle-1: no answer in time")

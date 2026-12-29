@@ -21,7 +21,7 @@ from ..common.keys import KeyRefused
 from ..common.proof_check import PROOF, SIGNED_WITH
 from ..common.records import new_record, write_time
 from ..common.refusal import Refusal
-from ..common.rules import ALGORITHM, digest
+from ..common.rules import ALGORITHM
 from ..common.sources import claims_of, digest_of
 from .entries import bad, unknown, unknown_agent
 from .registry import Registry
@@ -224,17 +224,11 @@ class Proofs:
             **details,
             **({} if why is None else {"why": why}),
             **({"undefined_inputs": unknown} if unknown else {}),
-            "evidence": self._evidence(measured),
+            "evidence": measured.evidence.shortened(ALGORITHM),
         }
         with self._store.write() as db:
             self._record(db, measured, content, reason=reason, kind=kind)
         return Refusal(status, code, message, details)
-
-    @staticmethod
-    def _evidence(measured):
-        """Shorten the evidence for a record. Another one has the registration."""
-        evidence = asdict(measured.evidence)
-        return {**evidence, "agent": digest(evidence["agent"])}
 
     def _record(self, db, measured, content, *, reason=None, kind="system_event"):
         action = self._action(measured)
@@ -322,7 +316,7 @@ class Proofs:
                 "proof_digest": found,
                 "key_id": kid,
                 "claims": claims,
-                "evidence": self._evidence(measured),
+                "evidence": measured.evidence.shortened(ALGORITHM),
             }
             self._record(db, measured, content)
         return {

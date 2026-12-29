@@ -14,12 +14,17 @@ from kinetic_trust_library.v3.api import (
 from .rules import ALGORITHM
 from .sources import proof_verifier
 
-__all__ = ["DECISION", "PROOF", "SIGNED_WITH", "proof_check"]
+__all__ = ["DECISION", "FULLY_VERIFIED", "PROOF", "SIGNED_WITH", "proof_check"]
 
 # What the Oracle signs, each with keys of its own.
 PROOF = "trust-proof"
 DECISION = "readiness-decision"
 SIGNED_WITH = "ES256"
+
+# Library's last stage of proof verification. A proof that reaches it passed every
+# check: signature, issuer, audience, time, schema and root. After that, only the
+# Soul gate that it carries can still refuse the action.
+FULLY_VERIFIED = 8
 
 
 def proof_check(rules, agent, *, keys, revoked, signs=lambda: None):

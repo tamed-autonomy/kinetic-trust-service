@@ -7,7 +7,7 @@ passes evidence on, and never judges it. It needs Library and nothing else.
 
 import hashlib
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from decimal import Decimal
 from fractions import Fraction
 
@@ -52,6 +52,7 @@ __all__ = [
     "Action",
     "BreachUnknown",
     "Evidence",
+    "LiveSources",
     "ObligationsUnknown",
     "Policy",
     "Pressure",
@@ -107,6 +108,15 @@ class Evidence:
     ledger: dict | None
     # Every bond that this agent answers for as a sponsor.
     obligations: list[dict] | None
+
+    def shortened(self, algorithm):
+        """Return this for a record, with a digest in the place of the agent.
+
+        An agent can have a history of hundreds of acts. The record of its
+        registration holds them.
+        """
+        agent = digest_of(rfc8785.dumps(self.agent), algorithm)
+        return {**asdict(self), "agent": agent}
 
 
 @dataclass(frozen=True)
@@ -585,6 +595,19 @@ class Sources:
             policy.sensors,
             ambient_verifier=self.ambient,
         ).evaluate(_ORIGIN, evaluated_at_ms=moment, clock_healthy=True, **facts)
+
+
+class LiveSources:
+    """Keep the reading of one evaluation. Library's result omits it."""
+
+    def __init__(self, sources):
+        self._sources = sources
+        self.core = None
+
+    def assess(self, operation_bytes, *, evaluated_at):
+        reading = self._sources.assess(operation_bytes, evaluated_at=evaluated_at)
+        self.core = reading[0]
+        return reading
 
 
 def measure(core, deployment):
