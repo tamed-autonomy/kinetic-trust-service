@@ -5,8 +5,9 @@ computer: the Oracle, the enforcement point and the Flight Recorder. Each has it
 files and its own system user.
 
 **What it protects so far** is a small store of reports, to show the whole path from a
-proof to an action. Nothing here was tested yet against the official cases of KTP. Do
-not use it in production. [One script](#the-agents-side) shows all of it at work.
+proof to an action. It is tested against
+[some of the official cases of KTP](official-cases.md). Do not use it in production.
+[One script](#the-agents-side) shows all of it at work.
 
 It runs on Linux and macOS. Install it with its extra packages:
 
