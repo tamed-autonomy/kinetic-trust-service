@@ -182,8 +182,8 @@ class Issuing(WorkingCase):
         self.assertFalse(found["proof"]["revoked"])
         self.assertIsNotNone(found["readiness"])
         page = f"{PROOFS}/{proof['proof_id']}"
-        basis = await self.do("GET", f"{page}/evidence", kind="pep")
-        self.assertEqual(basis["metadata"]["jti"], proof["proof_id"])
+        behind = await self.do("GET", f"{page}/evidence", kind="pep")
+        self.assertEqual(behind["basis"]["metadata"]["jti"], proof["proof_id"])
         newer = await self.do("POST", f"{page}/refresh", {}, kind="agent", status=201)
         self.assertNotEqual(newer["proof_id"], proof["proof_id"])
         await self.do("DELETE", page, kind="agent", status=204)

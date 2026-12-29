@@ -282,7 +282,7 @@ class Deciding(FactsCase):
         claims = claims_again(
             rules.policy,
             rules.operation(REPORT, agent=AGENT, request_id=request_id),
-            self.proofs.basis(self.proof["proof_id"]),
+            self.proofs.behind(self.proof["proof_id"])["basis"],
         )
         geometry = NativeGeometrySource(
             claims,

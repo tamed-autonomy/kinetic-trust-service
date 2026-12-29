@@ -14,6 +14,7 @@ from kinetic_trust_library.v3._jws_keys import public_key
 
 from ..common.forms import check_number, check_object
 from ..common.program import SIGNING_TABLES, Program
+from ..common.proof_check import DECISION, PROOF
 from ..common.start import start
 from ..common.turns import Turns
 from ..common.web import Refusal, Response, Route, json_response
@@ -22,7 +23,6 @@ from .evidence import KNOWLEDGE_TABLES, Knowledge
 from .facts import Facts
 from .measuring import MEASURING_TABLES, Measuring
 from .proofs import LONGEST_PROOF, PROOF_TABLES, Proofs
-from .registry import DECISION, PROOF
 from .stops import Stops
 
 __all__ = ["UPGRADES", "Oracle", "main"]
@@ -88,7 +88,7 @@ class Oracle:
             Route("POST", proofs, self._issue, callers=_AGENT),
             Route("POST", f"{proof}/refresh", self._refresh, callers=_AGENT),
             Route("DELETE", proof, self._revoke, callers=_AGENT | _OPERATOR),
-            Route("GET", f"{proof}/evidence", self._show_basis, callers=_ENFORCER),
+            Route("GET", f"{proof}/evidence", self._show_behind, callers=_ENFORCER),
             Route("POST", "/v1/facts", self._tell_facts, callers=_ENFORCER),
         )
 
@@ -237,9 +237,9 @@ class Oracle:
             return Response(204)
         return await self._told(Response(204), "proof_revoked", agent)
 
-    async def _show_basis(self, request):
+    async def _show_behind(self, request):
         name = request.parts["proof_id"]
-        return json_response(await self._work(self.proofs.basis, name))
+        return json_response(await self._work(self.proofs.behind, name))
 
     async def _tell_facts(self, request):
         return json_response(await self._work(self.facts.about, request.json()))

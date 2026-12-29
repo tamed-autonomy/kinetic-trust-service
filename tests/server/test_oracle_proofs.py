@@ -382,7 +382,7 @@ class Keeping(ProofCase):
         self.issue()
         self.pass_time(1, anomaly=10)
         proof = self.issue()
-        basis = self.proofs.basis(proof["proof_id"])
+        basis = self.basis(proof)
         _, claims = parts(proof["jws"])
         self.assertEqual(basis["evaluated_at"], claims["iat"])
         self.assertEqual(basis["operation"], REPORT)
@@ -404,6 +404,27 @@ class Keeping(ProofCase):
         # Another program can calculate the same claims from it.
         self.assertEqual(self.recalculate(basis), claims)
 
+    def basis(self, proof):
+        return self.proofs.behind(proof["proof_id"])["basis"]
+
+    def test_the_keys_come_with_it(self):
+        """So the enforcement point can say what is wrong with any proof."""
+        proof = self.issue()
+        head, _ = parts(proof["jws"])
+        for name in (proof["proof_id"], "proof-of-nobody"):
+            with self.subTest(name=name):
+                found = self.proofs.behind(name)
+                self.assertEqual(list(found["keys"]), [head["kid"]])
+                self.assertFalse(found["revoked"])
+        self.assertIsNone(self.proofs.behind("proof-of-nobody")["basis"])
+        self.keys.revoke(head["kid"], "key_compromise", by=OPERATOR)
+        self.assertTrue(self.proofs.behind("any")["keys"][head["kid"]]["revoked"])
+
+    def test_it_says_that_a_proof_is_revoked(self):
+        proof = self.issue()
+        self.proofs.revoke(proof["proof_id"], **MINE)
+        self.assertTrue(self.proofs.behind(proof["proof_id"])["revoked"])
+
     def recalculate(self, basis):
         operation = self.rules.operation(REPORT, agent=AGENT, request_id="another")
         source = claims_again(self.rules.policy, operation, basis)
@@ -411,8 +432,10 @@ class Keeping(ProofCase):
 
     def test_it_is_forgotten_after_the_proof_has_ended(self):
         proof = self.issue()
-        self.now += 8000
-        self.refused(404, "no such proof", self.proofs.basis, proof["proof_id"])
+        self.now += 7999
+        self.assertIsNotNone(self.basis(proof))
+        self.now += 1
+        self.assertIsNone(self.basis(proof))
         self.now += 60_000
         self.proofs.forget()
         with self.store.read() as db:
@@ -441,7 +464,7 @@ class Keeping(ProofCase):
         self.proofs.forget()
         self.now += 7999
         self.proofs.forget()
-        self.assertIsNotNone(self.proofs.basis(proof["proof_id"]))
+        self.assertIsNotNone(self.basis(proof))
 
     def test_the_digest_is_that_of_the_whole_proof(self):
         proof = self.issue()

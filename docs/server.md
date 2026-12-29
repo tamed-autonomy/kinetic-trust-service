@@ -452,7 +452,7 @@ ktp-oracle run /srv/ktp/oracle --zone /srv/ktp/zone
 | `GET /.well-known/ktp-zone` | Everyone in the zone | Shows the zone, the address and key of the Oracle, and the transport profile |
 | `POST /v1/trust-proofs`, `POST /v1/trust-proofs/{proof_id}/refresh` | Agents, for themselves | Signs a Trust Proof |
 | `DELETE /v1/trust-proofs/{proof_id}` | The agent of the proof, operators | Revokes it |
-| `GET /v1/trust-proofs/{proof_id}/evidence` | The enforcement point | Shows what a proof rests on |
+| `GET /v1/trust-proofs/{proof_id}/evidence` | The enforcement point | Shows what a proof rests on, with the keys to check it |
 | `POST /v1/facts` | The enforcement point | Measures again for one request |
 | `GET /v1/agents` | Operators, auditors | Shows all agents, without their history |
 | `GET /v1/agents/{agent_id}` | Operators, auditors, the agent itself | Shows one, with its present standing |

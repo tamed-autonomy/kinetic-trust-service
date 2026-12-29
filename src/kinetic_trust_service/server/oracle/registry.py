@@ -1,20 +1,8 @@
 """The Oracle's keys and proofs in the forms in which Library asks for them."""
 
-import rfc8785
-from kinetic_trust_library import wire_number
-from kinetic_trust_library.v3.api import (
-    AuthenticatedProofKeys,
-    AuthenticatedProofStatus,
-)
+from ..common.proof_check import DECISION, PROOF, proof_check
 
-from ..common.rules import ALGORITHM
-from ..common.sources import proof_verifier
-
-__all__ = ["DECISION", "PROOF", "SIGNED_WITH", "Registry"]
-
-PROOF = "trust-proof"
-DECISION = "readiness-decision"
-SIGNED_WITH = "ES256"
+__all__ = ["Registry"]
 
 
 class Registry:
@@ -62,31 +50,11 @@ class Registry:
 
         ``revoked`` tells whether the proof with a given name is revoked.
         """
-        rules = self._rules
 
-        def keys(*, issuer, zone, evaluated_at):
+        def signs():
             current = self._keys.current(PROOF)
-            return AuthenticatedProofKeys(
-                issuer,
-                zone,
-                evaluated_at,
-                rfc8785.dumps(self.proof_keys()),
-                None if current is None else current.kid,
-            )
+            return None if current is None else current.kid
 
-        def status(*, issuer, zone, jti, evaluated_at):
-            return AuthenticatedProofStatus(
-                issuer, zone, jti, evaluated_at, revoked(jti)
-            )
-
-        return proof_verifier(
-            zone=rules.zone,
-            issuer=rules.issuer,
-            audience=rules.audience,
-            agent=agent,
-            algorithm=ALGORITHM,
-            signed_with=SIGNED_WITH,
-            ceilings={"zone_mass": wire_number(rules.policy.mass.ceiling)},
-            keys=keys,
-            status=status,
+        return proof_check(
+            self._rules, agent, keys=self.proof_keys, revoked=revoked, signs=signs
         )
