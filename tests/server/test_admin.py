@@ -36,6 +36,8 @@ from .zone import AGENT, PASSPHRASE, SECRET, ZONE, zone_rules
 
 
 class Commands:
+    main = staticmethod(main)
+
     def run_command(self, *words, answers=(PASSPHRASE,) * 2):
         """Return the exit code and what the command printed."""
         given = list(answers)
@@ -46,7 +48,7 @@ class Commands:
             redirect_stderr(printed),
         ):
             try:
-                code = main([str(word) for word in words])
+                code = self.main([str(word) for word in words])
             except SystemExit as error:
                 code = error.code
         return code, printed.getvalue()

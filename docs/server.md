@@ -5,8 +5,8 @@ computer: the Oracle, the enforcement point and the Flight Recorder. Each has it
 files and its own system user.
 
 **What it protects so far** is a small store of reports, to show the whole path from a
-proof to an action. There is no program for the agent's side yet, and nothing here was
-tested against the official cases of KTP. Do not use it in production.
+proof to an action. Nothing here was tested yet against the official cases of KTP. Do
+not use it in production. [One script](#the-agents-side) shows all of it at work.
 
 It runs on Linux and macOS. Install it with its extra packages:
 
@@ -566,8 +566,8 @@ ktp-admin soul answer /srv/ktp/zone --as ~/ktp-operator \
 ```
 
 An answer counts to the end of the day that you name, for 31 days at most, and only for
-the action as the rules describe it now. `veto` in place of `clear` forbids the action. It also needs `--type` and
-`--authority`.
+the action as the rules describe it now. `veto` in place of `clear` forbids the action. It also needs `--type`, and in
+`--authority` the web address of whoever forbids it.
 
 ### Breaches
 
@@ -714,9 +714,10 @@ ktp-enforce create /srv/ktp/pep --zone /srv/ktp/zone
 ktp-enforce run /srv/ktp/pep --zone /srv/ktp/zone
 ```
 
-It has two pages of its own. `POST /v1/stops` is for the Oracle. Everything else is a
-request for an action, whatever its method and its path. An action that the operator
-[declared](#the-rules) can be done, and any other is refused and
+It has two pages of its own. `POST /v1/stops` is for the Oracle, and `GET
+/v1/requests/{request_id}` tells an agent what came of an earlier request. Everything
+else is a request for an action, whatever its method and its path. An action that the
+operator [declared](#the-rules) can be done, and any other is refused and
 [recorded](#what-a-refused-agent-hears).
 
 ### A request for an action
@@ -742,17 +743,22 @@ bound to. Here it is so:
 | `audience`, `replay_domain`, `classification_profile` | The declaration |
 
 The proof travels as a compact JWS in `X-Trust-Proof`. The answer to an action that was
-done is 200 with JSON: `request_id`, `decision_id` and `outcome`, which is `written`.
-No other status and no other answer means that it was done.
+done is 200 with JSON: `request_id`, `decision_id`, `outcome`, which is `written`, and
+what was done: `operation`, `parameters_digest` and `replay_domain`. The digest is about
+the canonical JSON of the content. No other status and no other answer means that it was
+done, and 500 says nothing about it.
 
-**A request ID counts once**, in the whole zone, for ever. Each new request needs a new
-one. It is used up as soon as Library has bound it to a good proof, also if the action is
-then refused. A request that did not get so far, for example because the Oracle was
-silent, can come again with the same one.
+**A request ID counts once** in the whole zone, until the operator changes the
+`replay_domain`. Each new request needs a new one. It is used up as soon as Library has
+bound it to a good proof, also if the action is then refused. A request that did not get
+so far, for example because the Oracle was silent, can come again with the same one.
 
-If an answer got lost, the agent cannot learn yet what came of its request. To send
-exactly the same request again never does the action twice. But a refusal does not tell
-whether the first one was done. The Flight Recorder knows.
+**When an answer got lost**, `GET /v1/requests/{request_id}` gives it again if this
+agent had something done under that ID. Compare what was done with what you asked for,
+because the ID can be that of another request. 404 means that it was not done so far.
+The agent can then send the same request again with the same ID. It is done once at
+most, even if the first one was only late. Such a question leaves no record. Ten seconds
+after the last try, a 404 is final, because no proof lasts longer.
 
 ### How it decides
 
@@ -859,6 +865,68 @@ answers 503 and records nothing, because then it cannot.
   day, and they stay as long as declared. A full disk stops the zone. So look at the free
   space, and revoke the certificate of such an agent. The request IDs that were used
   stay for ever.
+
+## The agent's side
+
+An agent needs its own directory with a certificate, as [any
+component](#give-a-component-its-certificate), and can read the zone's directory. Then
+it can ask for an action from a shell:
+
+```bash
+ktp-agent act /srv/ktp/zone --as ~/ktp-writer PUT /reports/2026 report.json
+ktp-agent result /srv/ktp/zone --as ~/ktp-writer request-…
+```
+
+`report.json` holds the content. Everything has to be exactly what the
+[rules](#the-rules) declare, or the command does not even ask. If the action is
+refused, it says who refused it, the code, and what to do about it if that is known.
+
+The command first prints the name of the request, so that you can ask for the result if
+you stop it. The exit code is 0 if the action was done, 1 if it was not, and 3 if nobody
+knows. With 3, use `ktp-agent result` ten seconds later.
+
+The same in Python:
+
+```python
+from getpass import getpass
+from pathlib import Path
+
+from kinetic_trust_service.server.agent import Agent, Refused, Unknown
+from kinetic_trust_service.server.common.asking import join_zone
+
+zone, home = Path("/srv/ktp/zone"), Path.home() / "ktp-writer"
+declaration, identity = join_zone(zone, home, getpass)
+
+async with Agent(identity, declaration) as agent:
+    done = await agent.act("PUT", "/reports/2026", {"text": "All programs are running."})
+```
+
+- It gets a Trust Proof for the action and uses it again until 2 seconds before its end.
+  After a refusal it gets a new one.
+- It does one thing at a time, because the enforcement point takes one request of an
+  agent at a time.
+- `Refused` means that nothing was done. `remedy` and `wait` say what to do, if that is
+  known.
+- After a lost answer it asks what came of the request, and sends it once more if
+  nothing did. If it is still not known, that is `Unknown`. Ask with
+  `agent.result(request_id)` ten seconds later.
+- If your program can crash or be cancelled while it waits, choose the `request_id`
+  yourself and keep it. The same call with the same one does the work once, and says
+  `Done` also if it was done before. If the name belongs to something else that was
+  done, that is a `ValueError`. After a crash wait ten seconds before a new call, or a
+  `Refused` can come before the old request arrives. After a `Refused`, take a new one,
+  because the old one can be used up.
+
+**Try it.** This sets up a whole zone in a temporary directory, with the commands of
+this guide and the real programs. An agent writes one report, a framework forbids the
+next one, and an auditor checks the records:
+
+```bash
+PYTHONPATH=src python examples/one_report.py
+```
+
+It is no example of a safe zone. One person plays every role, and the history of the
+agent and what the sensors see are invented.
 
 ## Revoke and renew certificates
 

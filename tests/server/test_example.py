@@ -1,0 +1,149 @@
+"""The example sets up a whole zone with the real commands and programs."""
+
+import asyncio
+import importlib.util
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load_example():
+    where = ROOT / "examples" / "one_report.py"
+    found = importlib.util.spec_from_file_location("one_report", where)
+    module = importlib.util.module_from_spec(found)
+    found.loader.exec_module(module)
+    return module
+
+
+class Example(unittest.TestCase):
+    def test_from_an_empty_directory_to_a_checked_record(self):
+        done = subprocess.run(
+            [sys.executable, ROOT / "examples" / "one_report.py"],
+            env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.stderr, "")
+        for text in (
+            r"request-[0-9a-f-]+ was done, by the decision dr-",
+            r"the enforcement point refuses: SOVEREIGNTY_CONSTRAINT|"
+            r"the Oracle refuses: AUTHZ_SOUL_VETO",
+            r"write-report: written",
+            r"signatures_checked: [12]\n",
+            r"verified: True",
+            r"Everything is stopped",
+        ):
+            with self.subTest(text=text):
+                self.assertRegex(done.stdout, text)
+
+    def act(self, *results):
+        """Act while the commands have these results. Return how often it asked."""
+        module = load_example()
+        waits, left = [], list(results)
+
+        async def do(example, *words, fails=False):
+            if (result := left.pop(0)) != "done":
+                raise module.Failed(result)
+            return result
+
+        async def sleep(seconds):
+            waits.append(seconds)
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(module.Example, "do", do),
+            patch.object(module.asyncio, "sleep", sleep),
+            patch("builtins.print"),
+        ):
+            try:
+                asyncio.run(module.Example(Path(directory)).act())
+            except module.Failed as error:
+                return len(results) - len(left), str(error)
+        self.assertTrue(all(waits))
+        return len(waits) + 1, None
+
+    def test_an_agent_asks_again_if_the_computer_was_too_slow(self):
+        """The facts for an action count for a tenth of a second only."""
+        slow = "the enforcement point refuses: ORACLE_UNAVAILABLE: no current answer"
+        self.assertEqual(self.act("done"), (1, None))
+        self.assertEqual(self.act(slow, slow, "done"), (3, None))
+        self.assertEqual(self.act(*[slow] * 50), (10, slow))
+        other = "the enforcement point refuses: TRUST_INSUFFICIENT"
+        self.assertEqual(self.act(other, "done"), (1, other))
+
+    def run_part(self, module):
+        """Run it until it fails. Return the error and how each program ended."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        home = Path(directory.name)
+        home.chmod(0o700)
+        example = module.Example(home)
+
+        async def run():
+            try:
+                await example.run()
+            finally:
+                await example.stop()
+
+        with (
+            patch.dict(os.environ, {"PYTHONPATH": str(ROOT / "src")}),
+            patch("builtins.print"),
+            self.assertRaises(module.Failed) as caught,
+        ):
+            asyncio.run(run())
+        return str(caught.exception), [one.returncode for one in example.running]
+
+    def test_a_program_that_died(self):
+        """The first error is the one that is said, and the others end cleanly."""
+        module = load_example()
+
+        async def work(example):
+            example.running[0].kill()
+            await example.running[0].wait()
+            raise module.Failed("the reason")
+
+        with patch.object(module.Example, "work", work):
+            self.assertEqual(self.run_part(module), ("the reason", [-9, 0, 0]))
+
+    def test_what_the_programs_logged_is_shown(self):
+        """The directory with it is deleted, and it can hold the real reason."""
+        module = load_example()
+        for error in (module.Failed, module.CallFailed):
+
+            async def work(example, error=error):
+                with (example.home / "pep.log").open("a") as log:
+                    log.write("the computer is too slow\n")
+                raise error("the agent was refused")
+
+            with (
+                self.subTest(error=error),
+                patch.dict(os.environ, {"PYTHONPATH": str(ROOT / "src")}),
+                patch("builtins.print"),
+                patch.object(module.Example, "work", work),
+                self.assertRaisesRegex(
+                    module.Failed, "^the agent was refused\n"
+                ) as seen,
+            ):
+                asyncio.run(module.main())
+            text = r"(?s)\n== oracle\n.*\n== pep\n.*\nthe computer is too slow\n"
+            self.assertRegex(str(seen.exception), text)
+
+    def test_a_sensor_that_the_oracle_does_not_know(self):
+        """Without this, the next step would fail and say something else."""
+        module = load_example()
+        with patch.object(module, "CALM", {"unknown": 1}):
+            error, ends = self.run_part(module)
+        self.assertIn("unknown", error)
+        self.assertEqual(ends, [0, 0, 0])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2,13 +2,15 @@
 
 Library's v3 documents leave work to "the Service", "the host", "the caller" or
 "the consuming product". All four mean **the application that adopts these
-packages**. None of them means the `kinetic-trust-service` package.
+packages**. None of them means the composition helpers of `kinetic-trust-service`.
 
 - **Library** computes and verifies. It returns decisions and never stores,
   sends, schedules or executes anything.
-- **This package** passes one request to your installed Library policy. Its
-  `v3.local` module also simulates several duties below so that integration tests
+- **The helpers of this package** pass one request to your installed Library policy.
+  The `v3.local` module also simulates several duties below so that integration tests
   can run offline. A simulation is an example, not something to deploy.
+- **The server programs** of this package are such an application. They do
+  [some of the duties](#what-the-server-programs-do), and are not finished.
 - **Your application** owns everything in the table. The table lists the main
   duties. The document for each policy you install may add more.
 
@@ -44,10 +46,38 @@ packages**. None of them means the `kinetic-trust-service` package.
 | Deliver exposure records under a federation agreement | [evaluation][evaluation] | Not shown |
 | Schedule, interrupt and recover running work | [usage: release checks][usage] | Not shown |
 
-A row marked "Not shown" has no example in this package or in
+A row marked "Not shown" has no example in `v3.local` or in
 `kinetic-trust-reference`. An application that selects the matching Library
 policy must build that part itself.
 
+## What the server programs do
+
+`kinetic_trust_service.server` does these duties for real, on one computer and for its
+own store of reports. The [server guide][server] has the details and the limits.
+
+| Duty | What the server does |
+|---|---|
+| Authenticate every source | Each program, sensor, operator and agent has a certificate of the zone. An assessor signs each readiness test. What an operator enters about an agent is the operator's word, and nobody checks it. |
+| Supply a trusted clock | Compares the computer's clock with the declared time servers. Without any, nobody notices a clock that is wrong from the start. |
+| Hold, rotate and revoke keys | Encrypted key files, with the overlap of KTP-CRYPTO |
+| Revoke a proof | At once, for the one enforcement point |
+| Reserve each request once | In the database of the enforcement point |
+| Intercept every request, and commit only while everything still holds | For its own store. It does not protect any other system. |
+| Keep the Hibernation state and the last score | In the database of the Oracle |
+| Configure and date sensor feeds | The declared rules name each feed. A silent one is noticed. |
+| Set the Mass Ceiling | Must be in the declared rules |
+| Record every decision | In a chain of its own program. A decision has a signature if it came as far as a Decision Geometry. The guide says which attempts leave no record. |
+| Name the checks that were not installed | `checks_not_installed` in each record |
+| Keep the newest record digest elsewhere | In part: each sender keeps its newest receipt and names it with the next record. There are no anchors in another system. |
+| Retain, query and erase records | As declared, with holds |
+| Breaches | An operator enters one, and it stops the zone. It cannot be reconciled yet. |
+
+**It does none of the rest**: people as requesters, statements of supervisors, sponsors
+and their bonds, signed histories, encrypted evidence archives, review routes,
+hand-backs, single-use grants and leases, effect budgets, enclosures, federation, and
+work that takes time. It refuses what would need them, or its rules cannot say it.
+
 [usage]: https://github.com/tamed-autonomy/kinetic-trust-library/blob/main/docs/native-v3-usage.md
 [evaluation]: https://github.com/tamed-autonomy/kinetic-trust-library/blob/main/docs/native-v3-evaluation.md
+[server]: https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/server.md
 [audit]: https://github.com/nmcitra/ktp-rfc/blob/v3.0.0/rfcs-md/ktp-audit.md

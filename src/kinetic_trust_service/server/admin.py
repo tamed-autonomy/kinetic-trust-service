@@ -10,7 +10,7 @@ import time
 from datetime import timedelta
 from pathlib import Path
 
-from .common.asking import ask_program, current_declaration, day
+from .common.asking import ask_program, asking_options, current_declaration, day
 from .common.certificates import (
     KINDS,
     Authority,
@@ -264,14 +264,7 @@ def _parser():
     def asking(where, name, run, text):
         """Add a command that asks a program that runs."""
         found = command(where, name, run, text)
-        found.add_argument("directory", type=Path, help="the zone's directory")
-        found.add_argument(
-            "--as",
-            dest="identity",
-            type=Path,
-            required=True,
-            help="your directory with secret, tls.key and tls.pem",
-        )
+        asking_options(found)
         return found
 
     zone = subject("zone", "The zone and its certificate authority")

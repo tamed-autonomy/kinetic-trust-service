@@ -27,6 +27,7 @@ server = ["h2>=4.4,<5", "httpcore[asyncio,http2]>=1.0.9,<2"]
 
 [project.scripts]
 ktp-admin = "kinetic_trust_service.server.admin:main"
+ktp-agent = "kinetic_trust_service.server.agent_command:main"
 ktp-enforce = "kinetic_trust_service.server.enforcement.app:main"
 ktp-oracle = "kinetic_trust_service.server.oracle.app:main"
 ktp-recorder = "kinetic_trust_service.server.recorder.app:main"

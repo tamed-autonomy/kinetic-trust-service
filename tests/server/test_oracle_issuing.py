@@ -96,22 +96,22 @@ class WorkingCase(OracleCase):
             path = f"/v1/sensors/{feed}/readings"
             await self.do("POST", path, body, kind="sensor", status=202)
 
-    def soul(self, state="clear"):
+    def soul(self, state="clear", operation=REPORT):
         veto = {"constraint_type": "ocap", "authority": "https://example.com/ocap"}
         return {
             "framework": "example-registry",
-            "operation": REPORT,
+            "operation": operation,
             "state": state,
             "until": self.at(-1_000_000),
             "reason": "Asked on the phone",
             "constraint": veto if state == "veto" else None,
         }
 
-    async def answer(self):
-        await self.do("POST", SOUL, self.soul(), status=201)
+    async def answer(self, operation=REPORT):
+        await self.do("POST", SOUL, self.soul(operation=operation), status=201)
 
-    async def assess(self):
-        body = {"agent_id": AGENT, "operation": REPORT, "assessor": "assessor-1"}
+    async def assess(self, operation=REPORT):
+        body = {"agent_id": AGENT, "operation": operation, "assessor": "assessor-1"}
         order = await self.do("POST", ASSESSMENTS, body, status=201)
         now = int(time.time())
         checks = {name: (now, digest(1)) for name in order["required_checks"]}
@@ -122,9 +122,10 @@ class WorkingCase(OracleCase):
     def wish(**changes):
         return {"agent_id": AGENT, "action": REPORT, **changes}
 
-    async def issue(self):
+    async def issue(self, **changes):
         await self.report()
-        return await self.do("POST", PROOFS, self.wish(), kind="agent", status=201)
+        wish = self.wish(**changes)
+        return await self.do("POST", PROOFS, wish, kind="agent", status=201)
 
     def question(self, proof, **changes):
         return {

@@ -24,7 +24,7 @@ from ..common.web import Response, json_response
 from .attempt import read_attempt
 from .case import Case
 from .signature import KeyInside
-from .target import REPORT_TABLES, write_report
+from .target import REPORT_TABLES, find_report, say_done, write_report
 
 __all__ = ["ENFORCEMENT_TABLES", "Gate"]
 
@@ -146,12 +146,19 @@ class Gate:
             status, headers, body = refusal_reply(decision, case.request_bytes)
             return Response(status, body, headers=headers)
         return json_response(
-            {
-                "request_id": attempt.request_id,
-                "decision_id": case.decision_id,
-                "outcome": "written",
-            }
+            say_done(
+                attempt.request_id,
+                decision_id=case.decision_id,
+                operation=attempt.action.operation,
+                parameters=attempt.action.parameters,
+                replay_domain=self._rules.replay_domain,
+            )
         )
+
+    def result(self, agent, request_id):
+        """Return the answer to an earlier request again, or None if it was not done."""
+        with self._store.read() as db:
+            return find_report(db, agent=agent, request_id=request_id)
 
     async def _decide(self, case):
         """Return the decision, which is recorded, and done if it permits that."""
