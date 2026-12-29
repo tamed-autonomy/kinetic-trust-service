@@ -129,13 +129,15 @@ def draft(agent):
 
 
 class Agents:
-    """The registry. ``ended`` hears of each agent whose tests stop counting."""
+    """The registry. ``ended`` hears of each agent whose tests stop counting, and
+    each function in ``changed`` of one that is not what it was."""
 
     def __init__(self, store, *, put, now, ended):
         self._store = store
         self._put = put
         self._now = now
         self._ended = ended
+        self.changed = []
 
     @staticmethod
     def find(db, agent):
@@ -171,6 +173,10 @@ class Agents:
             db,
             new_record("system_event", at=self._now(), agent_id=agent, content=content),
         )
+
+    def _tell(self, db, agent):
+        for hear in self.changed:
+            hear(db, agent)
 
     def register(self, body, *, by):
         """Add an agent. One that is known already keeps what it has."""
@@ -208,6 +214,7 @@ class Agents:
             )
             if after["software"] != before["software"]:
                 self._ended(db, agent)
+            self._tell(db, agent)
             self._record(db, agent, event="agent_changed", by=by, changes=changes)
 
     def remove(self, agent, *, by):
@@ -217,4 +224,5 @@ class Agents:
                 raise unknown_agent()
             db.execute("DELETE FROM agents WHERE agent_id = ?", (agent,))
             self._ended(db, agent)
+            self._tell(db, agent)
             self._record(db, agent, event="agent_removed", by=by)

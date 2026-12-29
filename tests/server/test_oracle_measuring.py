@@ -3,7 +3,7 @@
 import unittest
 
 from .issuing import IssuingCase
-from .oracle import AGENT, OTHER
+from .oracle import AGENT, OPERATOR, OTHER
 from .zone import REPORT
 
 # With this much stress the score falls below 22.
@@ -90,6 +90,21 @@ class Sleeping(MeasuringCase):
         # What is stored needs no more room in memory.
         self.assertFalse(self.measuring._unsaved[AGENT])
 
+    def test_a_breach_begins_the_minute_again(self):
+        """Library refuses to calculate then. That is no sustained recovery."""
+        self.pass_time(1, **CRISIS)
+        self.take()
+        self.pass_time(1)
+        self.recover(20)
+        breach = self.enter_breach(AGENT)
+        self.pass_time(1)
+        self.assertIsNone(self.take().recovering_since)
+        self.knowledge.breaches.withdraw(breach, "It was a mistake", by=OPERATOR)
+        self.pass_time(1)
+        self.assertTrue(self.recover(50).hibernating)
+        self.pass_time(10)
+        self.assertFalse(self.take().hibernating)
+
     def set_back(self, seconds):
         """The operator corrects a clock that was ahead."""
         self.now -= seconds * 1000
@@ -141,6 +156,7 @@ class Noting(MeasuringCase):
     def test_a_change_of_the_tier_is_recorded(self):
         self.take()
         self.assertEqual(self.kinds("tier_transition"), [])
+        self.assertEqual(self.kinds("trust_score_change"), [])
         self.pass_time(10, **CRISIS)
         after = self.score()
         self.take()
@@ -159,6 +175,9 @@ class Noting(MeasuringCase):
         )
         record = [r for r in self.records() if r["record_type"] == "tier_transition"]
         self.assertEqual(record[0]["agent_id"], AGENT)
+        # KTP-AUDIT asks for both records then.
+        (content,) = self.kinds("trust_score_change")
+        self.assertEqual(content["change"]["e_trust_after"], after)
         # Its score is good again, but it sleeps on for a minute.
         self.pass_time(1)
         self.recover(50)

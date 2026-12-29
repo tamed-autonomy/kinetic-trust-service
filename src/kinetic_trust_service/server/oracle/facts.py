@@ -54,11 +54,16 @@ class Facts:
         measured = self._measuring.measure(agent, operation, request_id=request)
         if measured is None:
             raise unknown_agent()
-        # The proof or its key can have been revoked in the meantime.
-        proof, keys = self._proofs.current(name), self._registry.proof_keys()
-        readiness = None
-        if not proof.revoked and not keys[proof.key]["revoked"]:
-            readiness = self._readiness(measured, proof)
+        try:
+            # The proof or its key can have been revoked in the meantime.
+            proof, keys = self._proofs.current(name), self._registry.proof_keys()
+            readiness = None
+            if not proof.revoked and not keys[proof.key]["revoked"]:
+                readiness = self._readiness(measured, proof)
+        except BaseException:
+            # The proof has ended, or something failed. A low score counts even so.
+            self._measuring.keep(measured, accepted=False)
+            raise
         state = self._measuring.keep(measured, accepted=readiness is not None)
         if state is not None and is_behind(measured.at, state):
             raise Refusal(503, "UNAVAILABLE", "This answer came too late")

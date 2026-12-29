@@ -84,6 +84,7 @@ class Proofs:
         self._registry = Registry(rules, keys)
         self._put = put
         self._now = now
+        measuring.knowledge.agents.changed.append(self._revoke_all)
 
     @staticmethod
     def find(db, name):
@@ -94,10 +95,18 @@ class Proofs:
 
     def current(self, name):
         """Return a proof that has not ended. It can be revoked."""
-        with self._store.read() as db:
-            found = self.find(db, name)
+        found = self._known(name)
         if found is None or self._now() // 1000 >= found.expires_at:
             raise unknown("proof")
+        return found
+
+    def _known(self, name):
+        """Return a proof, or None. One from the future does not exist: the clock was
+        wrong then, and the time for which it was meant has not come."""
+        with self._store.read() as db:
+            found = self.find(db, name)
+        if found is not None and found.issued_at > self._now() // 1000:
+            return None
         return found
 
     def basis(self, name):
@@ -177,18 +186,33 @@ class Proofs:
             constraints=constraints,
         )
 
-    def _unavailable(self, measured, reason):
+    def _unavailable(self, measured, reason, why=None):
         text = "The trust of this agent cannot be measured now"
-        return self._refused(measured, reason, 503, "UNAVAILABLE", text)
+        return self._refused(measured, reason, 503, "UNAVAILABLE", text, why=why)
 
     def _refused(
-        self, measured, reason, status, code, message, *, kind="system_event", **details
+        self,
+        measured,
+        reason,
+        status,
+        code,
+        message,
+        *,
+        kind="system_event",
+        why=None,
+        **details,
     ):
-        """Record why there is no proof, and return the answer for the agent."""
+        """Record why there is no proof, and return the answer for the agent.
+
+        ``why`` is what Library says about it, and only the record has that.
+        """
+        why, unknown = why or measured.failure, measured.unknown
         content = {
             "event": "trust_proof_refused",
             "e_trust": measured.trust,
             **details,
+            **({} if why is None else {"why": why}),
+            **({"undefined_inputs": unknown} if unknown else {}),
             "evidence": self._evidence(measured),
         }
         with self._store.write() as db:
@@ -252,8 +276,9 @@ class Proofs:
         except KeyRefused:
             # The key changed just now, or nobody trusts the clock any more.
             raise self._unavailable(measured, "SIGNING_KEY_UNAVAILABLE") from None
-        except ValidationError:
-            raise self._unavailable(measured, "PROOF_INVALID") from None
+        except ValidationError as error:
+            why = str(error)
+            raise self._unavailable(measured, "PROOF_INVALID", why) from None
         return self._keep(measured, issued, key.kid, basis)
 
     def _keep(self, measured, issued, kid, basis):
@@ -298,8 +323,7 @@ class Proofs:
 
     def refresh(self, agent, name, *, seconds=LONGEST_PROOF):
         """Issue a new proof for the action of one that still counts."""
-        with self._store.read() as db:
-            found = self.find(db, name)
+        found = self._known(name)
         if found is None or found.agent != agent:
             raise unknown("proof")
         if found.revoked:
@@ -329,7 +353,16 @@ class Proofs:
         return found.agent, True
 
     def forget(self):
-        """Remove every proof that ended a while ago."""
-        ended = self._now() // 1000 - _REMEMBERED_SECONDS
+        """Remove every proof that ended a while ago. One from a wrong future goes
+        too, or it would count when its time comes."""
+        now = self._now() // 1000
         with self._store.write() as db:
-            db.execute("DELETE FROM proofs WHERE expires_at <= ?", (ended,))
+            db.execute(
+                "DELETE FROM proofs WHERE expires_at <= ? OR issued_at > ?",
+                (now - _REMEMBERED_SECONDS, now),
+            )
+
+    @staticmethod
+    def _revoke_all(db, agent):
+        """Take back what was measured with another registration."""
+        db.execute("UPDATE proofs SET revoked = 1 WHERE agent_id = ?", (agent,))

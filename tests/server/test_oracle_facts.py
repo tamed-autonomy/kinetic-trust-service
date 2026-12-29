@@ -15,6 +15,7 @@ from kinetic_trust_library.v3.api import (
 
 from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.common.sources import Evidence, claims_again
+from kinetic_trust_service.server.common.web import Refusal
 
 from kinetic_trust_service.server.oracle.registry import Registry
 
@@ -146,6 +147,45 @@ class Restricting(FactsCase):
     def test_an_answer_that_took_too_long(self):
         self.after_measuring(self.wait)
         self.refused(503, "too late", self.about)
+
+    def low_score(self, change, error):
+        """Measure a low score, let ``change`` happen, and look what is stored."""
+        self.pass_time(1, **CRISIS)
+        self.assertFalse(self.measuring.state(AGENT).hibernating)
+        self.after_measuring(change)
+        with self.assertRaises(error):
+            self.about()
+        return self.measuring.state(AGENT).hibernating
+
+    def test_a_low_score_counts_if_the_proof_ends_meanwhile(self):
+        def end():
+            self.now += 7000
+
+        self.assertTrue(self.low_score(end, Refusal))
+
+    def test_a_low_score_counts_if_something_fails(self):
+        def fail(*_):
+            raise OSError("the disk is gone")
+
+        def break_down():
+            self.facts._readiness = fail
+
+        self.assertTrue(self.low_score(break_down, OSError))
+
+    def test_a_good_score_does_not_count_if_nothing_came_of_it(self):
+        self.pass_time(1, **CRISIS)
+        self.about()
+        self.pass_time(1)
+        name = self.proof["proof_id"]
+
+        def forget():
+            with self.store.write() as db:
+                db.execute("DELETE FROM proofs WHERE proof_id = ?", (name,))
+
+        self.after_measuring(forget)
+        with self.assertRaisesRegex(Refusal, "NOT_FOUND"):
+            self.about()
+        self.assertIsNone(self.measuring.state(AGENT).recovering_since)
 
     def wait(self):
         """Another request is faster, after the first one was measured."""
