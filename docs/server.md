@@ -657,9 +657,10 @@ An agent falls into Hibernation with one score below 22. It wakes up after a min
 scores of 24 or more, with a new one every 10 seconds at least. So it has to go on
 asking. This survives a restart of the Oracle.
 
-A low score is on the disk before anybody gets an answer. A good one is written without
-that wait, because the facts for an action count for a tenth of a second only. If the
-power fails right then, the good score can get lost, and the agent sleeps for longer.
+A low score is on the disk before anybody gets an answer, and so is every score that
+changes something else. A good one is written without that wait, because the facts for an
+action count for a tenth of a second only. If the power fails in the next few seconds, it
+can get lost. Then a sleeping agent sleeps for longer.
 
 **An agent that does not ask is not measured.** If it is silent during a crisis, it
 does not fall into Hibernation. Its next proof is measured with the readings of that
@@ -844,8 +845,8 @@ answers 503 and records nothing, because then it cannot.
 ### What it cannot do yet
 
 - **Fast decisions.** KTP-ENFORCE names 15 milliseconds as a target. On one Mac, a
-  request takes about 100, of which the facts are 30. The history of an agent makes
-  most of that: the measured one has 500 acts.
+  request takes about 40, of which the facts are 14. The measured agent has a history
+  of 500 acts, which is the longest that the Oracle takes.
 - **Stop work that has begun.** An action here is one short write.
 - **Supervision.** An action that needs a person is refused.
 - **Sign a refusal with the facts of now.** Library makes a geometry only of the

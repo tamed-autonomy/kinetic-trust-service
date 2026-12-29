@@ -156,15 +156,19 @@ class Measuring:
     def _store_readings(self, db, measured, readings, *, only_good=False):
         """Return the state of the agent after these readings.
 
-        With ``only_good``, raise if there is a low one, or something to record. If
-        good ones get lost, the agent can only sleep for longer. So nobody has to wait
-        until the disk has them, while the facts for an action get old.
+        With ``only_good``, raise if there is a low one, a clock that was corrected, or
+        something to record. If the power fails and good ones get lost, a sleeping
+        agent sleeps for longer. So nobody has to wait until the disk has them, while
+        the facts for an action get old. They could also have shown that the clock was
+        ahead, but for that the program stores its latest time every few seconds.
         """
         memory = self._memory(db, measured.agent)
         before = memory.state()
         if before is not None and is_behind(self._now() // 1000, before):
             # The clock never goes back by itself, so an operator corrected it.
             # Nobody knows what the readings from that future were worth.
+            if only_good:
+                raise _Matters
             memory.restart(measured.at)
         for reading in readings:
             memory.add(reading)
