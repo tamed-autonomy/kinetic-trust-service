@@ -57,6 +57,7 @@ class Registering(KnowledgeCase):
             ("lineage_id", "two words", "lineage_id"),
             ("metadata", {**metadata, "owner": ""}, "metadata.owner"),
             ("metadata", {**metadata, "more": "x"}, "metadata: more is unknown"),
+            ("metadata", {**metadata, "owner": AGENT}, "owner: is a person"),
             ("metadata", {"name": "x", "purpose": "x"}, "owner is missing"),
             ("assurance_level", 0, "assurance_level"),
             ("assurance_level", 4, "assurance_level"),

@@ -11,6 +11,8 @@ import sqlite3
 import time
 import uuid
 
+from ..common.calendar import Calendar
+from ..common.forms import DeclarationRefused
 from ..common.records import RECORD_TYPES, read_time, write_time
 from .signatures import still_needed
 
@@ -42,8 +44,6 @@ _MEMBERS = (*_SCOPE, *_REASONS, "review_at", "ends_at")
 _DAY = 24 * 60 * 60 * 1000
 # This package's choice. KTP-AUDIT asks only that a hold has an end.
 _LONGEST_HOLD = 366
-# After so many days without a look, the date could as well be wrong.
-_LONGEST_PAUSE = 31
 _LOOK_EVERY = 3600
 # This writes the whole file, so not every hour.
 _REWRITE_EVERY = 24 * 3600
@@ -90,10 +90,6 @@ class Retention:
 
     ``days`` says for each kind of record how long it is kept, and for "chain" how
     long the fingerprints are. ``sure`` tells if somebody else confirms the clock.
-
-    A clock that is a year ahead when the program starts would delete everything of a
-    whole year. So after a long pause nothing is deleted until time servers agree with
-    the clock, or until an operator says what date it is.
     """
 
     def __init__(
@@ -104,7 +100,7 @@ class Retention:
         self._days = days
         self._declaration = declaration
         self._now = now
-        self._sure = sure
+        self._calendar = Calendar(store, now=now, sure=sure)
         self._steady = steady
         self._next = steady()
         # The last program may have ended before the file was written anew.
@@ -114,7 +110,7 @@ class Retention:
 
     def look(self):
         """Delete everything that is due, if the last time was an hour ago."""
-        if self._steady() < self._next or self._pause() is not None:
+        if self._steady() < self._next or self._calendar.pause() is not None:
             return
         self._next = self._steady() + _LOOK_EVERY
         self._end_holds()
@@ -143,7 +139,7 @@ class Retention:
             _LOG.info("deleted the contents of %d records", count)
             self._store.shred()
             self._unclean = True
-        self._remember(now)
+        self._calendar.remember()
         if self._unclean and self._steady() >= self._next_rewrite:
             self._rewrite()
 
@@ -159,27 +155,14 @@ class Retention:
         self._unclean, self._failure = False, None
         self._next_rewrite = self._steady() + _REWRITE_EVERY
 
-    def _remember(self, now):
-        # In seconds, as the clock's own floor. The operator can set back both.
-        self._store.raise_floor("retention", now // 1000)
-
-    def _pause(self):
-        """Return the last time that counted, if it is too long ago to go on."""
-        known = self._store.floor("retention")[0] * 1000
-        long_ago = 0 < known < self._now() - _LONGEST_PAUSE * _DAY
-        return known if long_ago and not self._sure() else None
-
     def confirm(self, date, *, by):
         """Go on after a long pause: ``by`` says what date it is."""
-        now = self._now()
-        # The operator's calendar can be a day ahead of UTC, or behind it.
-        near = {write_time(now + days * _DAY)[:10] for days in (-1, 0, 1)}
-        if date not in near:
-            raise HoldRefused(f"date: here it is {write_time(now)[:10]}")
-        known = self._store.floor("retention")[0] * 1000
-        content = {"event": "date_confirmed", "date": date}
-        self._chain.note({**content, "before": write_time(known), "by": by})
-        self._remember(now)
+        try:
+            content = self._calendar.check(date)
+        except DeclarationRefused as error:
+            raise HoldRefused(str(error)) from None
+        self._chain.note({**content, "by": by})
+        self._calendar.remember()
 
     def _end_holds(self):
         # In one transaction, because an operator could end one of them meanwhile.
@@ -247,12 +230,8 @@ class Retention:
     def warnings(self):
         """Say what somebody should look at."""
         found = [] if self._failure is None else [self._failure]
+        found += self._calendar.warnings()
         now = write_time(self._now())
-        if (known := self._pause()) is not None:
-            found.append(
-                f"nothing is deleted now, because the last known date is "
-                f"{write_time(known)[:10]}: confirm that it is {now[:10]}"
-            )
         for hold in self.holds():
             if hold["review_at"] <= now:
                 name, reviewer = hold["hold_id"], hold["reviewer"]

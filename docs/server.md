@@ -216,7 +216,8 @@ ktp-admin clock reset /srv/ktp/oracle
 
 Do this only after such a mistake. The stored time is what keeps expired rights from
 becoming valid again. If the program has made a signing key in the meantime, replace
-it.
+it. Breaches and repairs that the Oracle has stored with a time in the future get the
+present time when it starts again, and the Flight Recorder hears which ones.
 
 To see what a program needs, ask it. `--as` names your own directory with `secret`,
 `tls.key` and `tls.pem`:
@@ -503,6 +504,9 @@ ktp-admin clock confirm /srv/ktp/zone --as ~/ktp 2027-01-15
 A clock that is wrong by less than that can still delete records too early by as many
 days. Time servers prevent this too.
 
+The Oracle forgets who took part in old repairs by the same rule. It needs the same
+command with `--program oracle`.
+
 **What this does not do.** Copies of the database that you make yourself keep what was
 deleted here. Nobody can ask yet for the deletion of single records before their time,
 which KTP-PRIVACY describes for personal data, and its encrypted form for such
@@ -536,6 +540,7 @@ ktp-oracle run /srv/ktp/oracle --zone /srv/ktp/zone
 | `GET` and `POST /v1/breaches`, `POST /v1/breaches/withdraw` | Operators, `GET` also auditors | Shows, enters and withdraws breaches |
 | `POST /v1/breaches/key`, `…/order`, `…/statement`, `…/review` | Operators | Takes the key of somebody who was affected, orders a repair, takes what people signed about it, and gives the verifier all of that |
 | `GET` and `POST /v1/assessments`, `POST /v1/assessments/enter`, `…/suspend` | Operators, `GET` also auditors | Shows and orders readiness tests, takes signed ones, and stops trusting one |
+| `POST /v1/date` | Operators | Says what date it is, so that the Oracle forgets again what is due after a long pause |
 
 Whatever the operator enters goes to the Flight Recorder, together with who entered
 it. This also works while the Flight Recorder is away: the record waits. With a clock
@@ -657,7 +662,8 @@ shows the account of the zone, which never names a person:
   capacity. With the draft, the breaches of a single lineage therefore never bring the
   index above 1. What is above 1 is the excess, and adds pressure to every decision
   about every agent. **Time does not remove it, only more repairs do.** Another
-  declaration does not remove it either.
+  declaration does not remove it either. But each window counts by the rules that hold
+  when it ends. So a new `criticality` also counts for the breaches of the same window.
 - the reproduction: how many breaches come from repairs. That is each
   `seeking-without-attendance`, and each time that somebody says later that a repaired
   harm remains, divided by all breaches of that time. KTP-REPAIR has no formula for it,
@@ -747,12 +753,14 @@ The Oracle only collects that.
 7. You enter `verified.json` like the other statements, within 24 hours. If somebody
    said something else meanwhile, the verifier needs a new review. The Flight Recorder gets the
    record of the reconciliation, and the breach is closed as soon as it has confirmed it.
+   With that, all readiness tests of the lineage end, also those that somebody has begun.
 
 The record names who took part, who acknowledged the breach, which harm remains, who
 verified it and what they said about their independence. Of all other statements the
 Flight Recorder gets only the digest and the kind, except for those of the owner, which
-it gets word for word. To withdraw a breach ends its repair too, and the Flight Recorder
-keeps what was ordered and asked for.
+it gets word for word. If somebody affected tells later which harm remains, it gets that
+as well. To withdraw a breach ends its repair too, and the Flight Recorder keeps what
+was ordered and asked for.
 
 #### What a repaired breach costs
 
@@ -763,18 +771,24 @@ breach never costs less than the one before. For a class with a `delta` of 0.25,
 standing of 80 becomes 60, and with another breach 45.
 
 - **After a repair an agent needs a new readiness test for every action.** The earlier
-  ones were from before it.
+  ones were from before it, and so are the orders for one.
 - **This limit stays for now.** Only later acts of the agent can lift it, and these
   programs cannot count acts yet.
-- A new declaration with a smaller `delta` lifts no limit. One with a larger `delta`
-  also counts for the breaches of before.
+- A new declaration with a smaller `delta` or `unrepaired_raise` lifts no limit. One
+  with a larger value also counts for the breaches of before, and that stays, whatever
+  you declare later.
+- An agent that is registered again in another lineage brings its costs with it. The next
+  breach in that lineage costs at least as much as its last one.
 - The record stays open to everybody whom the breach affected. If they say later that
   harm is not repaired, you enter that in the same way. The breach stays closed, but it
   costs more.
 - Who took part and what they said is deleted after the days of `reconciliation` in
-  `records.kept`, both in the Flight Recorder and in the Oracle, but not before
-  `rest_seconds` are over. The breach stays closed and costs the same. Nobody can add
-  anything to it then.
+  `records.kept`, both in the reconciliation of the Flight Recorder and in the Oracle,
+  but not before `rest_seconds` are over. The breach stays closed and costs the same.
+  Nobody can add anything to it then. **The records about the way there are of the type
+  `system_event`**: the breach with its reason and with everybody whom it affected, the
+  order, the keys, and what the owner signed. The draft keeps those for two years.
+  Declare fewer days for them if names must not stay for that long.
 
 A breach needs its place in the Flight Recorder before it can be repaired. One that was
 entered with an earlier version of these programs never gets it. Stop the enforcement
@@ -1223,6 +1237,9 @@ program stops, it takes no new request and gives the running ones ten seconds.
   `AUTHZ_HIBERNATING` in its registry of codes. The Oracle uses the one of the example.
 - KTP-ORACLE gives each revocation a reason, and tells the agent. Here a revoked proof
   has no reason, and the agent finds out at its next request.
+- KTP-REPAIR keeps a reconciliation open to those whom the breach affected, and names no
+  end. Here nobody can add anything after the days of `reconciliation`, because the names
+  are gone then.
 - When Soul refuses a proof, the Oracle answers with `AUTHZ_SOUL_VETO` of
   KTP-TRANSPORT. The headers `X-KTP-Veto` and `X-KTP-Veto-Type` of KTP-CORE belong to
   the refusal of an action, and no action was tried yet.

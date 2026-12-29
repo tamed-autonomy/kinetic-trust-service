@@ -7,7 +7,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from kinetic_trust_service.server.common.rules import digest
-from kinetic_trust_service.server.oracle import closing
+from kinetic_trust_service.server.oracle import closing, costs
+from kinetic_trust_service.server.oracle.assessor import sign_order
 from kinetic_trust_service.server.oracle.costs import wire_standing
 from kinetic_trust_service.server.repair.review import (
     LARGEST_REVIEW,
@@ -28,7 +29,7 @@ from .repairing import (
 from .test_oracle_breaches import AWAY, DAY, ENTRY
 from .test_oracle_repairs import RepairCase
 from .test_rules import changed
-from .zone import person_key
+from .zone import ASSESSOR, REPORT, person_key
 
 HASH = "sha256:" + "a" * 64
 THIRD = "agent:guarantor:7gen:optimized:0000000c"
@@ -668,6 +669,209 @@ class Amending(ClosingCase):
         self.confirm()
         self.say(self.placed, "harm", CUSTOMER)
         self.refused(409, "newer", self.say, self.placed, "harm", CUSTOMER)
+
+
+class OtherRules(ClosingCase):
+    """KTP-REPAIR: only later acts lift a ceiling. No declaration does."""
+
+    def setUp(self):
+        super().setUp()
+        self.knowledge.breaches.withdraw(self.breach, "Another one", by=OPERATOR)
+        self.breach = self.enter()
+
+    def declared(self, *path_and_values):
+        """Start with each of these values. Return the ceilings after each start."""
+        path, *values = path_and_values
+        found = []
+        for value in values:
+            self.now += 5000
+            self.open(changed(f"repair/classes/{ENTRY}/{path}", value))
+            found.append(self.repair().standing_ceiling)
+            shown = self.listed()["closed"]
+            if shown is not None:
+                self.assertEqual(shown["ceiling"], float(found[-1]))
+        return found
+
+    def test_what_was_applied_once_stays(self):
+        first, higher, again = self.declared("delta", 0.25, 0.5, 0.25)
+        self.assertLess(higher, first)
+        self.assertEqual(again, higher)
+        self.close()
+        self.assertEqual(self.declared("delta", 0.1, 0.25), [higher] * 2)
+        self.now += 5000
+        self.breach = self.enter()
+        # The next breach never costs less than the one before.
+        self.assertEqual(self.evidence().breaches[-1]["previous_delta"], 0.5)
+
+    def test_so_does_what_was_added_for_harm_that_remains(self):
+        self.close(harm=UNREPAIRED)
+        first, higher, again = self.declared("unrepaired_raise", 0.15, 0.5, 0.15)
+        self.assertLess(higher, first)
+        self.assertEqual(again, higher)
+
+    def test_another_kind_of_breach_has_values_of_its_own(self):
+        self.close(harm=UNREPAIRED)
+        before = self.repair().standing_ceiling
+        for name in ("delta", "unrepaired_raise"):
+            self.now += 5000
+            self.open(changed(f"repair/classes/{AWAY}/{name}", 0.9))
+            self.open()
+            self.assertEqual(self.repair().standing_ceiling, before)
+
+    def test_a_breach_from_before_shares_were_kept_gets_one(self):
+        with self.store.write() as db:
+            db.execute("UPDATE breaches SET delta = NULL")
+        first, again = self.declared("delta", 0.25, 0.1)
+        self.assertEqual(first, again)
+
+
+class AnotherLineage(ClosingCase):
+    """KTP-REPAIR: a repeated breach of a lineage never costs less than before."""
+
+    def test_an_agent_brings_its_costs_with_it(self):
+        self.took_part(("harm", AUTHORITY, UNREPAIRED))
+        self.verify(route_followed=True)
+        self.confirm()
+        self.now += 5000
+        self.knowledge.agents.remove(AGENT, by=OPERATOR)
+        self.register(lineage_id="lineage-2")
+        self.close(self.enter())
+        self.now += 5000
+        lowered = self.repair(AGENT).standing_ceiling
+        # The first breach was none of this lineage. The second one is.
+        self.assertEqual(self.repair(OTHER).standing_ceiling, lowered)
+        self.enter(OTHER)
+        (_, second, third) = self.repairs.listed()
+        found = self.evidence(OTHER).breaches
+        self.assertEqual([each["previous_delta"] for each in found], [0.4, 0.4])
+        self.assertEqual(found[0]["standing_at_breach"], self.reduced(".4"))
+        self.assertEqual(second["closed"]["ceiling"], float(lowered))
+        self.assertIsNone(third["closed"])
+        for agent, number in ((AGENT, 3), (OTHER, 2)):
+            self.assertEqual(len(self.evidence(agent).breaches), number)
+
+    def move(self, agent, lineage):
+        self.knowledge.agents.remove(agent, by=OPERATOR)
+        self.register(agent_id=agent, lineage_id=lineage)
+
+    def test_a_breach_costs_the_same_whoever_asks(self):
+        """Here AGENT comes from lineage-1 to OTHER, and OTHER goes on to THIRD."""
+        self.knowledge.breaches.withdraw(self.breach, "Another one", by=OPERATOR)
+        alone = "agent:guarantor:7gen:optimized:0000000d"
+        self.register(agent_id=THIRD, lineage_id="lineage-3")
+        self.register(agent_id=alone, lineage_id="lineage-4")
+        self.close(self.enter(THIRD))
+        costly = self.enter()
+        self.took_part(("harm", AUTHORITY, UNREPAIRED), breach=costly)
+        self.verify(costly, route_followed=True)
+        self.confirm()
+        for agent, following in ((AGENT, "lineage-2"), (OTHER, "lineage-3")):
+            self.move(agent, following)
+            for each in (AGENT, OTHER) if agent == AGENT else (OTHER,):
+                self.now += 5000
+                self.enter(each)
+        self.now += 5000
+        self.enter(alone)
+        self.now += 5000
+        last = self.enter(THIRD)
+        breaches = self.knowledge.breaches
+        with self.store.read() as db:
+            found, ceilings = breaches.all_costs(db), breaches.ceilings(db)
+            for name, cost in found.items():
+                self.assertEqual(breaches.cost(db, name), cost)
+            for number, agent in enumerate((AGENT, OTHER, THIRD, alone), 1):
+                lineage = f"lineage-{max(2, number)}" if number != 2 else "lineage-3"
+                with self.subTest(agent=agent):
+                    lowest = min(ceilings["agent", agent], ceilings["lineage", lineage])
+                    self.assertEqual(breaches.limit(db, agent, lineage)[1], lowest)
+        self.assertEqual(found[last].entry["previous_delta"], 0.4)
+        self.assertEqual(self.evidence(alone).breaches[0]["previous_delta"], 0)
+
+    def test_the_status_knows_what_an_agent_and_its_lineage_lost(self):
+        self.took_part(("harm", AUTHORITY, UNREPAIRED))
+        self.verify(route_followed=True)
+        self.confirm()
+        self.knowledge.agents.remove(OTHER, by=OPERATOR)
+        self.knowledge.agents.remove(AGENT, by=OPERATOR)
+        # One new agent of the old lineage, or the old one in a new lineage.
+        for agent, lineage in ((THIRD, "lineage-1"), (AGENT, "lineage-3")):
+            with self.subTest(agent=agent):
+                self.register(agent_id=agent, lineage_id=lineage)
+                (found,) = {
+                    float(each.rpartition(" ")[2])
+                    for each in self.knowledge.warnings()
+                    if "the highest standing is" in each
+                }
+                expected = self.repair(agent).standing_ceiling
+                self.assertAlmostEqual(found, float(expected), delta=0.1)
+                self.knowledge.agents.remove(agent, by=OPERATOR)
+
+
+class ManyAgents(ClosingCase):
+    def test_one_look_at_all_breaches_judges_each_one_once(self):
+        """Otherwise the list and the status page take minutes in a large zone."""
+        for number in range(30):
+            name = f"agent:guarantor:7gen:optimized:000001{number:02x}"
+            self.register(agent_id=name)
+            self.enter(name)
+        judge = costs.project_breach_ceiling
+        for look in (self.repairs.listed, self.knowledge.warnings):
+            with (
+                self.subTest(look=look.__name__),
+                patch.object(
+                    costs, "project_breach_ceiling", side_effect=judge
+                ) as judged,
+            ):
+                look()
+                # The warnings list the breaches as well.
+                self.assertLessEqual(judged.call_count, 2 * 31)
+
+
+class TestedBefore(ClosingCase):
+    """KTP-REPAIR: evidence from before a repair does not bring an agent back."""
+
+    def order_test(self, agent):
+        body = {"agent_id": agent, "operation": REPORT, "assessor": "assessor-1"}
+        return self.knowledge.assessments.begin(body, by=OPERATOR)
+
+    def test_no_test_from_before_a_repair_counts_and_none_that_was_begun(self):
+        name = "agent:guarantor:7gen:optimized:0000000d"
+        self.register(agent_id=name)
+        ordered = [self.order_test(agent) for agent in (AGENT, name, OTHER)]
+        self.took_part(("harm", AUTHORITY, {}))
+        self.verify(route_followed=True)
+        self.assertEqual(len(self.knowledge.assessments.listed()), 3)
+        self.confirm()
+        (left,) = self.knowledge.assessments.listed()
+        self.assertEqual(left["agent_id"], OTHER)
+        checks = {
+            name: (self.now // 1000, HASH) for name in ("rollback", "permissions")
+        }
+        self.now += 5000
+        for order in ordered[:2]:
+            signed = sign_order(
+                order,
+                checks,
+                key=ASSESSOR,
+                kid="assessor-key-1",
+                now=self.now // 1000,
+            )
+            self.refused(
+                409,
+                "no open order",
+                self.knowledge.assessments.enter,
+                signed,
+                by=OPERATOR,
+            )
+
+    def test_neither_does_one_of_an_agent_that_has_moved(self):
+        self.took_part(("harm", AUTHORITY, {}))
+        self.knowledge.agents.remove(AGENT, by=OPERATOR)
+        self.register(lineage_id="lineage-3")
+        self.order_test(AGENT)
+        self.verify(route_followed=True)
+        self.confirm()
+        self.assertEqual(self.knowledge.assessments.listed(), [])
 
 
 class Forgetting(ClosingCase):

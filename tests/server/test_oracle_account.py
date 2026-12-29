@@ -2,7 +2,9 @@
 
 import unittest
 from fractions import Fraction
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+
+from kinetic_trust_library import ValidationError
 
 from kinetic_trust_service.server.oracle import account as account_module
 
@@ -289,6 +291,17 @@ class Showing(ClosingCase):
                 "reproduction_too_high": False,
             },
         )
+
+    def test_an_account_that_library_refuses_is_said(self):
+        """Every action is refused then. The operator has to know why."""
+        text = "Library refuses the account"
+        self.assertNotIn(text, "".join(self.knowledge.warnings()))
+        sources = MagicMock()
+        sources.ambient.evaluate.side_effect = ValidationError("too large")
+        with patch.object(self.knowledge, "_sources", return_value=(None, sources)):
+            self.assertIsNone(self.knowledge.account())
+            (found,) = self.knowledge.warnings_of_breaches()
+        self.assertIn(text, found)
 
     def test_warnings_name_only_what_somebody_has_to_do(self):
         text = "an open breach stops the whole zone"

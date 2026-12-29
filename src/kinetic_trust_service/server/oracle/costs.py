@@ -73,19 +73,21 @@ class Breached:
 
     name: str
     number: int
+    agent: str
+    lineage: str
     entry_class: str
     breached_at: int
     # That of the registration, before any breach.
     standing: float
     anchor: str
-    # The share that the rules declared when the breach was entered.
-    delta: float | None
+    # The largest share that the rules declared since the breach was entered.
+    delta: float
     # How many take part in the repair.
     parties: int
     # When its reconciliation came into the chain, or None as long as it is open.
     closed_at: int | None = None
-    # ``harm`` by the number of each affected party, ``raise`` for harm that is not
-    # repaired as the rules declared it then or None, and ``route_followed``.
+    # ``harm`` by the number of each affected party, the largest ``raise`` that the rules
+    # declared since for harm that is not repaired or None, and ``route_followed``.
     facts: dict | None = None
 
 
@@ -159,7 +161,7 @@ def _previous(breach, before, *, declared, declared_raise):
     not repaired, a breach from between this one and its repair can cost more than it
     did. Library has no other way to say it.
     """
-    if breach.delta is not None and breach.delta > declared:
+    if breach.delta > declared:
         before = max(before, breach.delta)
     raised = breach.facts and breach.facts["raise"]
     if raised and raised > declared_raise:

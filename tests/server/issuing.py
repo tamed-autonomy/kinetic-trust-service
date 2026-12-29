@@ -1,7 +1,5 @@
 """An Oracle's parts that sign, with a clock that the test sets."""
 
-from types import SimpleNamespace
-
 from kinetic_trust_service.server.common.keys import Keys
 from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.oracle.app import UPGRADES
@@ -12,24 +10,6 @@ from kinetic_trust_service.server.oracle.proofs import Proofs
 from .oracle import AGENT, OPERATOR, Voices, crisis
 from .test_oracle_assessments import AssessmentCase
 from .zone import REPORT, SECRET
-
-
-class Clock:
-    """A trusted clock that shows the time of the test."""
-
-    def __init__(self, test):
-        self._test = test
-        self.healthy = True
-
-    @property
-    def latest(self):
-        return self._test.now // 1000
-
-    def read(self):
-        return SimpleNamespace(time=self.latest, healthy=self.healthy)
-
-    def milliseconds(self):
-        return self._test.now
 
 
 class IssuingCase(Voices, AssessmentCase):
@@ -43,7 +23,6 @@ class IssuingCase(Voices, AssessmentCase):
         return super().register(**{"resilience_history": history, **changes})
 
     def setUp(self):
-        self.clock = Clock(self)
         super().setUp()
         self.report()
         self.answer()

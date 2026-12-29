@@ -118,6 +118,7 @@ class Allowing(OracleCase):
             ("POST", ASSESSMENTS): ("operator",),
             ("POST", f"{ASSESSMENTS}/enter"): ("operator",),
             ("POST", f"{ASSESSMENTS}/suspend"): ("operator",),
+            ("POST", "/v1/date"): ("operator",),
             ("POST", f"{FEED}/readings"): ("sensor",),
             ("POST", f"{FEED}/readings/batch"): ("sensor",),
         }

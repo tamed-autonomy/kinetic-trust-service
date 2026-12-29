@@ -12,6 +12,7 @@ from ..common.documents import read_object
 from ..common.records import new_record, read_time, write_time
 from ..repair.statements import UNDECLARED, UNREPAIRABLE, agents_of, parties_of
 from .account import AWAY
+from .agents import Agents
 from .breaches import parties_in
 from .costs import DECLARED, project
 from .entries import conflict
@@ -51,15 +52,31 @@ def _word(harm):
 
 class Closings:
     """``kept_days`` says for how long the names in a reconciliation are needed, and
-    ``agent_of`` finds the registration of an agent at a moment."""
+    ``agent_of`` finds the registration of an agent at a moment. ``ended`` ends every
+    test of an agent."""
 
-    def __init__(self, rules, store, *, put, now, breaches, agent_of, kept_days):
+    def __init__(
+        self,
+        rules,
+        store,
+        *,
+        put,
+        clock,
+        calendar,
+        breaches,
+        agent_of,
+        ended,
+        kept_days,
+    ):
         self._rules = rules
         self._store = store
         self._put = put
-        self._now = now
+        self._now = clock.milliseconds
+        self._clock = clock
+        self._calendar = calendar
         self._breaches = breaches
         self._agent_of = agent_of
+        self._ended = ended
         self._kept = max(kept_days * _DAY, rules.rest_seconds * 1000)
 
     @staticmethod
@@ -300,20 +317,64 @@ class Closings:
 
     def confirmed(self, db, record_id, record_hash):
         """Hear that a record is in the chain. If it is a reconciliation, its breach is
-        closed from now on."""
+        closed from now on.
+
+        The record can come into the chain while nobody trusts the clock here. KTP-REPAIR
+        wants a test of readiness from after the repair, so all others end, also those
+        that somebody has begun.
+        """
+        query = """SELECT breach_id, agent_id, lineage_id, entered_at
+                   FROM reconciled JOIN breaches USING (breach_id)
+                   WHERE reconciled.record_id = ?"""
+        found = db.execute(query, (record_id,)).fetchone()
+        if found is None:
+            return
+        name, agent, lineage, entered_at = found
         db.execute(
-            """UPDATE reconciled SET anchor = ?, anchored_at = max(?, (
-                   SELECT entered_at FROM breaches
-                   WHERE breaches.breach_id = reconciled.breach_id))
-               WHERE record_id = ?""",
-            (record_hash, self._now(), record_id),
+            "UPDATE reconciled SET anchor = ?, anchored_at = ? WHERE breach_id = ?",
+            (record_hash, max(self._clock.known(), entered_at), name),
         )
+        for each in {agent, *Agents.in_lineage(db, lineage)}:
+            self._ended(db, each)
+
+    def correct(self):
+        """Bring back to now every time that a wrong clock has put into the future.
+
+        That can happen without time servers, until an operator sets the clock back.
+        Library refuses an account in which something has not happened yet.
+        """
+        if not self._clock.read().healthy:
+            return
+        now, moments = self._now(), ("breached_at", "entered_at")
+        late = "SELECT breach_id FROM {} WHERE max({}, {}) > ?"
+        queries = (
+            late.format("breaches", *moments),
+            late.format("reconciled", "anchored_at", "coalesce(raised_at, 0)"),
+        )
+        with self._store.read() as db:
+            names = {name for each in queries for (name,) in db.execute(each, (now,))}
+        if not names:
+            return
+        with self._store.write() as db:
+            for table, columns in (
+                ("breaches", moments),
+                ("reconciled", ("anchored_at", "raised_at")),
+            ):
+                for column in columns:
+                    db.execute(
+                        f"UPDATE {table} SET {column} = ?1 WHERE {column} > ?1", (now,)
+                    )
+            content = {"event": "times_corrected", "breaches": sorted(names)}
+            self._put(db, new_record("system_event", at=now, content=content))
 
     def forget(self):
         """Remove who took part in old repairs, and what they said.
 
         KTP-REPAIR: this does not open the breach again. What it costs stays as well.
         """
+        if not self._clock.read().healthy or self._calendar.pause() is not None:
+            return
+        self._calendar.remember()
         query = """SELECT breach_id FROM reconciled
                    WHERE NOT forgotten AND anchored_at < ?"""
         until = (self._now() - self._kept,)

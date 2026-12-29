@@ -37,6 +37,8 @@ def breach(number, *, at=0, closed=None, raised=None, **changes):
     return Breached(
         **{
             "name": f"breach-{number}",
+            "agent": AGENT,
+            "lineage": "lineage-1",
             "number": number,
             "entry_class": CLASSES[0],
             "breached_at": (NOW + at) * 1000,
@@ -157,10 +159,6 @@ class Costing(unittest.TestCase):
         (cost,) = costs([breach(1, delta=0.1)], ZoneRules(body(cheap)))
         self.assertEqual(cost.delta, 0.1)
         self.assertEqual(cost.entry["previous_delta"], 0)
-
-    def test_a_breach_from_before_shares_were_kept(self):
-        (cost,) = costs([breach(1, delta=None)], self.rules)
-        self.assertEqual(cost.delta, 0.25)
 
     def test_a_standing_cannot_lose_more_than_everything(self):
         rules = changed(f"repair/classes/{CLASSES[0]}/delta", 0.95)

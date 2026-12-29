@@ -84,13 +84,13 @@ class _Row(NamedTuple):
 
 
 class Account:
-    """``now`` gives milliseconds since 1970."""
+    """``known`` gives milliseconds since 1970 that have surely come."""
 
-    def __init__(self, rules, store, *, now):
+    def __init__(self, rules, store, *, known):
         self._rules = rules
         self._store = store
         self._composed = None
-        self._keep_profile(now() // 1000)
+        self._keep_profile(known() // 1000)
 
     def _keep_profile(self, now):
         """Remember the rules about repairs, if they are others than the last time.
@@ -101,10 +101,12 @@ class Account:
         query = """SELECT number, since, body FROM ambient_profiles
                    ORDER BY number DESC LIMIT 1"""
         with self._store.write() as db:
+            # Such a time came from a wrong clock, so those rules never counted.
+            db.execute("DELETE FROM ambient_profiles WHERE since > ?", (now,))
             last = db.execute(query).fetchone()
             if last is not None and _essence(last[2]) == _essence(raw):
                 return
-            if last is not None and last[1] >= now:
+            if last is not None and last[1] == now:
                 # The one before did not last a second.
                 db.execute("DELETE FROM ambient_profiles WHERE number = ?", (last[0],))
             db.execute(

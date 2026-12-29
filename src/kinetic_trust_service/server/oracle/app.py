@@ -72,7 +72,8 @@ class Oracle:
         self.knowledge = Knowledge(
             rules,
             program.store,
-            **tools,
+            put=program.outbox.put,
+            clock=program.clock,
             people=program.declaration.people,
             kept_days=kept["days"],
         )
@@ -89,11 +90,7 @@ class Oracle:
         )
         program.tasks.append(self.pep.hold)
         program.advice.append(self.knowledge.warnings)
-        program.jobs += [
-            self.proofs.forget,
-            self.knowledge.soul.forget,
-            self.knowledge.closings.forget,
-        ]
+        program.jobs += [self.proofs.forget, *self.knowledge.jobs]
         program.tell_revocation = partial(self.stops.tell, "key_revoked")
         self.routes = (
             *self._proof_routes(),
@@ -167,6 +164,7 @@ class Oracle:
             Route("POST", tests, self._order_test, callers=_OPERATOR),
             Route("POST", f"{tests}/enter", self._enter_test, callers=_OPERATOR),
             Route("POST", f"{tests}/suspend", self._suspend_test, callers=_OPERATOR),
+            Route("POST", "/v1/date", self._confirm_date, callers=_OPERATOR),
         )
 
     def _check_time(self):
@@ -445,6 +443,11 @@ class Oracle:
             "status": "suspended",
         }
         return await self._told(json_response(found), "test_suspended", agent)
+
+    async def _confirm_date(self, request):
+        body = request.members(date=str)
+        await self._enter(self.knowledge.confirm, body["date"], request=request)
+        return json_response(body)
 
 
 def main(arguments=None):

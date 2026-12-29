@@ -6,6 +6,7 @@ standing. KTP-REPAIR attaches it to the lineage, so that no other name and no ne
 registration sheds it.
 """
 
+import json
 import uuid
 from dataclasses import replace
 
@@ -44,7 +45,7 @@ BREACH_ANCHORS = (
 )
 
 BREACH_SHARES = (
-    # What the rules declared when somebody entered the breach.
+    # The largest share that the rules have declared since the breach.
     "ALTER TABLE breaches ADD COLUMN delta REAL",
     "CREATE INDEX breach_agents ON breaches (agent_id)",
     "CREATE INDEX breach_lineages ON breaches (lineage_id)",
@@ -80,6 +81,31 @@ class Breaches:
         self._now = now
         self._agent_of = agent_of
         self._standing_of = standing_of
+        self._keep_shares()
+
+    def _keep_shares(self):
+        """Remember what these rules make of the breaches that there are, if it is more.
+
+        KTP-REPAIR lets nothing but later acts lift a ceiling. So what a declaration has
+        once taken away does not come back with the next one.
+        """
+        rules = self._rules
+        shares = [
+            {"class": name, "delta": delta, "raise": rules.breach_raises[name]}
+            for name, delta in rules.breach_deltas.items()
+        ]
+        with self._store.write() as db:
+            db.executemany(
+                """UPDATE breaches SET delta = :delta
+                   WHERE entry_class = :class AND coalesce(delta, 0) < :delta""",
+                shares,
+            )
+            db.executemany(
+                """UPDATE reconciled SET facts = json_set(facts, '$.raise', :raise)
+                   WHERE json_extract(facts, '$.raise') < :raise AND breach_id IN (
+                       SELECT breach_id FROM breaches WHERE entry_class = :class)""",
+                shares,
+            )
 
     def _check(self, body):
         check_object(
@@ -159,6 +185,8 @@ class Breaches:
             name=name,
             # Library sees it after those of the same moment.
             number=float("inf"),
+            agent=agent["agent_id"],
+            lineage=lineage,
             entry_class=entry_class,
             breached_at=breached_at,
             standing=wire_standing(self._standing_of(agent)),
@@ -258,15 +286,47 @@ class Breaches:
             return self.all(db)
 
     @staticmethod
-    def _breached(db, agent, lineage):
-        """Return the breaches of an agent and of every other one of its lineage."""
+    def _joined(db, agent, lineage):
+        """Return the names of all agents whose breaches depend on each other.
+
+        They share a lineage, or one of them had another lineage before. What a breach
+        costs follows from the ones before it, whoever asks.
+        """
+        agents, lineages = {agent}, {lineage}
+        new = agents, lineages
+        while any(new):
+            query = """SELECT DISTINCT agent_id, lineage_id FROM breaches
+                       WHERE agent_id IN (SELECT value FROM json_each(?))
+                           OR lineage_id IN (SELECT value FROM json_each(?))"""
+            asked = [json.dumps(sorted(names)) for names in new]
+            pairs = db.execute(query, asked).fetchall()
+            new = (
+                {name for name, _ in pairs} - agents,
+                {name for _, name in pairs} - lineages,
+            )
+            agents, lineages = agents | new[0], lineages | new[1]
+        return json.dumps(sorted(agents))
+
+    @classmethod
+    def _breached(cls, db, agent, lineage):
+        """Return each breach on which the cost of one of this agent, or of any other
+        one of its lineage, depends."""
+        return cls._read(
+            db,
+            "WHERE b.agent_id IN (SELECT value FROM json_each(?))",
+            cls._joined(db, agent, lineage),
+        )
+
+    @staticmethod
+    def _read(db, which="", *values):
         rows = db.execute(
-            """SELECT b.breach_id, b.number, b.entry_class, b.breached_at, b.standing, b.anchor,
-                      b.delta, b.body, r.anchored_at, r.facts
-               FROM breaches AS b LEFT JOIN reconciled AS r
-                   ON r.breach_id = b.breach_id AND r.anchor IS NOT NULL
-               WHERE b.agent_id = ? OR b.lineage_id = ?""",
-            (agent, lineage),
+            f"""SELECT b.breach_id, b.number, b.agent_id, b.lineage_id, b.entry_class,
+                       b.breached_at, b.standing, b.anchor, b.delta, b.body,
+                       r.anchored_at, r.facts
+                FROM breaches AS b LEFT JOIN reconciled AS r
+                    ON r.breach_id = b.breach_id AND r.anchor IS NOT NULL
+                {which}""",
+            values,
         )
         found = []
         for *plain, raw, closed_at, facts in rows.fetchall():
@@ -294,19 +354,32 @@ class Breaches:
 
     def all_costs(self, db):
         """Return what each breach costs, by its name."""
-        found = {}
-        query = "SELECT DISTINCT agent_id, lineage_id FROM breaches"
-        for agent, lineage in db.execute(query).fetchall():
-            for cost in costs(self._breached(db, agent, lineage), self._rules):
-                found.setdefault(cost.name, {})[agent, lineage] = cost
-        query = "SELECT breach_id, agent_id, lineage_id FROM breaches"
-        # The breach of an agent can count for another lineage, which it came from.
-        return {name: found[name][*whose] for name, *whose in db.execute(query)}
+        found, left = {}, self._read(db)
+        while left:
+            agents, lineages, size = {left[0].agent}, {left[0].lineage}, 0
+            while size != (size := len(agents) + len(lineages)):
+                for breach in left:
+                    if breach.agent in agents or breach.lineage in lineages:
+                        agents.add(breach.agent)
+                        lineages.add(breach.lineage)
+            joined = [breach for breach in left if breach.agent in agents]
+            left = [breach for breach in left if breach.agent not in agents]
+            found |= {cost.name: cost for cost in costs(joined, self._rules)}
+        return found
+
+    def _lowering(self, db, agent, lineage):
+        """Return what each breach costs that lowers this agent, in their order."""
+        breaches = self._breached(db, agent, lineage)
+        names = {
+            breach.name
+            for breach in breaches
+            if breach.agent == agent or breach.lineage == lineage
+        }
+        return [cost for cost in costs(breaches, self._rules) if cost.name in names]
 
     def known(self, db, agent, lineage):
         """Return the breaches that lower this agent, in the form of ``Evidence``."""
-        found = costs(self._breached(db, agent, lineage), self._rules)
-        return [cost.entry for cost in found]
+        return [cost.entry for cost in self._lowering(db, agent, lineage)]
 
     @staticmethod
     def barred(db):
@@ -319,6 +392,17 @@ class Breaches:
     def limit(self, db, agent, lineage):
         """Return whether a breach bars this agent, and the ceiling of its standing.
         That is None without any breach."""
-        found = list(costs(self._breached(db, agent, lineage), self._rules))
+        found = self._lowering(db, agent, lineage)
         ceiling = min((cost.ceiling for cost in found), default=None)
         return any(cost.is_open for cost in found), ceiling
+
+    def ceilings(self, db):
+        """Return the lowest ceiling of each agent and of each lineage that ever had a
+        breach. This judges every breach once, for a look at all agents."""
+        judged, found = self.all_costs(db), {}
+        query = "SELECT breach_id, agent_id, lineage_id FROM breaches"
+        for name, agent, lineage in db.execute(query):
+            for one in (("agent", agent), ("lineage", lineage)):
+                ceiling = judged[name].ceiling
+                found[one] = min(found.get(one, ceiling), ceiling)
+        return found

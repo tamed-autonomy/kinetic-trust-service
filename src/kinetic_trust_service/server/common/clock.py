@@ -134,18 +134,29 @@ class TrustedClock:
     def _in_step(self):
         return abs(self._ahead) <= _TOLERANCE
 
+    def _look(self):
+        """Return the time of the computer, and whether it can be trusted."""
+        wall, at = self._step()
+        healthy = (
+            self._agreed
+            and self._in_step()
+            and int(wall) >= self.latest
+            and not (self._servers and at - self._agreed_at > _LONGEST_SILENCE)
+        )
+        if healthy:
+            self.latest = int(wall)
+        return wall, healthy
+
     def read(self):
         with self._lock:
-            wall, at = self._step()
-            healthy = (
-                self._agreed
-                and self._in_step()
-                and int(wall) >= self.latest
-                and not (self._servers and at - self._agreed_at > _LONGEST_SILENCE)
-            )
-            if healthy:
-                self.latest = int(wall)
+            wall, healthy = self._look()
             return ClockReading(int(wall), healthy)
+
+    def known(self):
+        """Return milliseconds that have surely come: now, or the last trusted time."""
+        with self._lock:
+            wall, healthy = self._look()
+            return int(wall * 1000) if healthy else self.latest * 1000
 
     def confirmed(self):
         """Tell whether time servers agree with this clock, and not only itself."""

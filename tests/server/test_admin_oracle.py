@@ -102,6 +102,18 @@ class TellingAboutAgents(AskingTheOracle):
         )
 
 
+class TellingTheDate(AskingTheOracle):
+    async def test_the_oracle_deletes_again_after_a_long_pause(self):
+        words = ("clock", "confirm")
+        which = ("--program", "oracle")
+        printed = await self.command(self.do, *words, self.day(0), *which)
+        self.assertIn("deletes again", printed)
+        self.assertGreater(self.oracle.program.store.floor("retention")[0], 0)
+        await self.command(
+            self.refused, *words, "2020-01-01", *which, text=("here it is",)
+        )
+
+
 class TellingWhatOthersSay(AskingTheOracle):
     async def test_an_answer_and_a_veto(self):
         printed = await self.command(self.do, "soul", "list")
@@ -157,6 +169,11 @@ class TellingWhatOthersSay(AskingTheOracle):
             self.do, "breach", "withdraw", breach["breach_id"], "--reason", "Wrong log"
         )
         self.assertEqual(self.oracle.knowledge.breaches.listed(), [])
+
+    async def test_an_account_that_library_refuses(self):
+        with patch.object(self.oracle.knowledge, "account", return_value=None):
+            printed = await self.command(self.do, "breach", "list")
+        self.assertIn("Library refuses the account", printed)
 
     async def test_list_the_sensors(self):
         printed = await self.command(self.do, "sensor", "list")

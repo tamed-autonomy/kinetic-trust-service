@@ -187,6 +187,9 @@ def _print_repair(breach):
 
 def _print_account(account):
     """Print what breaches mean for the whole zone. KTP-REPAIR asks for it."""
+    if account is None:
+        print("Library refuses the account of this zone. The status says more.")
+        return
     print(
         f"The zone has {account['open']} to repair. Change in this window: "
         f"{account['change_of_open']:+}. Its capacity: {account['capacity']}."
