@@ -71,7 +71,10 @@ class EnforcingCase(IssuingCase):
         self.proof = self.issue()
 
     def start(self, **changes):
-        """Start the enforcement point, or start it again."""
+        """Start the enforcement point, or start it again.
+
+        A change to None takes what the program itself uses.
+        """
         if self.pep_store is not None:
             self.pep_store.close()
         self.pep_store = Store(self.pep_path, owner=self.pep, upgrades=UPGRADES)
@@ -87,18 +90,16 @@ class EnforcingCase(IssuingCase):
             record=self.put,
         )
         self.pep_keys.make_missing()
-        self.gate = Gate(
-            self.rules,
-            self.pep_store,
-            **{
-                "put": self.put,
-                "clock": self.clock,
-                "keys": self.pep_keys,
-                "oracle": self.oracle.ask,
-                "steady": lambda: self.steady,
-                **changes,
-            },
-        )
+        parts = {
+            "put": self.put,
+            "clock": self.clock,
+            "keys": self.pep_keys,
+            "oracle": self.oracle.ask,
+            "steady": lambda: self.steady,
+            **changes,
+        }
+        parts = {name: part for name, part in parts.items() if part is not None}
+        self.gate = Gate(self.rules, self.pep_store, **parts)
 
     def request(self, **changes):
         """Return the request that the proof is for, with other members if wanted."""
@@ -158,11 +159,27 @@ class EnforcingCase(IssuingCase):
         return found
 
     def decisions(self):
-        """Return the records of decisions. The others are about the program's key."""
-        decision, others = "authorization_decision", {"system_event"}
+        """Return the records of decisions, and not those about keys and vetoes."""
+        decision, others = "authorization_decision", {"soul_veto", "system_event"}
         found = self.sent()
         self.assertLessEqual({r["record_type"] for r in found}, {decision, *others})
         return [r for r in found if r["record_type"] == decision]
+
+    def turned_away(self, reason, status, code, request=None, **changes):
+        """The answer has the form of KTP-TRANSPORT, and it is recorded all the same."""
+        reports, before = self.written(), len(self.decisions())
+        with self.assertRaises(Refusal) as caught:
+            self.send(request, **changes)
+        refusal = caught.exception
+        self.assertEqual((refusal.status, refusal.code), (status, code))
+        self.assertEqual(self.written(), reports)
+        *earlier, record = self.decisions()
+        self.assertEqual(len(earlier), before)
+        self.assertEqual(
+            (record["reason"], record["supervision"], record["content"]["outcome"]),
+            (reason, "silent_veto", "denied"),
+        )
+        return refusal, record
 
     def denied(self, reason, status, error, request=None, **changes):
         """The action is refused and nothing is written. Return answer and record."""

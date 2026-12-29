@@ -84,6 +84,12 @@ class Request:
     body: bytes
     request_id: str
     received_at: float  # the steady clock, when the headers were complete
+    # Why the server does not take the body and the query, for a route that wants to
+    # know of such a request. Both are empty then.
+    refusal: Refusal | None = None
+    # Raises Refusal if the certificate of the caller does not count any more. The
+    # server has looked before the handler begins. This is for one that waits.
+    admit: Callable[[], None] = lambda: None
 
     def json(self):
         """Return the body, which must be a JSON object."""
@@ -131,6 +137,8 @@ class Route:
     accepts: str = JSON
     produces: str = JSON
     body: int | None = None  # bytes, or None for the usual limit
+    # Whether the handler also gets requests whose form is wrong, with ``refusal``.
+    malformed: bool = False
 
     @property
     def empty(self):
@@ -216,6 +224,26 @@ def _is_type(content_type, media_type):
     return name == media_type and all(
         parameter in ("charset=utf-8", 'charset="utf-8"') for parameter in parameters
     )
+
+
+def _check_types(route, headers):
+    if not _accepts(headers.get("accept"), route.produces):
+        raise Refusal(
+            406,
+            "NOT_ACCEPTABLE",
+            "The answer has another media type",
+            {"media_type": route.produces},
+        )
+    if not route.empty and (
+        headers.get("content-encoding", "identity") != "identity"
+        or not _is_type(headers.get("content-type", ""), route.accepts)
+    ):
+        raise Refusal(
+            415,
+            "UNSUPPORTED_MEDIA_TYPE",
+            "The body has another media type",
+            {"media_type": route.accepts},
+        )
 
 
 def _request_id(pairs):
@@ -444,20 +472,22 @@ class Server:
             self._admit(caller, use)
             route, request = self._read(caller, pairs, request_id, received_at)
         except Refusal as refusal:
-            answer = self._refuse(refusal, request_id)
+            answer = self._turn_away(refusal, request_id)
             if (b":method", b"HEAD") in pairs:
                 answer = replace(answer, body=b"")
-            if refusal.status == 401:
-                # Whoever has no standing also has no use for the connection.
-                answer = replace(answer, last=True)
 
             async def refuse(body):
                 return answer
 
             return 0, refuse
-        return route.body or self._limits.body, partial(
-            self._respond, route, request, use
-        )
+        kept = 0 if request.refusal else route.body or self._limits.body
+        return kept, partial(self._respond, route, request, use)
+
+    def _turn_away(self, refusal, request_id):
+        """Answer a request that reaches no handler."""
+        answer = self._refuse(refusal, request_id)
+        # Whoever has no standing also has no use for the connection.
+        return replace(answer, last=True) if refusal.status == 401 else answer
 
     def _admit(self, caller, use):
         """Refuse a caller that has no standing any more, or asks too often.
@@ -466,6 +496,12 @@ class Server:
         comes before everything else, because KTP-TRANSPORT asks for one answer to
         everyone without standing.
         """
+        self._look_at(caller)
+        if not use.requests.take():
+            raise too_much()
+
+    def _look_at(self, caller):
+        """Refuse a caller whose certificate does not count now."""
         now = self._now()
         try:
             revoked = self._revocations.contains(caller.serial, now)
@@ -479,8 +515,6 @@ class Server:
             ) from None
         if revoked or now >= caller.expires_at:
             raise Refusal(401, "AUTH_INVALID", "The credentials are not valid")
-        if not use.requests.take():
-            raise too_much()
 
     def _find(self, method, path):
         parts = path.split("/")[1:]
@@ -517,53 +551,54 @@ class Server:
             raise Refusal(
                 403, "CALLER_NOT_PERMITTED", "This resource is for other components"
             )
-        if not _accepts(headers.get("accept"), route.produces):
-            raise Refusal(
-                406,
-                "NOT_ACCEPTABLE",
-                "The answer has another media type",
-                {"media_type": route.produces},
-            )
-        if not route.empty and (
-            headers.get("content-encoding", "identity") != "identity"
-            or not _is_type(headers.get("content-type", ""), route.accepts)
-        ):
-            raise Refusal(
-                415,
-                "UNSUPPORTED_MEDIA_TYPE",
-                "The body has another media type",
-                {"media_type": route.accepts},
-            )
-        return route, Request(
+        request = Request(
             caller=caller,
             method=method,
             path=path,
             parts=parts,
-            query=_query(query),
+            query={},
             headers=headers,
             body=b"",
             request_id=request_id,
             received_at=received_at,
+            admit=partial(self._look_at, caller),
         )
+        try:
+            _check_types(route, headers)
+            return route, replace(request, query=_query(query))
+        except Refusal as refusal:
+            if not route.malformed:
+                raise
+            return route, replace(request, refusal=refusal)
 
     async def _respond(self, route, request, use, body):
         """Answer a request that was admitted, now that its body is over."""
         try:
-            self._check_body(route, request, use, body)
+            # The body can have taken seconds.
+            self._look_at(request.caller)
+            if body.refused or use.running >= self._limits.running:
+                raise too_much()
+            if request.refusal is None:
+                request = self._with_body(route, request, body)
         except Refusal as refusal:
-            return self._refuse(refusal, request.request_id)
+            return self._turn_away(refusal, request.request_id)
         use.running += 1
-        handler = asyncio.create_task(
-            self._handle(route, replace(request, body=body.raw), use)
-        )
+        handler = asyncio.create_task(self._handle(route, request, use))
         self._handlers.add(handler)
         handler.add_done_callback(self._handlers.discard)
         # A lost connection cancels this method, but not what the handler does.
         return await asyncio.shield(handler)
 
-    def _check_body(self, route, request, use, body):
-        if body.refused or use.running >= self._limits.running:
-            raise too_much()
+    def _with_body(self, route, request, body):
+        try:
+            self._check_body(route, request, body)
+        except Refusal as refusal:
+            if not route.malformed:
+                raise
+            return replace(request, query={}, refusal=refusal)
+        return replace(request, body=body.raw)
+
+    def _check_body(self, route, request, body):
         if body.late:
             raise Refusal(408, "REQUEST_TIMEOUT", "The body did not arrive in time")
         if len(body.raw) != body.size:

@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Lock
 
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
@@ -263,6 +264,8 @@ class Revocations:
         self._problem = None
         self._ends = 0
         self._again = 0
+        # The web server looks for each request, and a thread before it does an action.
+        self._lock = Lock()
         self.floor = floor
         self._refresh()
 
@@ -301,12 +304,13 @@ class Revocations:
 
     def contains(self, serial, at):
         """Tell whether this certificate is revoked, or raise if nobody can tell."""
-        self._refresh()
-        if self._serials is None:
-            raise RevocationsUnavailable(self._problem)
-        if at >= self._ends:
-            raise RevocationsUnavailable("it has ended")
-        return serial in self._serials
+        with self._lock:
+            self._refresh()
+            if self._serials is None:
+                raise RevocationsUnavailable(self._problem)
+            if at >= self._ends:
+                raise RevocationsUnavailable("it has ended")
+            return serial in self._serials
 
 
 def _whole_seconds(moment):

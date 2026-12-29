@@ -4,6 +4,7 @@ KTP-AUDIT asks for a policy for each purpose. The operator's signed declaration 
 A hold keeps records longer. It says for whom, why, until when, and who reviews it.
 """
 
+import json
 import logging
 import re
 import sqlite3
@@ -11,6 +12,7 @@ import time
 import uuid
 
 from ..common.records import RECORD_TYPES, read_time, write_time
+from .signatures import still_needed
 
 __all__ = ["HOLD_TABLES", "HoldRefused", "Retention"]
 
@@ -119,12 +121,16 @@ class Retention:
         now = self._now()
         kinds = " OR ".join(["(record_type = ? AND kept_from < ?)"] * len(RECORD_TYPES))
         due = f"""SELECT position FROM {_CONTENTS}
-            WHERE ({kinds}) AND NOT EXISTS (SELECT 1 FROM holds AS h WHERE {_COVERED})"""
+            WHERE ({kinds}) AND NOT EXISTS (SELECT 1 FROM holds AS h WHERE {_COVERED})
+            AND position NOT IN (SELECT value FROM json_each(?))"""
+        with self._store.read() as db:
+            needed = still_needed(db, now // 1000)
         values = [
             value
             for name in RECORD_TYPES
             for value in (name, now - self._days[name] * _DAY)
         ]
+        values.append(json.dumps(needed))
         said = {
             "reason": "The declared time is over",
             "declaration": self._declaration,

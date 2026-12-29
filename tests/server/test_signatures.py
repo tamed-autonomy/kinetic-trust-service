@@ -2,21 +2,33 @@
 
 import json
 import unittest
+import unittest.mock
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 
 import rfc8785
 
-from kinetic_trust_service.server.common.records import new_name, pack_record
+from kinetic_trust_service.server.common.records import (
+    RECORD_TYPES,
+    new_name,
+    new_record,
+    pack_record,
+    write_time,
+)
 from kinetic_trust_service.server.common.store import Store
+from kinetic_trust_service.server.recorder import signatures
 from kinetic_trust_service.server.recorder.chain import CHAIN_TABLES, Chain
+from kinetic_trust_service.server.recorder.retention import HOLD_TABLES, Retention
 from kinetic_trust_service.server.recorder.signatures import ANNOUNCED
 
-from .enforcing import GEOMETRY, EnforcingCase
+from .enforcing import GEOMETRY, EnforcingCase, geometry_of
 from .oracle import OPERATOR, OTHER
+from .test_rules import changed
+from .zone import AGENT, REPORT
 
 RECORDER = "recorder:zone:test:recorder-1"
 OTHER_PEP = "pep:zone:test:pep-2"
 YEAR = 365 * 24 * 60 * 60
+DAY = 24 * 60 * 60 * 1000
 
 
 class SignedCase(EnforcingCase):
@@ -24,9 +36,13 @@ class SignedCase(EnforcingCase):
 
     def setUp(self):
         super().setUp()
-        path = self.path.with_name("recorder.db")
-        Store.create(path, owner=RECORDER, upgrades=(CHAIN_TABLES,))
-        self.recorder_store = Store(path, owner=RECORDER, upgrades=(CHAIN_TABLES,))
+        self.renew_recorder("recorder")
+
+    def renew_recorder(self, name):
+        """Begin with an empty chain."""
+        path, tables = self.path.with_name(f"{name}.db"), (CHAIN_TABLES, HOLD_TABLES)
+        Store.create(path, owner=RECORDER, upgrades=tables)
+        self.recorder_store = Store(path, owner=RECORDER, upgrades=tables)
         self.addCleanup(self.recorder_store.close)
         self.chain = Chain(self.recorder_store, owner=RECORDER, now=lambda: self.now)
         self.last = {}
@@ -50,9 +66,12 @@ class SignedCase(EnforcingCase):
         self.assertIsNone(report.problem)
         return report.signatures
 
-    def assertSignatures(self, checked, unchecked=0, problem=None):
+    def assertSignatures(self, checked, unchecked=0, unsigned=0, problem=None):
         found = self.signatures()
-        self.assertEqual((found.checked, found.unchecked), (checked, unchecked))
+        self.assertEqual(
+            (found.checked, found.unchecked, found.unsigned),
+            (checked, unchecked, unsigned),
+        )
         if problem is None:
             self.assertIsNone(found.problem)
         else:
@@ -68,10 +87,10 @@ class Right(SignedCase):
         self.deliver()
         self.assertSignatures(2)
 
-    def test_a_decision_without_one_does_not_count(self):
+    def test_a_refusal_without_one_is_counted(self):
         self.send(path="/reports/1")
         self.deliver()
-        self.assertSignatures(0)
+        self.assertSignatures(0, unsigned=1)
 
     def test_nobody_asks_for_it_when_the_chain_is_checked(self):
         """The recorder checks its whole chain every hour, and this is slow."""
@@ -161,6 +180,51 @@ class Wrong(SignedCase):
                 self.deliver(lambda r, c=change: c(r) if r["carrier"] else r)
                 self.assertSignatures(0, problem="record 2.*another decision")
 
+    def test_an_action_was_done_without_a_signature(self):
+        """The enforcement point does nothing that it cannot sign."""
+        for change in (
+            {},
+            {"supervision": "silent_veto"},
+            {"content": {"outcome": "denied"}},
+        ):
+            with self.subTest(change=change):
+                self.doCleanups()
+                self.setUp()
+                self.send()
+                self.deliver(
+                    lambda r, c=change: (
+                        r if r["carrier"] is None else {**r, "carrier": None, **c}
+                    )
+                )
+                self.assertSignatures(0, problem="record 2 is wrong: it is missing")
+
+    def test_what_was_signed_does_not_permit_it(self):
+        self.open(changed(f"actions/{REPORT}/demand", 33))
+        self.answer()
+        self.assess()
+        self.pass_time(1)
+        self.proof = self.issue()
+        for name, change in (
+            ("none", None),
+            ("level", {"supervision": "stable"}),
+            ("outcome", {"content": {"outcome": "written"}}),
+        ):
+            with self.subTest(name=name):
+                self.renew_recorder(f"recorder-{name}")
+                self.start()
+                self.send(request_id=name)
+                created, *_, decision = self.sent()
+                signed = geometry_of(decision)["result"]["supervision"]
+                self.assertNotEqual(signed, "stable")
+                self.store_record(created)
+                if change is None:
+                    self.store_record(decision)
+                    self.assertSignatures(1)
+                    continue
+                content = {**decision["content"], **change.pop("content", {})}
+                self.store_record({**decision, "content": content, **change})
+                self.assertSignatures(0, problem="it does not permit this")
+
     def test_a_name_that_no_record_can_hold(self):
         self.send()
 
@@ -237,12 +301,13 @@ class Wrong(SignedCase):
         forged = {
             **decision,
             "record_id": name,
+            "supervision": "silent_veto",
             "carrier": None,
             "content": key["content"],
         }
         self.store_record(forged)
         self.store_record(decision)
-        self.assertSignatures(0, unchecked=1)
+        self.assertSignatures(0, unchecked=1, unsigned=1)
 
     def test_a_strange_announcement_announces_nothing(self):
         """That is no reason to call the chain broken."""
@@ -250,6 +315,9 @@ class Wrong(SignedCase):
         key, decision = self.sent()
         good = key["content"]
         jwk = good["public_key"]
+        nested = {}
+        for _ in range(40):
+            nested = {"a": nested}
         for number, members in enumerate(
             (
                 {"public_key": None},
@@ -260,16 +328,31 @@ class Wrong(SignedCase):
                 {"not_before": "yesterday"},
                 {"not_after": None},
                 {"key_id": ["a"]},
+                {"public_key": {**jwk, "more": nested}},
+                {"public_key": {**jwk, "d": "secret"}},
             )
         ):
             content = {**good, "key_id": f"key-{number}", **members}
-            name = f"{key['record_id'][:-1]}{number}"
+            name = new_name("system_event")
             self.store_record({**key, "record_id": name, "content": content})
         without = {n: v for n, v in good.items() if n != "not_after"}
-        name = f"{key['record_id'][:-1]}8"
+        name = new_name("system_event")
         self.store_record({**key, "record_id": name, "content": without})
         self.store_record(decision)
         self.assertSignatures(0, unchecked=1)
+
+    def test_a_strange_announcement_does_not_take_the_name(self):
+        """The real one can still come, and counts."""
+        self.send()
+        key, decision = self.sent()
+        for more in ({"crv": 5}, {"more": "x"}, {"d": "secret"}):
+            jwk = {**key["content"]["public_key"], **more}
+            content = {**key["content"], "public_key": jwk}
+            name = new_name("system_event")
+            self.store_record({**key, "record_id": name, "content": content})
+        self.store_record(key)
+        self.store_record(decision)
+        self.assertSignatures(1)
 
     def test_a_strange_name_in_what_was_signed(self):
         self.send()
@@ -288,6 +371,38 @@ class Wrong(SignedCase):
         self.store_record({**key, "content": content})
         self.store_record(decision)
         self.assertSignatures(0, unchecked=1)
+
+    def test_a_strange_name_gives_up_no_key(self):
+        """That is no reason to call the chain broken either."""
+        self.send()
+        key, decision = self.sent()
+        self.store_record(key)
+        for name in ([], {}, None, 5):
+            content = {"event": "key_revoked", "key_id": name}
+            record = {**key, "record_id": new_name("system_event"), "content": content}
+            self.store_record(record)
+        self.store_record(decision)
+        self.assertSignatures(1)
+
+    def test_whatever_goes_wrong_is_about_the_signature(self):
+        """The chain has nothing to do with it, and all the rest is still checked."""
+        self.send()
+        self.send(request_id="request-2")
+        self.deliver()
+        real, calls = signatures.verify_archived_carrier, []
+
+        def fail(*arguments, **more):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("something private")
+            return real(*arguments, **more)
+
+        with (
+            unittest.mock.patch.object(signatures, "verify_archived_carrier", fail),
+            self.assertLogs("kinetic_trust_service.server", "ERROR") as log,
+        ):
+            found = self.assertSignatures(1, problem="record 2 .*cannot be checked")
+        self.assertNotIn("private", found.problem + "".join(log.output))
 
     def test_nobody_replaces_a_key_under_its_name(self):
         self.send()
@@ -344,6 +459,116 @@ class Wrong(SignedCase):
             lambda r: self.altered(r, margin=0.9) if r["record_id"] == wrong else r
         )
         self.assertSignatures(1, problem="record 2")
+
+
+class Kept(SignedCase):
+    """A signature is worth nothing without the key, so the key stays as long."""
+
+    def setUp(self):
+        super().setUp()
+        self.days = {**dict.fromkeys(RECORD_TYPES, 1000), "chain": 9000}
+        self.days |= {"authorization_decision": 900, "system_event": 30}
+        self.hours = 0
+        self.retention = Retention(
+            self.recorder_store,
+            self.chain,
+            days=self.days,
+            declaration="1 sha256:0",
+            sure=lambda: True,
+            now=lambda: self.now,
+            steady=lambda: self.hours * 3600,
+        )
+
+    def later(self, days):
+        self.now += days * DAY
+        for _ in range(2):
+            self.hours += 1
+            self.retention.look()
+
+    def kept(self):
+        """Return the position and the event of what a program said of itself."""
+        with self.recorder_store.read() as db:
+            rows = db.execute(ANNOUNCED, (self.pep,)).fetchall()
+        return [(row[0], json.loads(row[3])["content"]["event"]) for row in rows]
+
+    def test_as_long_as_a_decision_needs_it(self):
+        self.send()
+        self.deliver()
+        self.later(899)
+        self.assertSignatures(1)
+        self.later(2)
+        self.assertEqual(self.kept(), [])
+
+    def test_a_hold_on_the_decision_is_enough(self):
+        self.days["authorization_decision"] = 30
+        self.send()
+        self.deliver()
+        self.later(20)
+        self.retention.place(
+            {
+                **dict.fromkeys(("record_type", "start", "end")),
+                "agent_id": AGENT,
+                "authority": "Court order 12",
+                "reason": "A dispute",
+                "reviewer": "The head of audit",
+                "review_at": write_time(self.now + 30 * DAY),
+                "ends_at": write_time(self.now + 366 * DAY),
+            },
+            by=OPERATOR,
+        )
+        self.later(365)
+        self.assertSignatures(1)
+        self.later(2)
+        self.assertEqual(self.kept(), [])
+
+    def another(self, decision):
+        name, now = new_name("authorization_decision"), write_time(self.now)
+        return {**decision, "record_id": name, "timestamp": now}
+
+    def test_only_its_own_decisions_keep_it(self):
+        """Not those of another program, and not those of the next key."""
+        self.send()
+        self.deliver()
+        _, decision = self.sent()
+        self.later(100)
+        self.store_record(self.another(decision), f"{self.pep}-b")
+        self.pep_keys.rotate(GEOMETRY, by=OPERATOR)
+        self.deliver()
+        events = ["key_created", "key_retired", "key_created"]
+        self.assertCountEqual([event for _, event in self.kept()], events)
+        self.store_record(self.another(decision))
+        self.later(801)
+        self.assertEqual([event for _, event in self.kept()], ["key_created"])
+
+    def test_what_ended_the_key_stays_with_it(self):
+        """Or the key would seem to be good again."""
+        self.send()
+        self.pass_time(1)
+        old = self.pep_keys.current(GEOMETRY).kid
+        self.pep_keys.rotate(GEOMETRY, by=OPERATOR)
+        self.pep_keys.revoke(old, "key_compromise", by=OPERATOR)
+        self.deliver()
+        self.store_record(
+            new_record("system_event", at=self.now, content={"event": "x"})
+        )
+        events = [event for _, event in self.kept()]
+        self.assertEqual(events.pop(), "x")
+        # The new key can sign for a year, although it has signed nothing yet.
+        self.later(300)
+        self.assertEqual([event for _, event in self.kept()], events)
+        self.later(100)
+        kept = [event for _, event in self.kept()]
+        self.assertEqual(kept, ["key_created", "key_retired", "key_revoked"])
+
+    def test_a_key_that_signs_no_decisions_is_like_any_other_event(self):
+        self.send()
+        key, decision = self.sent()
+        self.store_record(
+            {**key, "content": {**key["content"], "purpose": "trust-proof"}}
+        )
+        self.store_record(decision)
+        self.later(31)
+        self.assertEqual(self.kept(), [])
 
 
 if __name__ == "__main__":

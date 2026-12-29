@@ -7,12 +7,12 @@ confirmed is known to every action that is done later.
 
 import asyncio
 import logging
-import time
 
 from ..common.client import CallFailed
+from ..common.clock import steady
 from ..common.decision import VALID
 from ..common.documents import read_object
-from ..common.records import new_name, new_record, write_time
+from ..common.records import new_name, new_record, read_time, write_time
 from ..common.refusal import Refusal
 from ..common.reply import refusal_reply
 from ..common.reservations import RESERVATION_TABLES
@@ -31,6 +31,8 @@ ENFORCEMENT_TABLES = (*RESERVATION_TABLES, *REPORT_TABLES)
 
 _LOG = logging.getLogger(__name__)
 _DECISION = "authorization_decision"
+# A framework said no. That nobody has answered yet has another reason.
+_VETO = "SOVEREIGNTY_CONSTRAINT"
 # KTP-ENFORCE: what a decision uses may be cached for so many seconds.
 _FRESH_SECONDS = 0.1
 _TRIES = 3
@@ -46,6 +48,22 @@ class _TooOld(Exception):
 
 class _NoAnswer(Exception):
     """The Oracle does not say what this program has to know."""
+
+
+async def _to_its_end(function, *arguments):
+    """Work in a thread, and return what came of it even if nobody waits any more.
+
+    A web server that stops cancels what takes too long. But a thread goes on, and an
+    action that it does is done.
+    """
+    work = asyncio.create_task(asyncio.to_thread(function, *arguments))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        await asyncio.wait({work})
+        if work.exception() is not None:
+            raise
+        return work.result()
 
 
 def _end(behind):
@@ -82,7 +100,7 @@ class Gate:
         keys,
         oracle,
         problems=lambda: [],
-        steady=time.monotonic,
+        steady=steady,
     ):
         self._rules = rules
         self._store = store
@@ -121,6 +139,8 @@ class Gate:
             if await asyncio.to_thread(self._problems):
                 raise Refusal(503, "UNAVAILABLE", "No action can be decided now")
             decision = await self._decide(case)
+        if case.refusal is not None:
+            raise case.refusal
         if decision.reason != VALID:
             status, headers, body = refusal_reply(decision, case.request_bytes)
             return Response(status, body, headers=headers)
@@ -151,9 +171,7 @@ class Gate:
                     refused = case.refuse("PROOF_UNKNOWN", proof_is_invalid=True)
                     return await self._refuse(case, refused)
                 try:
-                    return await asyncio.to_thread(
-                        self._settle, case, facts, stops, asked_at
-                    )
+                    return await _to_its_end(self._settle, case, facts, stops, asked_at)
                 except _TooOld:
                     continue
         except _NoAnswer as error:
@@ -219,7 +237,7 @@ class Gate:
             decision = case.decide(
                 db, facts, now=reading.time, clock_healthy=reading.healthy
             )
-            decision, reading = self._look_again(decision)
+            decision, reading = self._look_again(case, decision)
             carrier = case.sign(
                 decision,
                 KeyInside(self._keys, db),
@@ -229,7 +247,7 @@ class Gate:
             if decision.reason == VALID and carrier is None:
                 decision = decision.refuse("RECORD_UNSIGNED")
             # To sign took time as well.
-            decision, reading = self._look_again(decision)
+            decision, reading = self._look_again(case, decision)
             if decision.reason == VALID:
                 if self._steady() - asked_at > _FRESH_SECONDS:
                     raise _TooOld
@@ -243,14 +261,23 @@ class Gate:
             self._record(db, case, decision, carrier)
         return decision
 
-    def _look_again(self, decision):
-        """Return the decision by the clock of now, and what the clock says."""
+    def _look_again(self, case, decision):
+        """Return the decision as it is now, and what the clock says."""
         reading = self._clock.read()
-        if decision.reason == VALID:
-            if not reading.healthy:
-                decision = decision.refuse("CLOCK_UNTRUSTED")
-            elif reading.time >= decision.expires_at:
-                decision = decision.refuse("NATIVE_EVALUATION_EXPIRED")
+        if decision.reason != VALID:
+            return decision, reading
+        if not reading.healthy:
+            return decision.refuse("CLOCK_UNTRUSTED"), reading
+        # Library never lets a decision last longer than its proof.
+        if reading.time >= decision.expires_at:
+            over = reading.time >= case.proof_ends
+            reason = "NATIVE_EVALUATION_EXPIRED"
+            return decision.refuse(reason, proof_is_invalid=over), reading
+        try:
+            case.attempt.admit()
+        except Refusal as refusal:
+            case.refusal = refusal
+            return decision.refuse("CALLER_NOT_ADMITTED"), reading
         return decision, reading
 
     async def _refuse(self, case, decision):
@@ -277,6 +304,32 @@ class Gate:
             content=self._content(case, decision, account, carrier),
         )
         self._put(db, record)
+        if decision.reason == _VETO:
+            self._put(db, self._veto(record))
+
+    @staticmethod
+    def _veto(decision):
+        """Say again which action a framework stopped.
+
+        KTP-AUDIT keeps these records for seven years, and the zone can delete the
+        decision before that.
+        """
+        found = decision["content"]
+        same = ("agent_id", "action", "resource", "supervision", "reason")
+        return new_record(
+            "soul_veto",
+            at=read_time(decision["timestamp"]),
+            **{name: decision[name] for name in same},
+            content={
+                "event": "action_refused",
+                "decision_id": decision["record_id"],
+                "request_id": found["request_id"],
+                "request_digest": found["request_digest"],
+                "action_risk": found["action_risk"],
+                "constraints": found["soul_constraints"],
+                "soul": found["evidence"]["soul"],
+            },
+        )
 
     def _content(self, case, decision, account, carrier):
         """Say what the decision rests on. What was not established is null.

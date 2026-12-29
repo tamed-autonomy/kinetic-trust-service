@@ -312,14 +312,20 @@ that evidence which is gone never counts as verified.
 **Signatures.** `verify` also checks the `carrier` of each record that has one. The key
 for it comes from the chain itself: the same program must have announced it in a record
 before that one, and not given it up in between. So this still works years later, when
-the program has forgotten the key. The signed part must also name the same decision,
-agent and proof as the rest of the record.
+the program has forgotten the key. The recorder [keeps the key](#how-long-records-are-kept)
+as long as a decision that needs it. The signed part must also name the same decision,
+agent and proof as the rest of the record. If the record says that the action was
+permitted, the signed part has to say so too, and a missing signature is wrong.
 
 `signatures_checked` counts the right ones. `signatures_unchecked` counts those whose
-key is not in the chain, or not any more. `signatures_valid` is false if one is wrong,
-and `problem` says which is the first. It is null if there is none to check, or if a
-key is missing, because then nobody can say it. `verified` is true only if every one of
-them is right.
+key is not in the chain, or not any more. `decisions_unsigned` counts the refusals that
+have none. `signatures_valid` is false if one is wrong or missing, and `problem` says
+which is the first. It is null if there is none to check, or if a key is missing, because
+then nobody can say it. `verified` is true only if every one of them is right.
+
+[Only a part of a decision is signed](#the-signature-of-a-decision). For all the rest,
+such as the reason, the chain shows that nobody changed it since it came, and the
+certificate of the sender shows who sent it.
 
 A key that was revoked later still counts for the records from before that. If it was
 revoked because others may know it, decide yourself since when you do not trust it.
@@ -420,6 +426,9 @@ them to what holds for you.
   meanwhile. It needs as much free room as the file has, there and in the system's
   directory for temporary files. Without that room, the status page says so.
 - Free blocks of the disk can hold remains for longer. An encrypted disk helps there.
+- The records about a key that signs decisions stay as long as one of its decisions
+  still has its content, whether by the declared days or by a hold. They stay as well
+  while the key can still sign.
 - The record of a deletion stays as long as a line that it explains. A content that is
   gone without such a record breaks the chain.
 - While the chain is broken or the clock is not trusted, nothing is deleted.
@@ -699,7 +708,8 @@ ktp-enforce run /srv/ktp/pep --zone /srv/ktp/zone
 
 It has two pages of its own. `POST /v1/stops` is for the Oracle. Everything else is a
 request for an action, whatever its method and its path. An action that the operator
-[declared](#the-rules) can be done, and any other is refused and recorded.
+[declared](#the-rules) can be done, and any other is refused and
+[recorded](#what-a-refused-agent-hears).
 
 ### A request for an action
 
@@ -728,21 +738,27 @@ done is 200 with JSON: `request_id`, `decision_id` and `outcome`, which is `writ
 No other status and no other answer means that it was done.
 
 **A request ID counts once**, in the whole zone, for ever. Each new request needs a new
-one. If an answer got lost, the agent cannot learn yet what came of it: sending the
-same request again is refused, whether the first one was done or not. The Flight
-Recorder knows.
+one. It is used up as soon as Library has bound it to a good proof, also if the action is
+then refused. A request that did not get so far, for example because the Oracle was
+silent, can come again with the same one.
+
+If an answer got lost, the agent cannot learn yet what came of its request. To send
+exactly the same request again never does the action twice. But a refusal does not tell
+whether the first one was done. The Flight Recorder knows.
 
 ### How it decides
 
 It decides one request after the other, and takes 200 in 10 seconds from one agent.
 
-1. The request itself: a proof, an agent, a declared action.
-2. The proof: signed by the Oracle for this agent, this zone and this action, in its
-   time and not revoked.
+1. The request itself: a proof, an agent, and a form that can be read.
+2. The proof: signed by the Oracle for this agent and this zone, in its time and not
+   revoked. Only then comes the action: declared, and the one that the proof is for.
 3. The present: it asks the Oracle for [facts](#facts-for-the-enforcement-point), and
    Library decides with them. Sovereignty comes first. After that, everything that
    the proof said has to hold again, with the readings of now.
 4. The limits: the content is not larger than permitted.
+5. The last moment: the clock, the end of the proof and the certificate of the agent
+   are looked at again, right before the action is done.
 
 The facts count for a tenth of a second from the moment of the question, and the action
 has to begin in that time. If that fails three times, the answer is 503. A
@@ -755,11 +771,17 @@ transaction. If the program is killed, all three are there, or none.
 ### The signature of a decision
 
 The Flight Recorder is another program, and other people read it. So the enforcement
-point signs what each decision rests on: the Decision Geometry of the RFC, as a compact
-JWS of the type `ktp-decision-geometry-v1`, in `carrier`. In a record that has it,
-`geometry` in `content` is null, because it would say the same twice. A decision that
-ended before there was a geometry has no signature. If a permitted one cannot be
-signed, it is refused.
+point signs the Decision Geometry of the RFC, as a compact JWS of the type
+`ktp-decision-geometry-v1`, in `carrier`. In a record that has it, `geometry` in
+`content` is null, because it would say the same twice. A refusal from before there was a
+geometry has no signature. If a permitted action cannot be signed, it is refused.
+
+**The signature covers the evaluation behind the proof**, for exactly this request:
+what was measured when the Oracle issued the proof, and that it permitted the action.
+That is what Library can make a geometry of. What the enforcement point found out later is
+in the same record without a signature: `live_reading`, `reason`, `supervision`,
+`evidence` and `readiness`. So if an action is refused because trust has fallen since,
+the signed part still says `stable`. Always read both.
 
 Library's `verify_archived_carrier` checks such a signature without a server. It needs
 the key, which the enforcement point announced in a `system_event` with the `event`
@@ -779,21 +801,31 @@ sovereignty constraint there is also `X-KTP-Veto-Type`.
 | Answer | Reason |
 |---|---|
 | 401 `MISSING_TRUST_PROOF` | There is no proof |
-| 401 `INVALID_TRUST_PROOF` | The proof is not right, has ended or is revoked |
+| 401 `INVALID_TRUST_PROOF` | The proof is not right, has ended or is revoked, whatever the request asks for |
 | 403 `SOVEREIGNTY_CONSTRAINT` | A framework forbids the action or has not answered |
 | 403 `TRUST_INSUFFICIENT` | The trust of now is too low for this risk |
 | 403 `TIER_RESTRICTION` | The agent hibernates, or its tier does not permit this |
 | 403 `POLICY_VIOLATION` | Anything else, such as an action that nobody declared, a breach, no readiness test, or a request ID that was used |
 | 503 `ORACLE_UNAVAILABLE` | The Oracle does not answer, or not soon enough |
 
-The agent does not hear the exact reason. The Flight Recorder has it, for every attempt
-that got this far, together with what the decision rests on: the geometry, the
-readings, the answers of the frameworks, the breaches, and the whole decision about the
-readiness test. The record of a refusal says which of these it did not get to.
+The agent does not hear the exact reason. The Flight Recorder has it, together with what
+the decision rests on: the geometry, the readings, the answers of the frameworks, the
+breaches, and the whole decision about the readiness test. The record of a refusal says
+which of these it did not get to. If a framework forbade the action, there is a second
+record of the type `soul_veto`, because the zone keeps those longer.
 
-Some requests are turned away before there is an action to decide on: too many of them,
-a body that is no JSON, no request ID, or a problem of the program itself. These
-answers have the form of KTP-TRANSPORT, and no record.
+Some answers have the form of KTP-TRANSPORT instead. These attempts are recorded too:
+
+| Reason in the record | Answer |
+|---|---|
+| `REQUEST_MALFORMED` | 400, 406, 408, 413 or 415: no request ID, or a body or query that does not count |
+| `CALLER_NOT_ADMITTED` | 401 or 503: the certificate of the agent stopped to count while the request waited |
+
+**These have no record**, because the web server turns them away before the enforcement
+point sees them: whoever has no valid certificate, too many requests, headers that
+occur twice or are too large, a request that follows another declaration, and a wrong
+method or caller on one of the program's own pages. If the program itself cannot work, it
+answers 503 and records nothing, because then it cannot.
 
 ### What it cannot do yet
 
@@ -802,6 +834,19 @@ answers have the form of KTP-TRANSPORT, and no record.
   most of that: the measured one has 500 acts.
 - **Stop work that has begun.** An action here is one short write.
 - **Supervision.** An action that needs a person is refused.
+- **Sign a refusal with the facts of now.** Library makes a geometry only of the
+  evaluation behind a proof. `decision-geometry.md` wants the inputs that were
+  evaluated last.
+- **Observe what was done.** KTP-CORE asks for an observation that is bound to the
+  decision. Without it, a decision is not verified in the sense of the RFC. Here
+  `outcome` is the program's own word: it writes the report and the record in one
+  transaction.
+- **Limit what one agent writes in a day.** The record of a request without a proof has
+  about 1 KiB, and one of an action that was done has about 25. An agent that uses its
+  limit of 200 requests in 10 seconds without a break makes some gigabytes of records a
+  day, and they stay as long as declared. A full disk stops the zone. So look at the free
+  space, and revoke the certificate of such an agent. The request IDs that were used
+  stay for ever.
 
 ## Revoke and renew certificates
 
@@ -827,8 +872,9 @@ valid. Restart the programs after it.
 
 1. TLS 1.3, and a certificate of this zone. Nobody else reaches the program.
 2. HTTP/2, which is the minimum of KTP-TRANSPORT. Older versions are not spoken.
-3. On every request, the certificate is still valid and not revoked. Without that,
-   the request gets the same answer as any other, and the connection ends.
+3. On every request, the certificate is still valid and not revoked, when the headers
+   have come and again when the body has. Without that, the request gets the same answer
+   as any other, and the connection ends.
 4. The limits in the table below.
 5. The path in its one plain spelling. Encoded, doubled and dotted paths do not
    exist. The enforcement point records them as actions that nobody declared. A header

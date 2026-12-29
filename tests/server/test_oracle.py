@@ -37,7 +37,9 @@ class OracleCase(ProgramCase):
     def client(self, kind, name=None, **more):
         name = name or ("monitor" if kind == "sensor" else f"{kind}-1")
         if name not in self.clients:
-            client = client_for(self.zone.issue(kind, name, **more))
+            identity = self.zone.issue(kind, name, **more)
+            client = client_for(identity)
+            client.identity = identity
             client.headers["X-KTP-Declaration"] = self.oracle.program.declaration.tag
             self.addAsyncCleanup(client.aclose)
             self.clients[name] = client

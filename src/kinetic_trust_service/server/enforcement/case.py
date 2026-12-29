@@ -45,6 +45,8 @@ class Case:
         self.attempt = attempt
         self.decision_id = decision_id
         self.facts = None
+        # The answer to the caller, if it is not one about an action.
+        self.refusal = attempt.refusal
         # What the Oracle said last about its keys and about this proof.
         self._said = None
         self._proofs = None
@@ -115,10 +117,16 @@ class Case:
         self._basis = basis = behind["basis"]
         if basis is None:
             return self.refuse("PROOF_UNKNOWN", proof_is_invalid=True)
+        if attempt.action is None:
+            return self.refuse("ACTION_UNDECLARED")
         if basis["operation"] != attempt.action.operation:
             return self.refuse("PROOF_FOR_ANOTHER_ACTION")
         self._geometry = self._evaluate_geometry(basis)
         return None
+
+    @property
+    def proof_ends(self):
+        return self._basis["metadata"]["exp"]
 
     def _fail(self, error):
         proof, account = self.attempt.proof, self._account()
@@ -153,7 +161,7 @@ class Case:
         raw = decision.canonical_geometry_bytes
         if raw is None:
             return None
-        ends = [self._basis["metadata"]["exp"]]
+        ends = [self.proof_ends]
         if decision.expires_at is not None:
             ends.append(decision.expires_at)
         try:
@@ -237,7 +245,7 @@ class Case:
             ),
             self.geometry_verifier,
             self._basis["evaluated_at"],
-            self._basis["metadata"]["exp"],
+            self.proof_ends,
             boundary_verifier=sources.boundary,
             repair_verifier=sources.repair,
             ambient_verifier=sources.ambient,

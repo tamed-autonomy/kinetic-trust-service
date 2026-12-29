@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -18,6 +19,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+from kinetic_trust_service.server.common import certificates
 from kinetic_trust_service.server.common.certificates import (
     Authority,
     CertificateRefused,
@@ -27,7 +29,11 @@ from kinetic_trust_service.server.common.certificates import (
     read_authority,
     read_caller,
 )
-from kinetic_trust_service.server.common.files import FileRefused, read_private
+from kinetic_trust_service.server.common.files import (
+    FileRefused,
+    read_private,
+    read_public,
+)
 from kinetic_trust_service.server.common.sealed import SealRefused
 
 from .zone import AGENT, PASSPHRASE, SECRET, ZONE, Zone
@@ -459,6 +465,29 @@ class Revoked(unittest.TestCase):
         self.zone.revoke(second)
         self.assertEqual([revoked.contains(s, self.at) for s in serials], [True, True])
         self.assertEqual(revoked.floor[0], 3)
+
+    def test_whoever_asks_meanwhile_waits_for_the_new_list(self):
+        """A thread can look while the web server does."""
+        identity = self.zone.issue("agent", "a", now=NOW)
+        serial, revoked = load(identity).serial_number, self.revocations()
+        self.zone.revoke(identity)
+        reading, go = threading.Event(), threading.Event()
+
+        def slow(path, **more):
+            reading.set()
+            go.wait(5)
+            return read_public(path, **more)
+
+        with (
+            patch.object(certificates, "read_public", slow),
+            ThreadPoolExecutor(2) as pool,
+        ):
+            first = pool.submit(revoked.contains, serial, self.at)
+            reading.wait(5)
+            second = pool.submit(revoked.contains, serial, self.at)
+            time.sleep(0.05)
+            go.set()
+            self.assertEqual((first.result(5), second.result(5)), (True, True))
 
     def test_an_unusable_list_answers_for_nobody(self):
         identity = self.zone.issue("agent", "a", now=NOW)

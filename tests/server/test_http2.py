@@ -445,6 +445,19 @@ class Hostile(FrameCase):
         path = [(b":method", b"PUT"), (b":path", b"/large"), (b"content-type", b"")]
         self.assertEqual(server._begin(caller, use, path)[0], 0)
 
+    async def test_the_body_of_a_wrong_request_is_not_kept(self):
+        """This also holds for a route that hears of such requests."""
+        server = await self.serve(
+            [Route("PUT", "/large", None, body=2**20, malformed=True)]
+        )
+        caller = self.agent.caller()
+        use = server._use(caller)
+        path = [(b":method", b"PUT"), (b":path", b"/large")]
+        for kind, kept in ((JSON[1], 2**20), ("text/html", 0)):
+            with self.subTest(kind=kind):
+                pairs = [*path, (b"content-type", kind.encode())]
+                self.assertEqual(server._begin(caller, use, pairs)[0], kept)
+
 
 class Strangers(FrameCase):
     async def test_silent_connections_keep_nobody_out(self):

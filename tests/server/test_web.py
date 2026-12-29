@@ -230,6 +230,26 @@ class Identification(WebCase):
         again = await self.client()
         self.assertError(await again.get(self.url + "/who"), 401, "AUTH_INVALID")
 
+    async def test_a_certificate_is_revoked_while_the_body_arrives(self):
+        await self.serve()
+        frames = await self.frames()
+        await frames.ask(1, "PUT", "/files/a", JSON, end=False)
+        await frames.receive(0.1)
+        self.zone.revoke(self.agent)
+        frames.h2.send_data(1, b"{}", end_stream=True)
+        await frames.receive(2)
+        self.assertEqual((frames.status(1), frames.closed), ("401", True))
+
+    async def test_a_handler_can_look_at_the_certificate_again(self):
+        async def look(request):
+            request.admit()
+            self.zone.revoke(self.agent)
+            request.admit()
+
+        await self.serve([Route("GET", "/look", look)])
+        client = await self.client()
+        self.assertError(await client.get(self.url + "/look"), 401, "AUTH_INVALID")
+
     async def test_a_certificate_that_expires_on_an_open_connection_is_refused(self):
         brief = self.zone.issue("agent", "brief", lifetime=timedelta(seconds=3))
         end = brief.caller().expires_at
@@ -538,6 +558,53 @@ class Routing(WebCase):
         self.assertError(reply, 400, "BAD_REQUEST")
         reply = await client.post(self.url + "/none", content=b"{}")
         self.assertError(reply, 415, "UNSUPPORTED_MEDIA_TYPE")
+
+    async def test_that_route_can_hear_of_what_the_server_refuses(self):
+        """Such a request counts as an attempt, and nothing of its body is shown."""
+        seen = []
+
+        async def note(request):
+            seen.append(request)
+            if request.refusal is not None:
+                raise request.refusal
+            return json_response({"size": len(request.body)})
+
+        await self.serve([Route("*", "*", note, malformed=True)], limits=Limits(body=9))
+        client, url = await self.client(), self.url + "/none"
+        for status, method, more in (
+            (415, "POST", {"content": b"{}"}),
+            (415, "PUT", {"headers": {"Content-Encoding": "gzip"}, "json": {}}),
+            (406, "PUT", {"headers": {"Accept": "text/html"}, "json": {}}),
+            (400, "GET", {"params": "a=1&a=2"}),
+            (400, "GET", {"json": {"a": 1}}),
+            (400, "GET", {"params": "a=1", "json": {"a": 1}}),
+            (413, "PUT", {"json": {"a": "a" * 20}}),
+            (200, "PUT", {"json": {"a": 1}}),
+        ):
+            with self.subTest(status=status, more=more):
+                reply = await client.request(method, url, **more)
+                self.assertEqual(reply.status_code, status, reply.text)
+                request = seen.pop()
+                self.assertEqual((request.method, request.path), (method, "/none"))
+                if status != 200:
+                    self.assertEqual(request.refusal.status, status)
+                    self.assertEqual((request.body, dict(request.query)), (b"", {}))
+        reply = await client.post(self.url + "/files/a", content=b"{}")
+        self.assertEqual((reply.status_code, seen), (405, []))
+
+    async def test_that_route_hears_of_a_body_that_never_ends(self):
+        async def note(request):
+            self.assertEqual((request.refusal.status, request.body), (408, b""))
+            return Response(418)
+
+        await self.serve(
+            [Route("*", "*", note, malformed=True)],
+            limits=Limits(receive_seconds=0.2),
+        )
+        frames = await self.frames()
+        await frames.ask(1, "PUT", "/none", JSON, end=False)
+        await frames.receive(0.6)
+        self.assertEqual(frames.status(1), "418")
 
     async def test_two_routes_never_compete(self):
         for second in (
