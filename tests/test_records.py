@@ -182,7 +182,7 @@ class DispatchRecordTests(LocalCase):
 
         action = self.action()
         with (
-            patch("kinetic_trust_service.v3.account._soul_constraints", defect),
+            patch("kinetic_trust_service.server.common.account._soul_constraints", defect),
             self.assertLogs("kinetic_trust_service.v3", "ERROR") as logged,
         ):
             self.record(
@@ -371,7 +371,7 @@ class IssuanceRecordTests(LocalCase):
                 raise LookupError("private evidence")
             return []
 
-        with patch("kinetic_trust_service.v3.account._soul_constraints", defect):
+        with patch("kinetic_trust_service.server.common.account._soul_constraints", defect):
             record = self.refused("ISSUANCE_ERROR", error=LookupError, e_trust=None)
         self.assertNotIn("private", json.dumps(record))
 

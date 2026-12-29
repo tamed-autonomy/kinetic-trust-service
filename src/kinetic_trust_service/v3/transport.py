@@ -14,7 +14,7 @@ import rfc8785
 
 from kinetic_trust_service import Invocation
 
-from .reply import refusal_reply
+from kinetic_trust_service.server.common.reply import refusal_reply
 
 _BINDING = {
     "release": "v3.0.0",
