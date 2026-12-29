@@ -34,7 +34,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: tamed-autonomy/kinetic-trust-library
-          ref: 28abda90d02441b5f5e7105d25f669a535bb34a7
+          ref: 83b805c7e3a751fd511381f52bed7475731e6f46
           path: _library
           persist-credentials: false
       - name: Install build frontend
@@ -69,7 +69,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: tamed-autonomy/kinetic-trust-library
-          ref: 28abda90d02441b5f5e7105d25f669a535bb34a7
+          ref: 83b805c7e3a751fd511381f52bed7475731e6f46
           path: _library
           persist-credentials: false
       - name: Install build frontend
