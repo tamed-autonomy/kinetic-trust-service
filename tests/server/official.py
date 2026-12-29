@@ -1,0 +1,62 @@
+"""The official KTP v3.0.0 cases that this package can meet, as they were released."""
+
+import json
+from hashlib import sha256
+from pathlib import Path
+
+__all__ = ["SUITES", "Suite", "official"]
+
+_PLACE = Path(__file__).with_name("cases")
+# The digest of each file in the release. Nobody may adapt a case to the server.
+_PINS = {
+    "native-transport-v1": (
+        "32bf51263c0d8a6305f0d170486d94f457f89887d05781289f40c9bd24cc9ade",
+        "vectors",
+    ),
+    "request-binding-v1": (
+        "6be3c7624ea3ee5a08226a85025e90cf82b58cd1cb5901f181c4b8d45fd8cd32",
+        "cases",
+    ),
+    "outage-safety-v1": (
+        "32a5f4dae28b08e0e51df2ec6f89ab823fcaa49e0d41b35e8e33b199f423d83d",
+        "vectors",
+    ),
+    "capacity-gate-v1": (
+        "97d84e590344005db419cc571dea137d5f2ec9f9953d01d05f98b57007764fdc",
+        "vectors",
+    ),
+    "core-levels-v1": (
+        "39738d5f119d69607deb3f84a5797dcdd9e1fea9824980d9e81fc150cfcc415b",
+        "vectors",
+    ),
+}
+
+
+class Suite:
+    """One file of cases."""
+
+    def __init__(self, name):
+        digest, member = _PINS[name]
+        raw = (_PLACE / f"{name}.json").read_bytes()
+        if sha256(raw).hexdigest() != digest:
+            raise AssertionError(f"{name} is not what KTP v3.0.0 released")
+        self.name = name
+        self.found = json.loads(raw)
+        self.cases = {case["id"]: case for case in self.found[member]}
+
+
+SUITES = {name: Suite(name) for name in _PINS}
+
+
+def official(suite, *names):
+    """Say which official cases a test runs. It can do so for several suites."""
+    known = SUITES[suite].cases
+
+    def mark(test):
+        test.official = (
+            *((suite, name, known[name]) for name in names),
+            *getattr(test, "official", ()),
+        )
+        return test
+
+    return mark
