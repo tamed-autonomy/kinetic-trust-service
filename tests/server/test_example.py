@@ -78,6 +78,29 @@ class Example(unittest.TestCase):
         with patch.object(module.Example, "work", work):
             self.assertEqual(self.run_part(module), ("the reason", [-9, 0, 0]))
 
+    def test_what_the_programs_logged_is_shown(self):
+        """The directory with it is deleted, and it can hold the real reason."""
+        module = load_example()
+        for error in (module.Failed, module.CallFailed):
+
+            async def work(example, error=error):
+                with (example.home / "pep.log").open("a") as log:
+                    log.write("the computer is too slow\n")
+                raise error("the agent was refused")
+
+            with (
+                self.subTest(error=error),
+                patch.dict(os.environ, {"PYTHONPATH": str(ROOT / "src")}),
+                patch("builtins.print"),
+                patch.object(module.Example, "work", work),
+                self.assertRaisesRegex(
+                    module.Failed, "^the agent was refused\n"
+                ) as seen,
+            ):
+                asyncio.run(module.main())
+            text = r"(?s)\n== oracle\n.*\n== pep\n.*\nthe computer is too slow\n"
+            self.assertRegex(str(seen.exception), text)
+
     def test_a_sensor_that_the_oracle_does_not_know(self):
         """Without this, the next step would fail and say something else."""
         module = load_example()

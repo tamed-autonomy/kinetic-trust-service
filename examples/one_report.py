@@ -184,7 +184,16 @@ class Example:
                 await asyncio.sleep(0.1)
         finally:
             await client.close()
-        raise Failed((self.home / f"{kind}.log").read_text())
+        raise Failed(f"the program {kind} does not start")
+
+    def logged(self):
+        """Return what the programs have logged, because it is deleted at the end."""
+        logs = {kind: self.home / f"{kind}.log" for kind in PROGRAMS}
+        return "".join(
+            f"\n== {kind}\n{log.read_text()}"
+            for kind, log in logs.items()
+            if log.exists()
+        )
 
     async def watch(self):
         """Report every second what the sensors see."""
@@ -331,6 +340,8 @@ async def main():
         example = Example(Path(directory))
         try:
             await example.run()
+        except (Failed, CallFailed) as error:
+            raise Failed(f"{error}\n{example.logged()}") from error
         finally:
             await example.stop()
     say("Everything is stopped, and the directory is deleted")
