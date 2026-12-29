@@ -262,7 +262,7 @@ class Refusing(ProofCase):
         self.assertNotEqual(parts(self.issue()["jws"])[0]["kid"], kid)
 
     def test_without_a_trusted_clock_nothing_is_signed(self):
-        self.clock.healthy = False
+        self.clock.distrust()
         reason = self.stopped(503, "UNAVAILABLE", self.issue)
         self.assertEqual(reason, "SIGNING_KEY_UNAVAILABLE")
         # Now there is not even a new key.
