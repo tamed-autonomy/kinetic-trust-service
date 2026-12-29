@@ -9,8 +9,7 @@ from kinetic_trust_service.server.common.records import (
     read_time,
     write_time,
 )
-from kinetic_trust_service.server.recorder.app import Recorder
-from kinetic_trust_service.server.recorder.chain import CHAIN_TABLES
+from kinetic_trust_service.server.recorder.app import UPGRADES, Recorder
 
 from .test_program import MODULE, ProgramCase
 from .test_records import decision
@@ -18,19 +17,26 @@ from .test_web import client_for
 
 RECORDS = "/v1/flight-recorder/records"
 VERIFY = "/v1/flight-recorder/verify"
+HOLDS = "/v1/flight-recorder/holds"
+DATE = "/v1/flight-recorder/date"
+DAY = 24 * 60 * 60 * 1000
 
 
 class RecorderCase(ProgramCase):
+    keeping = False
+
     def setUp(self):
         super().setUp()
-        self.home = self.zone.program("recorder", upgrades=(CHAIN_TABLES,))
+        self.home = self.zone.program("recorder", upgrades=UPGRADES)
         self.clients = {}
         self.last = {}
 
     async def begin(self):
         self.recorder = Recorder(self.home, self.zone.directory, ask=self.fail)
-        # Only the records of the test get numbers here.
+        # Only the records of the test get numbers here, and only the test deletes.
         self.recorder._announced = True
+        if not self.keeping:
+            self.recorder.program.jobs.remove(self.recorder._keep)
         self.addCleanup(self.recorder.program.close)
         self.stopping = await self.start(self.recorder.program, self.recorder.routes)
 
@@ -277,6 +283,7 @@ class Reading(RecorderCase):
             {
                 "verified": True,
                 "records_checked": 2,
+                "contents_deleted": 0,
                 "chain_unbroken": True,
                 "signatures_valid": None,
                 "anchors_verified": 0,
@@ -328,3 +335,175 @@ class Reading(RecorderCase):
                 await asyncio.sleep(0.01)
         (problem,) = self.recorder.program.problems()
         self.assertIn("record 1 was changed", problem)
+
+
+class Keeping(RecorderCase):
+    """The declared times and the holds, in the program itself."""
+
+    def hold(self, **more):
+        return {
+            "agent_id": "agent:a",
+            "record_type": None,
+            "start": None,
+            "end": None,
+            "authority": "Court order 12",
+            "reason": "A dispute",
+            "reviewer": "The head of audit",
+            "review_at": write_time(self.at() + 30 * DAY),
+            "ends_at": write_time(self.at() + 90 * DAY),
+            **more,
+        }
+
+    async def ask(self, path, body, kind="operator"):
+        return await self.client(kind).post(self.url + path, json=body)
+
+    async def look(self):
+        """Let the hourly job run now."""
+        self.recorder.retention._next = 0
+        await asyncio.to_thread(self.recorder._keep)
+
+    async def positions(self):
+        found = (await self.find()).json()["records"]
+        return [
+            each["sequence_number"] for each in found if each["sender"][:3] == "pep"
+        ]
+
+    async def test_the_signed_declaration_decides(self):
+        old = [write_time(self.at() - days * DAY) for days in (364, 366)]
+        await self.begin()
+        ids = []
+        for time_ in old:
+            ids.append((await self.post(decision(timestamp=time_))).json()["record_id"])
+        await self.look()
+        self.assertEqual(await self.positions(), [1])
+        found = (await self.check(ids[0], ids[1])).json()
+        self.assertEqual(
+            found,
+            {
+                # KTP-AUDIT: evidence that is gone must not count as verified.
+                "verified": False,
+                "records_checked": 2,
+                "contents_deleted": 1,
+                "chain_unbroken": True,
+                "signatures_valid": None,
+                "anchors_verified": 0,
+                "problem": None,
+            },
+        )
+        (said,) = (
+            each["record"]["content"]
+            for each in (await self.find(record_type="system_event")).json()["records"]
+            if each["record"]["content"]["event"] == "contents_deleted"
+        )
+        self.assertEqual(said["declaration"], self.recorder.program.declaration.tag)
+
+    async def test_the_job_runs_by_itself(self):
+        self.keeping = True
+        with patch(f"{MODULE}._LOOK_EVERY", 0.01):
+            await self.begin()
+            await self.post(decision(timestamp=write_time(self.at() - 366 * DAY)))
+            self.recorder.retention._next = 0
+            for _ in range(200):
+                if not await self.positions():
+                    break
+                await asyncio.sleep(0.01)
+        self.assertEqual(await self.positions(), [])
+
+    async def test_nothing_is_deleted_while_something_is_wrong(self):
+        """A broken chain is evidence, and a wrong clock is a wrong reason."""
+        await self.begin()
+        await self.post(decision(timestamp=write_time(self.at() - 366 * DAY)))
+        for change in (
+            patch.object(self.recorder, "_announced", False),
+            patch.object(self.recorder.program, "problems", lambda: ["x"]),
+        ):
+            with change:
+                await self.look()
+            self.assertEqual(await self.positions(), [1])
+
+    async def test_an_operator_places_and_ends_a_hold(self):
+        await self.begin()
+        await self.post(
+            decision(agent_id="agent:a", timestamp=write_time(self.at() - 366 * DAY))
+        )
+        given = self.hold()
+        reply = await self.ask(HOLDS, given)
+        self.assertEqual(reply.status_code, 200)
+        hold = reply.json()
+        self.assertEqual(hold.pop("records"), 1)
+        self.assertEqual(
+            hold,
+            {
+                "hold_id": hold["hold_id"],
+                **given,
+                "by": "operator:zone:test:operator-1",
+            },
+        )
+        for kind in ("auditor", "operator"):
+            found = await self.client(kind).get(self.url + HOLDS)
+            self.assertEqual(found.json(), {"holds": [hold]})
+        await self.look()
+        self.assertEqual(await self.positions(), [1])
+        body = {"hold_id": hold["hold_id"], "reason": "The case is closed"}
+        reply = await self.ask(HOLDS + "/end", body)
+        self.assertEqual(reply.json(), {"hold_id": hold["hold_id"], "status": "ended"})
+        self.assertRefused(await self.ask(HOLDS + "/end", body), 400, "BAD_REQUEST")
+        await self.look()
+        self.assertEqual(await self.positions(), [])
+
+    async def test_only_an_operator_changes_what_is_kept(self):
+        await self.begin()
+        for path in (HOLDS, HOLDS + "/end", DATE):
+            for kind in ("auditor", "pep", "agent"):
+                with self.subTest(path=path, kind=kind):
+                    self.assertRefused(
+                        await self.ask(path, {}, kind), 403, "CALLER_NOT_PERMITTED"
+                    )
+        self.assertRefused(
+            await self.client("pep").get(self.url + HOLDS), 403, "CALLER_NOT_PERMITTED"
+        )
+
+    async def test_a_wrong_hold_is_refused(self):
+        await self.begin()
+        for body in ({}, self.hold(reviewer=""), self.hold(more=1)):
+            with self.subTest(body=body):
+                self.assertRefused(await self.ask(HOLDS, body), 400, "BAD_REQUEST")
+
+    async def test_a_long_pause_shows_and_can_be_ended(self):
+        await self.begin()
+        store = self.recorder.program.store
+        store.raise_floor("retention", (self.at() - 40 * DAY) // 1000)
+        await self.post(decision(timestamp=write_time(self.at() - 366 * DAY)))
+        await self.look()
+        self.assertEqual(await self.positions(), [1])
+        status = await self.client("operator").get(self.url + "/v1/status")
+        (warning,) = status.json()["warnings"]
+        self.assertIn("nothing is deleted now", warning)
+        self.assertEqual((await self.get("/v1/health", "agent")).status_code, 200)
+        self.assertRefused(
+            await self.ask(DATE, {"date": "2020-01-01"}), 400, "BAD_REQUEST"
+        )
+        date = write_time(self.at())[:10]
+        self.assertEqual((await self.ask(DATE, {"date": date})).json(), {"date": date})
+        await self.look()
+        self.assertEqual(await self.positions(), [])
+
+    async def test_time_servers_end_a_long_pause(self):
+        await self.begin()
+        program = self.recorder.program
+        program.store.raise_floor("retention", (self.at() - 40 * DAY) // 1000)
+        await self.post(decision(timestamp=write_time(self.at() - 366 * DAY)))
+        with patch.object(program.clock, "confirmed", lambda: True):
+            await self.look()
+        self.assertEqual(await self.positions(), [])
+
+    async def test_every_change_waits_until_all_is_well(self):
+        await self.begin()
+        self.recorder.program.jobs.remove(self.recorder._announce)
+        with patch.object(self.recorder, "_announced", False):
+            for path, body in (
+                (HOLDS, self.hold()),
+                (HOLDS + "/end", {"hold_id": "x", "reason": "x"}),
+                (DATE, {"date": write_time(self.at())[:10]}),
+            ):
+                self.assertRefused(await self.ask(path, body), 503, "UNAVAILABLE")

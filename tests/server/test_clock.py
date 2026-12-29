@@ -147,6 +147,17 @@ class WithoutServers(ClockCase):
 
 
 class WithServers(ClockCase):
+    async def test_only_time_servers_confirm_a_clock(self):
+        alone = self.clock()
+        self.assertTrusted(alone)
+        self.assertFalse(alone.confirmed())
+        clock = self.clock(0)
+        self.assertFalse(clock.confirmed())
+        await clock.check()
+        self.assertTrue(clock.confirmed())
+        self.later(1, wall=86_400)
+        self.assertFalse(clock.confirmed())
+
     async def test_nothing_is_trusted_before_the_first_check(self):
         clock = self.clock(0.1, -0.2, 0.3)
         self.assertTrusted(clock, False)

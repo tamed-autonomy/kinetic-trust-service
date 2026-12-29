@@ -21,9 +21,11 @@ from cryptography.hazmat.primitives.serialization import (
 from .certificates import HOST, NAME, SERVERS, ZONE
 from .documents import read_object
 from .files import read_private, read_public, write_private, write_public
+from .records import RECORD_TYPES
 from .sealed import seal, unseal
 
 __all__ = [
+    "RECORDS",
     "DeclarationRefused",
     "ZoneDeclaration",
     "check_declaration",
@@ -38,6 +40,34 @@ _FORMAT = "ktp-zone-declaration-v1"
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _SIGNATURE = re.compile(r"[0-9a-f]{128}")
 _PURPOSE = "zone-operator"
+_WORDS = re.compile(r"\S(.{0,998}\S)?")
+
+# What a first draft proposes. The RFC has no time that holds everywhere, so the
+# operator has to say who is responsible, and by what right all of this is kept.
+RECORDS = {
+    "owner": "",
+    "authority": "",
+    "kept": {
+        "authorization_decision": {
+            "days": 365,
+            "purpose": "Explain and check single decisions",
+        },
+        "trust_score_change": {"days": 365, "purpose": "Explain an agent's standing"},
+        "tier_transition": {"days": 365, "purpose": "Explain an agent's standing"},
+        # KTP-AUDIT asks for 7 years, or for what the jurisdiction requires.
+        "soul_veto": {"days": 2557, "purpose": "Show that a Soul veto was obeyed"},
+        "attestation": {"days": 365, "purpose": "Explain an agent's standing"},
+        "reconciliation": {"days": 365, "purpose": "Explain differing records"},
+        "system_event": {
+            "days": 730,
+            "purpose": "Show who changed keys and holds, and who read records",
+        },
+        "chain": {
+            "days": 2922,
+            "purpose": "Show that no record was changed or removed unnoticed",
+        },
+    },
+}
 
 
 class DeclarationRefused(Exception):
@@ -75,6 +105,29 @@ def _check_program(program, where):
         raise DeclarationRefused(f"{where}.listen: needs an IP address") from None
 
 
+def _check_records(records):
+    """KTP-AUDIT, Retention Policies: every kind of record needs a policy."""
+    _object(records, "records", "owner", "authority", "kept")
+    for name, what in (
+        ("owner", "who is responsible for the records"),
+        ("authority", "by what right they are kept"),
+    ):
+        if type(records[name]) is not str or not _WORDS.fullmatch(records[name]):
+            raise DeclarationRefused(f"records.{name}: say {what}")
+    kept = records["kept"]
+    _object(kept, "records.kept", *RECORDS["kept"])
+    for name, rule in kept.items():
+        _object(rule, f"records.kept.{name}", "days", "purpose")
+        _number(rule["days"], 10_000, f"records.kept.{name}.days")
+        _text(rule["purpose"], _WORDS, f"records.kept.{name}.purpose")
+    longest = max(kept[name]["days"] for name in RECORD_TYPES)
+    if kept["chain"]["days"] < longest:
+        raise DeclarationRefused(
+            f"records.kept.chain.days: a record is kept for {longest} days, and the "
+            "chain has to be there as long"
+        )
+
+
 def check_declaration(body):
     """Raise DeclarationRefused if a member is missing, unknown or unusable."""
     _object(
@@ -86,6 +139,7 @@ def check_declaration(body):
         "programs",
         "time_servers",
         "limits",
+        "records",
     )
     _text(body["zone"], ZONE, "zone")
     _number(body["version"], 2**53 - 1, "version")
@@ -109,6 +163,7 @@ def check_declaration(body):
     _object(body["limits"], "limits", "connections", "requests")
     for name, value in body["limits"].items():
         _number(value, 10_000, f"limits.{name}")
+    _check_records(body["records"])
 
 
 @dataclass(frozen=True)

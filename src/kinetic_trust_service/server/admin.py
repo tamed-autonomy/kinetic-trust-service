@@ -1,6 +1,6 @@
 """``ktp-admin``: the operator's command.
 
-Most of it works on the zone's files. Only ``key`` asks a program that runs.
+Most of it works on the zone's files. Some commands ask a program that runs.
 """
 
 import argparse
@@ -23,6 +23,7 @@ from .common.certificates import (
 )
 from .common.command import Mistake, ask_passphrase, passphrase_option, run_command
 from .common.declaration import (
+    RECORDS,
     create_operator_key,
     load_declaration,
     open_operator_key,
@@ -32,6 +33,7 @@ from .common.declaration import (
 from .common.documents import moment, read_object
 from .common.files import FileRefused, read_public, write_public
 from .common.keys import PURPOSES, REASONS
+from .common.records import RECORD_TYPES
 from .common.sealed import create_secret, load_secret
 from .common.store import Store
 
@@ -96,6 +98,7 @@ def _declaration_draft(options):
             },
             "time_servers": [],
             "limits": {"connections": 8, "requests": 100},
+            "records": RECORDS,
         }
     print(json.dumps(body, indent=2))
 
@@ -166,7 +169,7 @@ def _certificate_revoke(options):
 def _clock_reset(options):
     """Without this, a program would wait until its wrong time comes."""
     now = int(time.time())
-    before = Store.lower_floor(options.program / "state.db", "clock", now)
+    before = Store.lower_floor(options.program / "state.db", "clock", now, "retention")
     print(f"The latest time was {moment(before)}. It is now {moment(now)}.")
 
 
@@ -232,6 +235,55 @@ def _key_revoke(options):
     print(f"Revoked {options.key}.")
 
 
+def _time(text):
+    """Take a day as its first moment in UTC."""
+    return text if "T" in text else f"{text}T00:00:00.000Z"
+
+
+def _hold_place(options):
+    given = {
+        name: getattr(options, name)
+        for name in ("agent_id", "record_type", "authority", "reason", "reviewer")
+    }
+    for name in ("start", "end", "review_at", "ends_at"):
+        value = getattr(options, name)
+        given[name] = None if value is None else _time(value)
+    hold = _ask(options, "POST", "/v1/flight-recorder/holds", given)
+    print(f"{hold['hold_id']} keeps {hold['records']} records, and new ones that fit.")
+
+
+def _hold_list(options):
+    holds = _ask(options, "GET", "/v1/flight-recorder/holds")["holds"]
+    if not holds:
+        print("There is no hold.")
+    for hold in holds:
+        print(hold["hold_id"])
+        for name, value in hold.items():
+            if name != "hold_id" and value is not None:
+                print(f"  {name}: {value}")
+
+
+def _hold_end(options):
+    body = {"hold_id": options.hold, "reason": options.reason}
+    _ask(options, "POST", "/v1/flight-recorder/holds/end", body)
+    print(f"Ended {options.hold}. What is due now is deleted within the hour.")
+
+
+def _clock_confirm(options):
+    _ask(options, "POST", "/v1/flight-recorder/date", {"date": options.date})
+    print("Confirmed. The Flight Recorder deletes again what is due.")
+
+
+def _program_status(options):
+    found = _ask(options, "GET", "/v1/status")
+    state = "is not healthy" if found["problems"] else "is healthy"
+    print(f"{found['component_id']} {state}.")
+    for problem in found["problems"]:
+        print(f"  problem: {problem}")
+    for warning in found["warnings"]:
+        print(f"  look at: {warning}")
+
+
 def _parser():
     parser = argparse.ArgumentParser(
         prog="ktp-admin", description="Set up a KTP zone on this computer."
@@ -246,6 +298,19 @@ def _parser():
     def command(where, name, run, text):
         found = where.add_parser(name, help=text, description=text, parents=[asks])
         found.set_defaults(run=run)
+        return found
+
+    def asking(where, name, run, text):
+        """Add a command that asks a program that runs."""
+        found = command(where, name, run, text)
+        found.add_argument("directory", type=Path, help="the zone's directory")
+        found.add_argument(
+            "--as",
+            dest="identity",
+            type=Path,
+            required=True,
+            help="your directory with secret, tls.key and tls.pem",
+        )
         return found
 
     zone = subject("zone", "The zone and its certificate authority")
@@ -314,19 +379,53 @@ def _parser():
         "clock was wrong, and while the program is stopped",
     )
     found.add_argument("program", type=Path, help="the program's directory")
+    found = asking(
+        clock,
+        "confirm",
+        _clock_confirm,
+        "Tell the Flight Recorder what date it is, so that it deletes again what is "
+        "due after a long pause",
+    )
+    found.set_defaults(program="recorder")
+    found.add_argument("date", help="today, such as 2027-01-15. Look at a calendar")
+
+    program = subject("program", "The programs that run")
+    found = asking(program, "status", _program_status, "Show what needs attention")
+    found.add_argument("program", choices=["oracle", "pep", "recorder"])
+
+    hold = subject("hold", "Records that must be kept longer than declared")
+
+    def hold_command(name, run, text):
+        found = asking(hold, name, run, text)
+        found.set_defaults(program="recorder")
+        return found
+
+    found = hold_command(
+        "place",
+        _hold_place,
+        "Keep records. All that you say about them has to fit. A time is a day, or "
+        "looks like 2027-01-15T08:00:00Z",
+    )
+    found.add_argument("--agent-id", help="records about this agent")
+    found.add_argument("--record-type", choices=RECORD_TYPES)
+    found.add_argument("--start", help="records of this time and later")
+    found.add_argument("--end", help="records before this time")
+    found.add_argument("--authority", required=True, help="by what right")
+    found.add_argument("--reason", required=True)
+    found.add_argument("--reviewer", required=True, help="who looks at it again")
+    found.add_argument("--review", dest="review_at", required=True, help="when")
+    found.add_argument(
+        "--until", dest="ends_at", required=True, help="when it ends by itself"
+    )
+    hold_command("list", _hold_list, "Show the holds that count now")
+    found = hold_command("end", _hold_end, "End one")
+    found.add_argument("hold", help="its name, as the list shows it")
+    found.add_argument("--reason", required=True)
 
     key = subject("key", "The keys with which a running program signs")
 
     def key_command(name, run, text):
-        found = command(key, name, run, text)
-        found.add_argument("directory", type=Path, help="the zone's directory")
-        found.add_argument(
-            "--as",
-            dest="identity",
-            type=Path,
-            required=True,
-            help="your directory with secret, tls.key and tls.pem",
-        )
+        found = asking(key, name, run, text)
         found.add_argument("program", choices=["oracle", "pep"])
         return found
 

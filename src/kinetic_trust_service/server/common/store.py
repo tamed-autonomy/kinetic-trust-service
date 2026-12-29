@@ -120,8 +120,11 @@ class Store:
         cls(path, owner=owner, upgrades=upgrades).close()
 
     @staticmethod
-    def lower_floor(path, name, value):
-        """Set a number back, and return what it was. No program does this itself."""
+    def lower_floor(path, name, value, *others):
+        """Set a number back, and return what it was. No program does this itself.
+
+        Those of the ``others`` that are ahead as well are set back with it.
+        """
         path = Path(path)
         check_private(path)
         held = _hold(path)
@@ -132,8 +135,10 @@ class Store:
                     before = (db.execute(query, (name,)).fetchone() or (0,))[0]
                     if before <= value:
                         raise StoreRefused(f"{path}: {name} is not ahead")
-                    query = "UPDATE floors SET value = ? WHERE name = ?"
-                    db.execute(query, (value, name))
+                    query = (
+                        "UPDATE floors SET value = ?1 WHERE name = ?2 AND value > ?1"
+                    )
+                    db.executemany(query, [(value, each) for each in (name, *others)])
             return before
         except sqlite3.Error as error:
             raise StoreRefused(f"{path}: {error}") from None

@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from kinetic_trust_service.server.common.declaration import (
+    RECORDS,
     DeclarationRefused,
     check_declaration,
     create_operator_key,
@@ -40,6 +41,7 @@ BODY = {
     },
     "time_servers": [{"host": "time.example.com", "port": 123}],
     "limits": {"connections": 8, "requests": 100},
+    "records": {**RECORDS, "owner": "Audit", "authority": "The data policy"},
 }
 
 
@@ -104,6 +106,19 @@ class Content(unittest.TestCase):
             ("limits.requests", 1.5),
             ("limits.connections", None),
             ("limits.body", 1),
+            ("records", None),
+            ("records.owner", ""),
+            ("records.authority", " "),
+            ("records.authority", 5),
+            ("records.extra", "x"),
+            ("records.kept.soul_veto", None),
+            ("records.kept.other", {"days": 1, "purpose": "x"}),
+            ("records.kept.soul_veto.days", 0),
+            ("records.kept.soul_veto.days", 1.5),
+            ("records.kept.soul_veto.purpose", ""),
+            ("records.kept.soul_veto.owner", "x"),
+            # The chain has to be there as long as the longest content.
+            ("records.kept.chain.days", 2556),
         ):
             with (
                 self.subTest(path=path, value=value),

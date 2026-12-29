@@ -38,7 +38,9 @@ ktp-admin declaration sign /srv/ktp/zone draft.json
 ```
 
 `draft` prints the next version: the first one with default values, or the present
-one with a higher number. Edit it before you sign it.
+one with a higher number. Edit it before you sign it. The first one also needs two
+answers that only you have: who is responsible for the records, and by what right they
+are kept.
 
 | Member | Content |
 |---|---|
@@ -46,6 +48,7 @@ one with a higher number. Edit it before you sign it.
 | `programs` | For each program its name, the address it listens on, its host name and its port |
 | `time_servers` | Host and port of each time server. The list can be empty. |
 | `limits` | Connections, and requests in a second, that one caller may use |
+| `records` | How long the Flight Recorder keeps what, and why. See [below](#how-long-records-are-kept). |
 
 Restart the programs after signing. A program refuses a declaration that is older
 than the one it used last, or that has another content under the same number. Every
@@ -123,6 +126,13 @@ Do this only after such a mistake. The stored time is what keeps expired rights 
 becoming valid again. If the program has made a signing key in the meantime, replace
 it.
 
+To see what a program needs, ask it. `--as` names your own directory with `secret`,
+`tls.key` and `tls.pem`:
+
+```bash
+ktp-admin program status /srv/ktp/zone --as ~/ktp recorder
+```
+
 **Two pages.** `GET /v1/health` is for everyone in the zone. It answers 200, or 503
 when the program cannot work. `GET /v1/status` is for operators and auditors, and
 names the problems. KTP-TRANSPORT also shows `mesh_status` on the health page. It is
@@ -197,6 +207,10 @@ to type it at each start.
 | `POST /v1/flight-recorder/records` | Oracle, enforcement point | Stores one record and answers 202 with a receipt |
 | `GET /v1/flight-recorder/records` | Operators, auditors | Searches, the oldest record first |
 | `POST /v1/flight-recorder/verify` | Operators, auditors | Checks the chain from `start_record_id` to `end_record_id`, at most 10,000 records |
+| `GET /v1/flight-recorder/holds` | Operators, auditors | Shows the holds that count now |
+| `POST /v1/flight-recorder/holds` | Operators | Places a hold |
+| `POST /v1/flight-recorder/holds/end` | Operators | Ends the hold `hold_id` for a `reason` |
+| `POST /v1/flight-recorder/date` | Operators | Confirms the `date` after a long pause |
 
 **A record** has exactly the members `record_id`, `record_type`, `timestamp`,
 `agent_id`, `action`, `resource`, `supervision`, `reason`, `carrier` and `content`.
@@ -217,6 +231,11 @@ an auditor can compute everything again without this package:
 KTP-AUDIT hashes the content itself. Here the chain covers only the content's hash,
 so that a content can be deleted one day while the chain still holds. The random salt
 keeps anyone from finding out what a deleted content was.
+
+`verify` counts the records whose place in the chain is right (`records_checked`), and
+how many of them have no content any more (`contents_deleted`). `chain_unbroken` is
+about the first, and `verified` is true only if no content is missing. KTP-AUDIT asks
+that evidence which is gone never counts as verified.
 
 **When something is wrong.** The recorder checks its whole chain at each start and
 every hour. If a record was changed or is missing, it takes no new records and answers
@@ -261,13 +280,75 @@ and `end`, which is not included. A page has at most 100 records (`limit`) and a
 error, so that a mistyped one does not look like a complete result. Each search is
 itself recorded, with who searched and which records they got.
 
-**Still missing:** how long records are kept, and holds. Until then, everything stays.
-`signatures_valid` is null, because the recorder does not yet know the keys of the
+**Still missing:** `signatures_valid` is null, because the recorder does not yet know the keys of the
 other programs. `anchors_verified` is 0: KTP-AUDIT also wants anchors in another
 system, which KTP-CONFORMANCE requires only at its highest level. The records in the
 database are not encrypted, so use a computer with an encrypted disk. KTP-TRANSPORT
 also shows a page for many records at once and a filter for the environment. Neither
 exists here.
+
+### How long records are kept
+
+KTP-AUDIT asks for a policy for each purpose, and KTP-PRIVACY knows no time that holds
+everywhere. So the signed declaration has to say it, in `records`:
+
+| Member | Content |
+|---|---|
+| `owner` | Who is responsible |
+| `authority` | By what right the records are kept |
+| `kept` | For each type of record, and for `chain`, the number of `days` and the `purpose` |
+
+The draft proposes a year for most types, two years for the recorder's and the
+programs' own events, and seven years for `soul_veto`, which is what KTP-AUDIT names
+unless the law says otherwise. **These are proposals and not legal advice.** Change
+them to what holds for you.
+
+- The time begins with the event, not with its arrival.
+- Every hour, the recorder deletes the contents that are due, and overwrites them in
+  its files. It first records which ones, by what declaration and why, in the same
+  transaction. After a crash, both have happened or neither.
+- What stays of a record is its line in the chain: the number, the identifier, the
+  type, the sender, the time of arrival and the hashes. After the days of `chain`, the
+  oldest of these lines go as well, and a record names the last one. `chain` needs at
+  least as many days as the longest type.
+- The record of a deletion stays as long as a line that it explains. A content that is
+  gone without such a record breaks the chain.
+- While the chain is broken or the clock is not trusted, nothing is deleted.
+- A new declaration counts from the next start on, also for the records that are there.
+
+**Holds.** A hold keeps records longer than declared, for example during a dispute. It
+covers the records that a search with the same filters finds, and those that still
+come. It needs a scope, an authority, a reason, a reviewer, a date for the review and
+an end, at most 366 days away. It ends by itself. If you still need it then, place a
+new one, with a new reason.
+
+```bash
+ktp-admin hold place /srv/ktp/zone --as ~/ktp --agent-id agent:example:writer \
+  --authority 'Court order 12' --reason 'A dispute about one payment' \
+  --reviewer 'The head of audit' --review 2027-02-01 --until 2027-04-01
+ktp-admin hold list /srv/ktp/zone --as ~/ktp
+ktp-admin hold end /srv/ktp/zone --as ~/ktp hold-… --reason 'The case is closed'
+```
+
+Every hold and every end is recorded. When a review is due, the status page says so.
+
+**After a long pause.** A clock that is a year ahead when the recorder starts would
+delete everything of a whole year. So if the recorder has not worked for more than 31
+days, it deletes nothing until a time server agrees with its clock, or until you
+say what date it is. Look at a calendar, not at this computer:
+
+```bash
+ktp-admin clock confirm /srv/ktp/zone --as ~/ktp 2027-01-15
+```
+
+A clock that is wrong by less than that can still delete records too early by as many
+days. Time servers prevent this too.
+
+**What this does not do.** Copies of the database that you make yourself keep what was
+deleted here. Nobody can ask yet for the deletion of single records before their time,
+which KTP-PRIVACY describes for personal data, and its encrypted form for such
+evidence does not exist here either. So keep personal data out of the records:
+identifiers, and nothing else about a person.
 
 ## Revoke and renew certificates
 
@@ -350,5 +431,8 @@ program stops, it takes no new request and gives the running ones ten seconds.
   signatures also use random numbers, because Python cannot change that.
 - TLS keys are encrypted in the PKCS 8 format with AES-256-CBC, because Python opens
   no other kind. The other files use AES-256-GCM.
+- KTP-AUDIT wants each retention policy to declare who may read the records, when the
+  time begins and how records are erased. Here these are the same for every type and
+  every zone, so this guide says them and not the declaration.
 - An unfinished TLS handshake counts for no caller, because nobody knows yet who it
   is.
