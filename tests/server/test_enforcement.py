@@ -156,7 +156,38 @@ class Permitting(EnforcingCase):
         self.send()
         (record,) = self.decisions()
         agent = record["content"]["evidence"]["agent"]
-        self.assertRegex(agent, "^sha256:[0-9a-f]{64}$")
+        proof = self.proofs.behind(self.proof["proof_id"])
+        known = rfc8785.dumps(proof["basis"]["evidence"]["agent"])
+        self.assertEqual(agent, f"sha256:{hashlib.sha256(known).hexdigest()}")
+
+    def test_a_history_that_changed_counts(self):
+        """The Oracle sends it only then. Otherwise it is that of the proof."""
+        proof = self.proofs.behind(self.proof["proof_id"])
+        changed = {**proof["basis"]["evidence"]["agent"], "resilience_history": []}
+
+        def change(what, answer):
+            if what == FACTS:
+                self.assertIsNone(answer["evidence"]["agent"])
+                answer["evidence"]["agent"] = changed
+            return answer
+
+        self.oracle.change = change
+        self.denied("TRUST_INSUFFICIENT", 403, "TRUST_INSUFFICIENT")
+        (record,) = self.decisions()
+        digest = hashlib.sha256(rfc8785.dumps(changed)).hexdigest()
+        content = record["content"]
+        self.assertEqual(content["evidence"]["agent"], f"sha256:{digest}")
+        self.assertLess(content["live_e_trust"], content["e_trust"])
+
+    def test_an_answer_that_does_not_mention_the_history(self):
+        def change(what, answer):
+            if what == FACTS:
+                del answer["evidence"]["agent"]
+            return answer
+
+        self.oracle.change = change
+        with self.assertLogs(level="ERROR"):
+            self.denied("EVALUATION_ERROR", *POLICY)
 
     def test_a_request_uses_its_name_up(self):
         self.send()

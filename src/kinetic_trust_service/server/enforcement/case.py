@@ -44,6 +44,7 @@ class Case:
         self._rules = rules
         self.attempt = attempt
         self.decision_id = decision_id
+        # The Oracle's answer, with everything that it left out.
         self.facts = None
         # The answer to the caller, if it is not one about an action.
         self.refusal = attempt.refusal
@@ -218,8 +219,12 @@ class Case:
 
     def _decide(self, db, facts, *, now, clock_healthy):
         self._say(facts["keys"][PROOF], facts["proof"]["revoked"])
-        evidence = Evidence(**facts["evidence"])
-        self.facts = facts
+        found = facts["evidence"]
+        if found["agent"] is None:
+            # The Oracle says that this is still as it was for the proof.
+            found = {**found, "agent": self._basis["evidence"]["agent"]}
+        evidence = Evidence(**found)
+        self.facts = {**facts, "evidence": found}
         sources = Sources(self._rules.policy, self.operation, lambda _: evidence)
         live = LiveSources(sources)
         result = evaluate_invocation(
