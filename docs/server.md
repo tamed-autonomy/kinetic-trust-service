@@ -761,8 +761,12 @@ It decides one request after the other, and takes 200 in 10 seconds from one age
    are looked at again, right before the action is done.
 
 The facts count for a tenth of a second from the moment of the question, and the action
-has to begin in that time. If that fails three times, the answer is 503. A
-[stop](#when-something-is-taken-away) ends all facts at once. If the Oracle confirms
+has to begin in that time. If that fails three times, the answer is 503. **So the
+computer has to be fast enough.** If it is not, or if it has too much other work, nothing
+is permitted, and the log of the enforcement point says each time how old the facts
+were.
+
+A [stop](#when-something-is-taken-away) ends all facts at once. If the Oracle confirms
 `complete`, every action that was let through before is done, and later ones know.
 
 The report, the end of the request ID and the record of the decision are one
@@ -806,7 +810,7 @@ sovereignty constraint there is also `X-KTP-Veto-Type`.
 | 403 `TRUST_INSUFFICIENT` | The trust of now is too low for this risk |
 | 403 `TIER_RESTRICTION` | The agent hibernates, or its tier does not permit this |
 | 403 `POLICY_VIOLATION` | Anything else, such as an action that nobody declared, a breach, no readiness test, or a request ID that was used |
-| 503 `ORACLE_UNAVAILABLE` | The Oracle does not answer, or not soon enough |
+| 503 `ORACLE_UNAVAILABLE` | The Oracle does not answer, or this computer is too slow to decide while the facts count |
 
 The agent does not hear the exact reason. The Flight Recorder has it, together with what
 the decision rests on: the geometry, the readings, the answers of the frameworks, the
