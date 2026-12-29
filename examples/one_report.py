@@ -17,7 +17,6 @@ import sys
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 from kinetic_trust_service.server.common.asking import join_zone
 from kinetic_trust_service.server.common.certificates import Revocations, component_id
@@ -87,8 +86,7 @@ class Example:
 
     def client(self, who, program):
         """Return a connection to one program, with the certificate of ``who``."""
-        options = SimpleNamespace(directory=self.zone, identity=self.home / who)
-        declaration, identity = join_zone(options)
+        declaration, identity = join_zone(self.zone, self.home / who, None)
         address = declaration.program(program)
         return Client(
             identity,

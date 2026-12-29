@@ -10,7 +10,14 @@ from .declaration import load_declaration, read_operator_key
 from .files import read_public
 from .sealed import load_secret
 
-__all__ = ["ask_program", "asking_options", "current_declaration", "day", "join_zone"]
+__all__ = [
+    "ask_program",
+    "asking_options",
+    "current_declaration",
+    "day",
+    "join_as",
+    "join_zone",
+]
 
 _NOT_CONFIRMED = (
     "Warning: this counts, but the enforcement point has not confirmed it. "
@@ -43,23 +50,32 @@ def asking_options(command):
     )
 
 
-def join_zone(options):
-    """Return the declaration of the zone, and the identity of who asks."""
-    directory = options.identity
-    declaration = current_declaration(options.directory)
+def join_zone(zone, directory, ask):
+    """Return the declaration of the zone, and the identity in ``directory``.
+
+    ``ask`` returns the passphrase, if one protects the secret there.
+    """
+    declaration = current_declaration(zone)
     if declaration is None:
         raise Mistake("the zone has no declaration yet")
     identity = Identity(
         zone=declaration.zone,
         certificate=directory / "tls.pem",
         key=directory / "tls.key",
-        secret=load_secret(
-            directory / "secret", lambda: ask_passphrase(options, "Your passphrase")
-        ),
-        authority=read_authority(options.directory / "authority.pem"),
-        revoked=options.directory / "revoked.pem",
+        secret=load_secret(directory / "secret", ask),
+        authority=read_authority(zone / "authority.pem"),
+        revoked=zone / "revoked.pem",
     )
     return declaration, identity
+
+
+def join_as(options):
+    """Join the zone that a command names, as its user."""
+    return join_zone(
+        options.directory,
+        options.identity,
+        lambda: ask_passphrase(options, "Your passphrase"),
+    )
 
 
 def ask_program(options, method, path, body=None):
@@ -67,7 +83,7 @@ def ask_program(options, method, path, body=None):
     # Only these commands need the server's extra packages.
     from .client import CallFailed, Client
 
-    declaration, identity = join_zone(options)
+    declaration, identity = join_as(options)
     address = declaration.program(options.program)
     server = component_id(options.program, declaration.zone, address["name"])
 

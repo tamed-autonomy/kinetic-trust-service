@@ -5,8 +5,8 @@ computer: the Oracle, the enforcement point and the Flight Recorder. Each has it
 files and its own system user.
 
 **What it protects so far** is a small store of reports, to show the whole path from a
-proof to an action. There is no program for the agent's side yet, and nothing here was
-tested against the official cases of KTP. Do not use it in production.
+proof to an action. Nothing here was tested yet against the official cases of KTP. Do
+not use it in production. [One script](#the-agents-side) shows all of it at work.
 
 It runs on Linux and macOS. Install it with its extra packages:
 
@@ -869,7 +869,14 @@ refused, it says who refused it, the code, and what to do about it if that is kn
 The same in Python:
 
 ```python
+from getpass import getpass
+from pathlib import Path
+
 from kinetic_trust_service.server.agent import Agent, Refused, Unknown
+from kinetic_trust_service.server.common.asking import join_zone
+
+zone, home = Path("/srv/ktp/zone"), Path.home() / "ktp-writer"
+declaration, identity = join_zone(zone, home, getpass)
 
 async with Agent(identity, declaration) as agent:
     done = await agent.act("PUT", "/reports/2026", {"text": "All programs are running."})

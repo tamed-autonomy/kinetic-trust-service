@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from .agent import Agent, Refused
-from .common.asking import asking_options, join_zone
+from .common.asking import asking_options, join_as
 from .common.client import CallFailed
 from .common.command import Mistake, passphrase_option, run_command
 from .common.documents import read_object
@@ -17,7 +17,7 @@ __all__ = ["main"]
 
 def _ask(options, question):
     """Return the answer to ``question``, which gets the agent."""
-    declaration, identity = join_zone(options)
+    declaration, identity = join_as(options)
 
     async def ask():
         async with Agent(identity, declaration) as agent:
