@@ -16,12 +16,19 @@ from ..common.forms import (
 )
 from ..common.jws import sign_over
 from ..common.keys import sign_es256
+from ..common.rules import digests_of
 
-__all__ = ["ATTESTATION", "AssessmentRefused", "seal_attestation", "sign_order"]
+__all__ = [
+    "ATTESTATION",
+    "AssessmentRefused",
+    "check_order",
+    "seal_attestation",
+    "sign_order",
+]
 
 ATTESTATION = "ktp-readiness-attestation-v1"
 # What an order says to the assessor. The rest is part of what the assessor signs.
-INSTRUCTIONS = ("required_checks", "max_age_seconds", "assessor_keys")
+INSTRUCTIONS = ("tested", "required_checks", "max_age_seconds", "assessor_keys")
 _ORDER = (
     "attestation_version",
     "attestation_id",
@@ -36,6 +43,8 @@ _ORDER = (
     "assessor_id",
     *INSTRUCTIONS,
 )
+_TESTED = ("software", "method", "path", "parameters", "parameter_range")
+_DIGESTS = ("environment_digest", "parameters_digest")
 _LAST_SECOND = 2**53 - 1
 
 
@@ -55,11 +64,18 @@ def seal_attestation(body, *, key, kid):
     )
 
 
-def _check_order(order):
-    """Refuse anything that the Oracle did not write."""
+def _check_members(order):
     check_object(order, "the file", *_ORDER)
     if order["attestation_version"] != ATTESTATION:
         raise DeclarationRefused("attestation_version: this is another one")
+    scope, tested = order["scope"], order["tested"]
+    check_object(scope, "scope", "zone_id", "resource_id", *_DIGESTS)
+    check_object(tested, "tested", *_TESTED)
+    # The signature covers only digests, so the assessor has to know what they mean.
+    if {name: scope[name] for name in _DIGESTS} != digests_of(tested, "tested"):
+        raise DeclarationRefused("scope: it is not about what stands in tested")
+    if type(order["subject"]) is not dict:
+        raise DeclarationRefused("subject: needs an object")
     challenge, required = order["challenge"], order["required_checks"]
     check_object(challenge, "challenge", "challenge_id", "nonce", "issued_at")
     check_number(challenge["issued_at"], _LAST_SECOND, "challenge.issued_at")
@@ -74,16 +90,21 @@ def _check_order(order):
         check_number(end, _LAST_SECOND, f"assessor_keys.{name}")
 
 
+def check_order(order):
+    """Refuse anything that has not the form of an order."""
+    try:
+        _check_members(order)
+    except DeclarationRefused as error:
+        raise AssessmentRefused(f"this is no order of a test: {error}") from None
+
+
 def sign_order(order, checks, *, key, kid, now):
     """Return the signed result of a test that was passed.
 
     ``checks`` holds for each required check the second in which it was done, and the
     digest of what shows that. A test that was not passed is not signed at all.
     """
-    try:
-        _check_order(order)
-    except DeclarationRefused as error:
-        raise AssessmentRefused(f"this is no order of a test: {error}") from None
+    check_order(order)
     if kid not in order["assessor_keys"]:
         raise AssessmentRefused(
             f"the zone has no key {kid} of {order['assessor_id']} that counts"

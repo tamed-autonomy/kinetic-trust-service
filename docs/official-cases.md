@@ -8,7 +8,7 @@ covers five files that say what a running server has to do with a request.
 
 `tests/server/test_official_cases.py` starts a real Oracle, enforcement point and
 Flight Recorder, connects as an agent, and does what a case describes. The cases are
-the released files, byte for byte. Of their 175 cases, 91 are run this way. **This is not
+the released files, byte for byte. Of their 175 cases, 92 are run this way. **This is not
 a claim of conformance**, and nobody outside this project has checked it.
 
 - Where a case gives numbers that cannot be made in a running zone, such as a trust of
@@ -88,7 +88,7 @@ all of them. The RFC proposes more tests for Basic, but does not specify them ye
   Another spelling of the same JSON is the same request, also with other letters than
   those of ASCII.
 - `omitted-default`, `changed-parameter`, `unicode-distinct`, `array-order-is-significant`:
-  Other parameters are another action.
+  Without a declared range, other parameters are another action.
 - `resource-substitution`, `operation-substitution`:
   A proof is for one action, with one path and one method.
 - `actor-substitution`, `proof-must-identify-executor`:
@@ -98,13 +98,13 @@ all of them. The RFC proposes more tests for Basic, but does not specify them ye
 - `invalid-proof`, `expired-proof`:
   A proof with a wrong signature or after its end does not count.
 - `replay`, `same-id-changed-content`, `same-id-changed-proof`:
-  A request ID counts once. Here other content is another action, so it also comes with
-  another proof.
+  A request ID counts once, also if the content or the proof is another one.
 - `domain-separation`, `same-id-new-profile`:
   After a change of the replay domain it counts again, but not after one of the rules.
   This test starts the parts of the programs again, without a connection between them.
-- `jti-collision`:
-  Two proofs cannot share a name.
+- `proof-jti-reused-new-request`, `jti-collision`:
+  A proof can serve several requests, also with other parameters if the rules declare a
+  range for them. But two proofs cannot share a name.
 - `duplicate-parameter`, `lone-surrogate`, `invalid-utf8`:
   A body that is not exact JSON is refused.
 - `oversized-request`, `oversized-id`:
@@ -125,9 +125,6 @@ all of them. The RFC proposes more tests for Basic, but does not specify them ye
 - `veto-proof`, `undetermined-proof`:
   This Oracle signs no proof unless the Soul gate is clear. Such a proof would be refused
   before anybody reads its gate, because it does not say what its evidence says.
-- `proof-jti-reused-new-request`:
-  The second request has other parameters. Here that is another action, and it needs its
-  own proof. For the same action, one proof does serve several requests.
 - `subject-substitution`, `audience-substitution`, `invented-domain`:
   The subject comes from the certificate, and the rest from the declaration of the zone.
 - `request-digest-mismatch`, `proof-digest-mismatch`, `proof-jti-mismatch`, `undomained-proof-hash`, `undomained-request-hash`, `proof-bytes-substitution`, `unicode-digest-substitution`, `unknown-association-member`, `unsupported-association-version`:

@@ -34,6 +34,7 @@ from .common.rules import RULES
 from .common.sealed import create_secret, load_secret
 from .common.store import Store
 from .common.versions import SOFTWARE
+from .oracle.assessor import AssessmentRefused
 from .oracle.commands import add_commands
 
 __all__ = ["main"]
@@ -394,7 +395,7 @@ def _parser():
 
 
 def main(arguments=None):
-    return run_command(_parser(), arguments)
+    return run_command(_parser(), arguments, AssessmentRefused)
 
 
 if __name__ == "__main__":

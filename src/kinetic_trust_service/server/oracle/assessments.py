@@ -152,6 +152,7 @@ class Assessments:
                 "readiness_epoch": epoch + 1,
                 "operation_id": operation,
                 "scope": action.scope,
+                "tested": action.tested,
                 "challenge": {
                     "challenge_id": f"challenge-{uuid.uuid4()}",
                     "nonce": nonce.decode("ascii"),
@@ -164,8 +165,10 @@ class Assessments:
                 "assessor_keys": keys,
             }
             self._keep(db, agent, operation, epoch, order, attestation)
+            # The scope names the content by its digest. No record holds the content.
+            recorded = {name: order[name] for name in order if name != "tested"}
             self._record(
-                db, agent, operation, event="assessment_ordered", by=by, order=order
+                db, agent, operation, event="assessment_ordered", by=by, order=recorded
             )
         return order
 

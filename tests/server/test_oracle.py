@@ -236,6 +236,12 @@ class Entering(OracleCase):
         missing = f"no answer of example-registry about {REPORT}"
         self.assertIn(missing, (await self.do("GET", "/v1/status"))["warnings"])
         question = {"framework": "example-registry", "operation": REPORT}
+        question["request"] = {
+            "method": "PUT",
+            "path": "/reports/2026",
+            "parameters": {"text": "All programs are running."},
+            "parameter_range": None,
+        }
         found = await self.do("GET", SOUL)
         self.assertEqual(found, {"answers": [], "missing": [question]})
         body = {

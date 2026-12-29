@@ -4,10 +4,11 @@ import copy
 import unittest
 
 from kinetic_trust_service.server.common.records import write_time
+from kinetic_trust_service.server.common.rules import digest
 
 from .oracle import AGENT, OPERATOR, KnowledgeCase
 from .test_rules import changed
-from .zone import REPORT, zone_rules
+from .zone import RANGE, REPORT, zone_rules
 
 FRAMEWORK = "example-registry"
 DAY = 86_400_000
@@ -113,10 +114,20 @@ class Answering(KnowledgeCase):
             self.assertEqual(record["reason"], "Asked on the phone")
         self.assertEqual(veto["content"]["constraint"], {"soul": 1, **CONSTRAINT})
 
+    def test_an_action_without_a_range_is_the_same_question_as_ever(self):
+        """An answer that was given before there were ranges still counts."""
+        self.answer()
+        action = zone_rules()["actions"][REPORT]
+        del action["assessment"]
+        with self.store.read() as db:
+            found = db.execute("SELECT question FROM soul_answers").fetchone()
+        self.assertEqual(found, (digest(action),))
+
     def test_an_answer_counts_only_for_the_action_as_it_was(self):
         """Another resource or content is another question."""
         for path, value in (
             (f"actions/{REPORT}/parameters", {"text": "Something else."}),
+            (f"actions/{REPORT}/parameter_range", RANGE),
             (f"actions/{REPORT}/path", "/reports/2027"),
             (f"actions/{REPORT}/method", "POST"),
             (f"actions/{REPORT}/class", "Write (modify)"),

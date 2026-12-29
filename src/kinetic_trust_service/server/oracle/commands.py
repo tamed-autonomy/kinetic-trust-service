@@ -18,7 +18,7 @@ from ..common.files import read_private, read_public, write_private, write_publi
 from ..common.records import read_time
 from ..common.sealed import seal, unseal
 from .agents import draft
-from .assessor import AssessmentRefused, sign_order
+from .assessor import check_order, sign_order
 from .soul import CONSTRAINTS
 
 __all__ = ["add_commands"]
@@ -41,6 +41,29 @@ def _read(path):
 
 def _print(value):
     print(json.dumps(value, indent=2))
+
+
+def _plain(value):
+    """Return a text without anything that a screen would obey or that looks alike."""
+    return json.dumps(value)[1:-1] if type(value) is str else json.dumps(value)
+
+
+def _print_request(request):
+    """Print what an agent can send. Characters beyond ASCII appear as numbers."""
+    print(f"  request: {_plain(request['method'])} {_plain(request['path'])}")
+    declared = request["parameter_range"]
+    if declared is None:
+        print(f"  parameters: {json.dumps(request['parameters'])}")
+        return
+    print(f"  any parameters inside of: {json.dumps(declared)}")
+    texts = [r for r in declared["parameters"].values() if r["kind"] == "text"]
+    # " -." looks like three characters, and "A-Z" could be more than 26 letters.
+    for entry in sorted({e for r in texts for e in r["characters"] if len(e) == 3}):
+        first, last = ord(entry[0]), ord(entry[2])
+        print(
+            f"    {json.dumps(entry)} means {last - first + 1} characters, "
+            f"U+{first:04X} to U+{last:04X}"
+        )
 
 
 def _agent_draft(options):
@@ -125,6 +148,7 @@ def _soul_list(options):
             f"{question['framework']} has not answered about {question['operation']}. "
             "Until then nobody can do this."
         )
+        _print_request(question["request"])
 
 
 def _breach_enter(options):
@@ -190,6 +214,12 @@ def _assessment_order(options):
 
 def _assessment_sign(options):
     order = _read(options.order)
+    check_order(order)
+    # Before the passphrase, so that nobody signs what they have not seen.
+    print(f"The test for {_plain(order['operation_id'])}, passed by:")
+    for name, value in order["subject"].items():
+        print(f"  {_plain(name)}: {_plain(value)}")
+    _print_request(order["tested"])
     checks = {}
     for name, at, evidence in options.check:
         if name in checks:
@@ -203,16 +233,9 @@ def _assessment_sign(options):
     passphrase = ask_passphrase(options, "Passphrase of this key")
     held = read_object(unseal(read_private(options.key), passphrase, purpose=_KEY))
     key = Ed25519PrivateKey.from_private_bytes(base64.b64decode(held["key"]))
-    try:
-        signed = sign_order(
-            order, checks, key=key, kid=held["kid"], now=int(time.time())
-        )
-    except AssessmentRefused as error:
-        raise Mistake(str(error)) from None
+    signed = sign_order(order, checks, key=key, kid=held["kid"], now=int(time.time()))
     write_public(options.out, json.dumps(signed, indent=2).encode())
-    print(f"Signed that this passed the test for {signed['operation_id']}:")
-    for name, value in signed["subject"].items():
-        print(f"  {name}: {value}")
+    print(f"Signed. {options.out} is for the operator.")
 
 
 def _assessment_enter(options):

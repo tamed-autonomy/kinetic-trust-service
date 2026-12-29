@@ -36,12 +36,14 @@ OWN = "this program's certificate is revoked or has ended"
 
 
 class ProgramCase(unittest.IsolatedAsyncioTestCase):
+    declared = {}  # what this zone declares otherwise than others
+
     def setUp(self):
         log = logging.getLogger("kinetic_trust_service.server")
         log.setLevel(logging.CRITICAL)
         self.addCleanup(log.setLevel, logging.NOTSET)
         self.zone = Zone(self)
-        self.body = self.zone.declare()
+        self.body = self.zone.declare(**self.declared)
         self.home = self.zone.program("recorder", upgrades=NOTES)
 
     def open(self, home=None, kind="recorder", ask=None):

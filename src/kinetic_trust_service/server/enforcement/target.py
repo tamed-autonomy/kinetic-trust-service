@@ -28,14 +28,13 @@ REPORT_TABLES = (
 )
 
 
-def size_of(action):
+def size_of(parameters):
     """Return how much an action writes, by each limit that this store knows."""
-    return {"max_bytes": len(action.parameters)}
+    return {"max_bytes": len(parameters)}
 
 
 def write_report(db, attempt, *, replay_domain, at, decision_id):
     """Do the action. ``at`` counts seconds."""
-    action = attempt.action
     db.execute(
         """INSERT INTO reports (replay_domain, request_id, agent_id, operation,
                                 resource, parameters, written_at, decision_id)
@@ -44,9 +43,9 @@ def write_report(db, attempt, *, replay_domain, at, decision_id):
             replay_domain,
             attempt.request_id,
             attempt.agent,
-            action.operation,
-            action.resource,
-            action.parameters.decode(),
+            attempt.action.operation,
+            attempt.action.resource,
+            attempt.parameters.decode(),
             at,
             decision_id,
         ),

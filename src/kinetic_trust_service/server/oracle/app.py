@@ -318,7 +318,11 @@ class Oracle:
             {
                 "answers": answers,
                 "missing": [
-                    {"framework": framework, "operation": operation}
+                    {
+                        "framework": framework,
+                        "operation": operation,
+                        "request": soul.request(operation),
+                    }
                     for framework, operation in missing
                 ],
             }

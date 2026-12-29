@@ -62,6 +62,7 @@ class Case:
                 attempt.action.operation,
                 agent=attempt.agent,
                 request_id=attempt.request_id,
+                parameters=attempt.parameters,
             )
 
     def _account(self, **known):
@@ -298,7 +299,7 @@ class Case:
         if decision.supervision != "stable":
             return "SUPERVISION_UNAVAILABLE"
         constraints = json.loads(decision.tightened_constraints_bytes)
-        sizes = size_of(self.attempt.action)
+        sizes = size_of(self.attempt.parameters)
         limits = {c["magnitude"]: c["max"] for c in constraints["ceilings"]}
         if limits.keys() != sizes.keys():
             return "CONSTRAINTS_UNSUPPORTED"

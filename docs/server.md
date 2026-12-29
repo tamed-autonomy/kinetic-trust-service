@@ -93,7 +93,46 @@ that it is independent.
 **Actions.** An action is one method, one path and one content, and nothing else is
 the same action. The method is `PATCH`, `POST` or `PUT`. The paths `/v1/…` and
 `/.well-known/…` belong to the programs. `class` and `demand` say how risky it is, and
-`limits.max_bytes` how large a request can be.
+`limits.max_bytes` how large the content of a request can be. What counts is its
+canonical JSON, without the spaces around it. A line feed counts two there, and a letter
+beyond ASCII two to four.
+
+**Free text.** One content means that every other text is another action with another
+readiness test. With `parameter_range`, an action takes any content inside of the
+bounds that you declare. The draft has none, because only you can say what an agent
+may write:
+
+```json
+"parameters": {"text": "All programs are running."},
+"parameter_range": {
+  "version": "parameter-range-v1",
+  "parameters": {
+    "text": {
+      "kind": "text",
+      "min_length": 1,
+      "max_length": 500,
+      "characters": ["A-Z", "a-z", "0-9", " ", ".", ",", ":", "-", "\n"]
+    }
+  }
+}
+```
+
+- `parameters` is then one example, and has to be inside too.
+- Three characters with a hyphen in the middle are a first and a last one, with all
+  between them. So `" -."` is not a space, a hyphen and a dot, but everything from the
+  space to the dot, `$` and `&` too.
+- `limits.max_bytes` has to be large enough. The draft allows 1000, and 500 line feeds
+  need 1011 here.
+- **One readiness test, one answer of each framework and one `demand` hold for all of
+  it.** So they have to be right for the worst text that these characters allow. Nothing
+  here reads a text before it is written.
+- No other action can have the same method and path.
+- Another range is another version of the rules, and needs new tests and answers.
+
+Ranges are a rule of the Library and no part of KTP. [Its
+specification](https://github.com/tamed-autonomy/kinetic-trust-library/blob/main/docs/parameter-ranges.md)
+says what else can be declared, how the content is compared, and where this is our own
+reading of the RFC.
 
 **When a readiness test has to be repeated.** It counts for one version of the rules.
 So every change of the rules ends it, and so does new software. After an upgrade
@@ -561,13 +600,18 @@ is silent. If a signal has no reading at all, nobody gets a Trust Proof.
 
 Until each framework of the rules has answered about an action, nobody can do it.
 
+`ktp-admin soul list` shows which answers are missing, and what an agent could send. Give
+that to whoever answers for the framework, and enter the answer:
+
 ```bash
 ktp-admin soul answer /srv/ktp/zone --as ~/ktp-operator \
   FRAMEWORK OPERATION clear --until 2027-02-01 --reason 'Who answered, and how'
 ```
 
 An answer counts to the end of the day that you name, for 31 days at most, and only for
-the action as the rules describe it now. `veto` in place of `clear` forbids the action. It also needs `--type`, and in
+the action as the rules describe it now. If that has a range, the answer is about
+everything inside of it, and a framework that would forbid some of it has to answer `veto`.
+`veto` in place of `clear` forbids the action. It also needs `--type`, and in
 `--authority` the web address of whoever forbids it.
 
 ### Breaches
@@ -603,18 +647,24 @@ Oracle uses, or the test proves nothing.
    ktp-admin assessment order /srv/ktp/zone --as ~/ktp-operator \
      AGENT_ID OPERATION --assessor assessor-1 --out order.json
    ```
-3. The assessor does the checks that the order names, after the order was made. Then
-   the assessor signs, with a file for each check that shows its result:
+3. The assessor does the checks that the order names, after the order was made. `tested`
+   in the order says with which request. If it has a range, the test is about all of it,
+   so at least the shortest and the longest text and each kind of character. Then the
+   assessor signs, with a file for each check that shows its result:
    ```bash
    ktp-admin assessment sign order.json --key assessor.key --out signed.json \
      --check rollback 2027-01-15T08:00:00Z rollback.log
    ```
-   This prints what the signature is about. Compare it with what was tested.
+   This prints what the signature will be about, and then asks for the passphrase.
+   Compare it with what was tested before you type that. Characters beyond ASCII are
+   printed as numbers, such as `\u0430`, because some look like others. For `A-Z` and
+   the like it says how many characters that means. With `--passphrase-file` nobody is
+   asked, so whoever writes that call has to look first.
 4. The operator enters it with `ktp-admin assessment enter`.
 
-A test counts once, for exactly this software, this action and these rules. It ends
-with its time, with other software, and with a new version of the rules. `assessment
-suspend` ends it at once. `assessment list` shows what counts.
+A test counts once, for exactly this software, this action or its range, and these
+rules. It ends with its time, with other software, and with a new version of the rules.
+`assessment suspend` ends it at once. `assessment list` shows what counts.
 
 ### Trust Proofs
 
@@ -738,8 +788,8 @@ bound to. Here it is so:
 | Canonical request | Where it comes from |
 |---|---|
 | `actor`, `subject` | The certificate of the caller, which has to be an agent |
-| `operation`, `resource`, `demand` | The declared action with this method, this path and this content |
-| `parameters` | The content |
+| `operation`, `resource`, `demand` | The declared action with this method and this path that has this content, or a range around it |
+| `parameters` | The content that was sent, in its canonical form |
 | `request_id` | `X-KTP-Request-ID`, from 1 to 255 letters, digits, `.`, `_`, `~`, `:` or `-` |
 | `audience`, `replay_domain`, `classification_profile` | The declaration |
 
@@ -878,8 +928,8 @@ ktp-agent act /srv/ktp/zone --as ~/ktp-writer PUT /reports/2026 report.json
 ktp-agent result /srv/ktp/zone --as ~/ktp-writer request-…
 ```
 
-`report.json` holds the content. Everything has to be exactly what the
-[rules](#the-rules) declare, or the command does not even ask. If the action is
+`report.json` holds the content. It has to be exactly what the [rules](#the-rules)
+declare, or inside of a declared range, or the command does not even ask. If the action is
 refused, it says who refused it, the code, and what to do about it if that is known.
 
 The command first prints the name of the request, so that you can ask for the result if

@@ -17,7 +17,7 @@ from kinetic_trust_service.server.oracle.assessor import (
 
 from .oracle import AGENT, NOW, OPERATOR, OTHER, KnowledgeCase, digest, registration
 from .test_rules import changed
-from .zone import ASSESSOR, REPORT, assessor_key, zone_rules
+from .zone import ASSESSOR, RANGE, REPORT, assessor_key, ranged_rules, zone_rules
 
 DAY = 86_400
 KID = "assessor-key-1"
@@ -92,6 +92,13 @@ class Ordering(AssessmentCase):
                 "readiness_epoch": 1,
                 "operation_id": REPORT,
                 "scope": action.scope,
+                "tested": {
+                    "software": self.rules.software,
+                    "method": "PUT",
+                    "path": "/reports/2026",
+                    "parameters": {"text": "All programs are running."},
+                    "parameter_range": None,
+                },
                 "assessment_spec_digest": action.specification,
                 "assessor_id": "assessor-1",
                 "required_checks": ["rollback", "permissions"],
@@ -117,7 +124,9 @@ class Ordering(AssessmentCase):
         self.refused(400, "every key of assessor-1 has ended", self.order)
 
     def test_an_order_is_recorded(self):
+        """The scope names the content by its digest. A record holds none of it."""
         order = self.order()
+        del order["tested"]
         record = self.records()[-1]
         self.assertEqual((record["agent_id"], record["action"]), (AGENT, REPORT))
         self.assertEqual(
@@ -227,7 +236,6 @@ class Entering(AssessmentCase):
         self.now += 1000
         for name, value in (
             ("attestation_id", "attestation-1"),
-            ("scope", {**order["scope"], "parameters_digest": digest(7)}),
             ("scope", {**order["scope"], "resource_id": "another"}),
             ("readiness_epoch", 2),
             ("deployment_profile_digest", digest(7)),
@@ -239,6 +247,63 @@ class Entering(AssessmentCase):
             with self.subTest(name=name):
                 signed = self.sign({**order, name: value})
                 self.refused(400, f"{name} is not as ordered", self.enter, signed)
+
+    def test_the_assessor_sees_what_the_digests_stand_for(self):
+        """Or an assessor would sign for something that nobody showed."""
+        for rules in (zone_rules(), ranged_rules()):
+            self.open(rules)
+            order = self.order()
+            tested, scope = order["tested"], order["scope"]
+            for changes in (
+                {"tested": {**tested, "path": "/reports/2027"}},
+                {"tested": {**tested, "method": "POST"}},
+                {"tested": {**tested, "software": {}}},
+                {"tested": {**tested, "parameters": {"text": "a!"}}},
+                {"tested": {**tested, "more": 1}},
+                {"tested": None},
+                {"scope": {**scope, "parameters_digest": digest(7)}},
+                {"scope": {**scope, "environment_digest": digest(7)}},
+                {"scope": None},
+            ):
+                with (
+                    self.subTest(changes=changes),
+                    self.assertRaisesRegex(AssessmentRefused, "tested|scope"),
+                ):
+                    self.sign({**order, **changes})
+            self.enter(self.sign(order))
+        self.assertEqual(tested["parameter_range"], RANGE)
+        wider = {**RANGE, "parameters": {**RANGE["parameters"], "more": 1}}
+        with self.assertRaisesRegex(AssessmentRefused, "subject"):
+            self.sign({**order, "subject": [AGENT]})
+        for other in (None, wider, 5):
+            with (
+                self.subTest(range=other),
+                self.assertRaisesRegex(AssessmentRefused, "tested"),
+            ):
+                self.sign({**order, "tested": {**tested, "parameter_range": other}})
+
+    def test_one_test_counts_for_the_whole_range(self):
+        self.open(ranged_rules())
+        self.assess()
+        for text, ready in (("a", True), ("é" * 60, True), ("a!", False), ("", False)):
+            with self.subTest(text=text):
+                operation = self.rules.operation(
+                    REPORT,
+                    agent=AGENT,
+                    request_id="r-1",
+                    parameters=json.dumps({"text": text}).encode(),
+                )
+                found = self.assessments.check(operation, at=self.now // 1000)
+                self.assertIs(found.valid, ready)
+
+    def test_a_test_of_one_text_is_none_of_the_range(self):
+        signed = self.assess()
+        rules = ranged_rules()
+        rules["version"] = 2
+        self.open(rules)
+        self.assertFalse(self.ready())
+        former = {**self.sign(self.order()), "scope": signed["scope"]}
+        self.refused(400, "scope is not as ordered", self.enter, former)
 
     def test_every_check_has_to_be_done_after_the_order(self):
         order = self.order()

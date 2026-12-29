@@ -39,7 +39,7 @@ from .enforcing import (
 from .oracle import OPERATOR, OTHER, crisis, digest, registration
 from .test_oracle_measuring import CRISIS
 from .test_rules import changed
-from .zone import AGENT, REPORT, zone_rules
+from .zone import AGENT, REPORT, ranged_rules, zone_rules
 
 INVALID = 401, "INVALID_TRUST_PROOF"
 POLICY = 403, "POLICY_VIOLATION"
@@ -142,28 +142,7 @@ class Permitting(EnforcingCase):
         self.assertEqual(content["proof_digest"], f"sha256:{proof}")
         said = content["readiness"]["decision"]
         self.assertEqual(said["proof_digest"], content["proof_digest"])
-        # The guide says from where each member comes.
-        classifier = hashlib.sha256(self.rules.policy.classifier).hexdigest()
-        asked = rfc8785.dumps(
-            {
-                "version": "request-binding-v1",
-                "actor": AGENT,
-                "subject": AGENT,
-                "operation": REPORT,
-                "resource": "urn:ktp:resource:reports",
-                "demand": {"unit": "urn:ktp:unit:action-risk-points", "value": 20},
-                "parameters": TEXT,
-                "request_id": "request-1",
-                "audience": self.rules.audience,
-                "replay_domain": self.rules.replay_domain,
-                "classification_profile": {
-                    "id": "urn:ktp:profile:zone:test:classifier",
-                    "digest": f"sha256:{classifier}",
-                },
-            }
-        )
-        request = hashlib.sha256(asked).hexdigest()
-        self.assertEqual(content["request_digest"], f"sha256:{request}")
+        self.assertEqual(content["request_digest"], self.digest_of_request())
         self.assertEqual(content["expires_at"], self.proof["expires_at"][:19] + ".000Z")
         reading = content["live_reading"]["capacity"]
         self.assertEqual((reading["A"], reading["E"]), (20, content["live_e_trust"]))
@@ -949,6 +928,71 @@ class Declaring(EnforcingCase):
         self.assertEqual(self.send().status, 200)
         self.declare(changed(limit, size - 1))
         self.denied("CONSTRAINTS_EXCEEDED", *POLICY, request_id="request-2")
+
+    def test_any_text_inside_of_a_range(self):
+        """One readiness test counts for all, and what was sent is what is written."""
+        self.declare(ranged_rules())
+        texts = ["All programs are running.", "a", "é" * 60]
+        for number, text in enumerate(texts):
+            body = rfc8785.dumps({"text": text})
+            answer = self.send(request_id=f"request-{number}", body=body)
+            self.assertEqual(answer.status, 200)
+            sent = f"sha256:{hashlib.sha256(body).hexdigest()}"
+            self.assertEqual(answer.found["parameters_digest"], sent)
+        reports = self.select("SELECT parameters FROM reports ORDER BY number")
+        self.assertEqual([json.loads(raw)["text"] for (raw,) in reports], texts)
+        # Each decision is bound to its own text, and does not repeat it.
+        contents = [record["content"] for record in self.decisions()]
+        self.assertEqual(
+            [content["request_digest"] for content in contents],
+            [
+                self.digest_of_request(f"request-{number}", {"text": text})
+                for number, text in enumerate(texts)
+            ],
+        )
+        self.assertNotIn("é" * 60, json.dumps(contents, ensure_ascii=False))
+        scopes = {
+            c["readiness"]["request"]["scope"]["parameters_digest"] for c in contents
+        }
+        self.assertEqual(
+            scopes, {self.rules.actions[REPORT].scope["parameters_digest"]}
+        )
+
+    def test_a_text_outside_of_a_range(self):
+        """Nobody declared that, whatever proof the agent has."""
+        self.declare(ranged_rules())
+        for text in ("", "a" * 61, "What?", "\u202e", 5, None):
+            with self.subTest(text=text):
+                self.denied(
+                    "ACTION_UNDECLARED", *POLICY, body=rfc8785.dumps({"text": text})
+                )
+        self.assertEqual(self.send().status, 200)
+
+    def test_the_limit_is_about_the_text_that_was_sent(self):
+        rules = ranged_rules()
+        rules["actions"][REPORT]["limits"]["max_bytes"] = len(rfc8785.dumps(TEXT))
+        self.declare(rules)
+        for number, (text, permitted) in enumerate(
+            (("a" * 25, True), ("a" * 26, False), ("é" * 12, True), ("é" * 13, False))
+        ):
+            with self.subTest(text=text):
+                more = {"request_id": f"request-{number}"}
+                more["body"] = rfc8785.dumps({"text": text})
+                if permitted:
+                    self.assertEqual(self.send(**more).status, 200)
+                else:
+                    self.denied("CONSTRAINTS_EXCEEDED", *POLICY, **more)
+
+    def test_the_test_of_one_text_is_not_enough(self):
+        """The range is new, and the readiness test is from before it."""
+        self.declare(ranged_rules())
+        signed = self.assess()
+        wider = ranged_rules()
+        text = wider["actions"][REPORT]["parameter_range"]["parameters"]["text"]
+        text["max_length"] = 100
+        self.open(wider)
+        self.assertFalse(self.ready())
+        self.refused(409, "no open order", self.enter, signed)
 
     def test_what_a_permission_requires(self):
         """Library permits it, and this program could not keep to the limits."""

@@ -8,7 +8,12 @@ from dataclasses import dataclass
 
 import rfc8785
 from kinetic_trust_library.v3._jws_keys import public_key
-from kinetic_trust_library.v3.api import HARD_ENTRIES, KTPError, ValidationError
+from kinetic_trust_library.v3.api import (
+    HARD_ENTRIES,
+    InstalledParameterRange,
+    KTPError,
+    ValidationError,
+)
 from kinetic_trust_library.v3.trust_tier import tier_allows_action
 
 from .certificates import NAME, component_id
@@ -26,16 +31,19 @@ from .versions import SOFTWARE
 
 __all__ = [
     "ALGORITHM",
+    "LEVEL",
     "RULES",
     "DeclaredAction",
     "Feed",
     "Rules",
     "Signal",
     "digest",
+    "digests_of",
     "read_rules",
 ]
 
-# KTP-CONFORMANCE has stronger ones for higher levels. These programs have Level 1.
+# KTP-CONFORMANCE. Library knows higher levels, but these programs do not.
+LEVEL = 1
 ALGORITHM = "sha256"
 _KEYS = {"EdDSA": ("OKP", "Ed25519", ("x",)), "ES256": ("EC", "P-256", ("x", "y"))}
 
@@ -218,14 +226,17 @@ class DeclaredAction:
     method: str
     path: str
     resource: str
-    # Canonical JSON, so that nobody can change it and equal means equal.
+    # Canonical JSON, so that nobody can change it and equal means equal. If the action
+    # has a range, this is one example of it.
     parameters: bytes
+    parameter_range: InstalledParameterRange | None
     action_class: str
     demand: int | float
     limits: dict
     affected_outside: tuple[str, ...]
-    # Exactly what a readiness test has to be about.
+    # Exactly what a readiness test has to be about, and what its digests stand for.
     scope: dict
+    tested: dict
     required_checks: tuple[str, ...]
     assessors: tuple[str, ...]
     max_age_seconds: int
@@ -489,12 +500,41 @@ def digest(value):
     return digest_of(rfc8785.dumps(value), ALGORITHM)
 
 
+def _read_range(value, where):
+    """Return the range that ``value`` declares, or None if there is none."""
+    if value is None:
+        return None
+    try:
+        return InstalledParameterRange(rfc8785.dumps(value))
+    except KTPError as error:
+        raise DeclarationRefused(f"{where}: {error}") from None
+
+
+def digests_of(tested, where):
+    """Return how a readiness test names what it is about: what runs, and with what."""
+    parameters = tested["parameters"]
+    if type(parameters) is not dict:
+        raise DeclarationRefused(f"{where}.parameters: needs an object")
+    found = _read_range(tested["parameter_range"], f"{where}.parameter_range")
+    if found is not None and not found.covers(parameters):
+        raise DeclarationRefused(f"{where}.parameters: has to be inside of the range")
+    # What runs the action, and where it lands. A test holds for nothing else.
+    environment = {name: tested[name] for name in ("software", "method", "path")}
+    return {
+        "environment_digest": digest(environment),
+        "parameters_digest": digest(parameters)
+        if found is None
+        else found.digest(LEVEL),
+    }
+
+
 def _read_action(name, body, where, *, zone, software, boundary, assessors):
     check_object(
         body,
         where,
         *("method", "path", "resource", "parameters", "class", "demand", "limits"),
         *("affected_outside", "assessment"),
+        optional=("parameter_range",),
     )
     check_text(body["method"], _METHODS, f"{where}.method")
     check_text(body["path"], _PATH, f"{where}.path")
@@ -502,8 +542,12 @@ def _read_action(name, body, where, *, zone, software, boundary, assessors):
         raise DeclarationRefused(
             f"{where}.resource: has to be in rules.boundary.resources"
         )
-    if type(body["parameters"]) is not dict:
-        raise DeclarationRefused(f"{where}.parameters: needs an object")
+    tested = {
+        "software": software,
+        **{name: body[name] for name in ("method", "path", "parameters")},
+        "parameter_range": body.get("parameter_range"),
+    }
+    digests = digests_of(tested, where)
     try:
         tier_allows_action("admin", body["class"])
     except ValidationError:
@@ -544,6 +588,7 @@ def _read_action(name, body, where, *, zone, software, boundary, assessors):
         path=body["path"],
         resource=body["resource"],
         parameters=rfc8785.dumps(body["parameters"]),
+        parameter_range=_read_range(tested["parameter_range"], where),
         action_class=body["class"],
         demand=body["demand"],
         limits=body["limits"],
@@ -551,16 +596,9 @@ def _read_action(name, body, where, *, zone, software, boundary, assessors):
         scope={
             "zone_id": zone,
             "resource_id": body["resource"],
-            # What runs the action, and where it lands. A test holds for nothing else.
-            "environment_digest": digest(
-                {
-                    "software": software,
-                    "method": body["method"],
-                    "path": body["path"],
-                }
-            ),
-            "parameters_digest": digest(body["parameters"]),
+            **digests,
         },
+        tested=tested,
         required_checks=tuple(test["checks"]),
         assessors=tuple(test["assessors"]),
         max_age_seconds=test["max_age_seconds"],

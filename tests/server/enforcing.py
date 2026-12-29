@@ -1,6 +1,7 @@
 """An enforcement point with the parts of an Oracle beside it, and no network."""
 
 import asyncio
+import hashlib
 import json
 from base64 import urlsafe_b64decode
 from types import SimpleNamespace
@@ -18,7 +19,7 @@ from kinetic_trust_service.server.common.web import Request
 from kinetic_trust_service.server.enforcement.gate import ENFORCEMENT_TABLES, Gate
 
 from .issuing import IssuingCase
-from .zone import AGENT, SECRET
+from .zone import AGENT, REPORT, SECRET
 
 TEXT = {"text": "All programs are running."}
 UPGRADES = (KEY_TABLES, OUTBOX_TABLES, ENFORCEMENT_TABLES)
@@ -164,6 +165,27 @@ class EnforcingCase(IssuingCase):
         found = self.sent()
         self.assertLessEqual({r["record_type"] for r in found}, {decision, *others})
         return [r for r in found if r["record_type"] == decision]
+
+    def digest_of_request(self, request_id="request-1", parameters=TEXT):
+        """The guide says from where each member of a canonical request comes."""
+        classifier = hashlib.sha256(self.rules.policy.classifier).hexdigest()
+        asked = {
+            "version": "request-binding-v1",
+            "actor": AGENT,
+            "subject": AGENT,
+            "operation": REPORT,
+            "resource": "urn:ktp:resource:reports",
+            "demand": {"unit": "urn:ktp:unit:action-risk-points", "value": 20},
+            "parameters": parameters,
+            "request_id": request_id,
+            "audience": self.rules.audience,
+            "replay_domain": self.rules.replay_domain,
+            "classification_profile": {
+                "id": "urn:ktp:profile:zone:test:classifier",
+                "digest": f"sha256:{classifier}",
+            },
+        }
+        return f"sha256:{hashlib.sha256(rfc8785.dumps(asked)).hexdigest()}"
 
     def turned_away(self, reason, status, code, request=None, **changes):
         """The answer has the form of KTP-TRANSPORT, and it is recorded all the same."""

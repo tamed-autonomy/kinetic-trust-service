@@ -150,7 +150,7 @@ class Gate:
                 attempt.request_id,
                 decision_id=case.decision_id,
                 operation=attempt.action.operation,
-                parameters=attempt.action.parameters,
+                parameters=attempt.parameters,
                 replay_domain=self._rules.replay_domain,
             )
         )

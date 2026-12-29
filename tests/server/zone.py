@@ -33,6 +33,18 @@ SECRET = bytes(range(32))
 # Only for tests, so everybody may know it.
 ASSESSOR = Ed25519PrivateKey.from_private_bytes(bytes(32))
 REPORT = "urn:ktp:operation:write-report"
+# What the content of a report can be if the operator declares it with a range.
+RANGE = {
+    "version": "parameter-range-v1",
+    "parameters": {
+        "text": {
+            "kind": "text",
+            "min_length": 1,
+            "max_length": 60,
+            "characters": ["A-Z", "a-z", "0-9", " ", ".", "é"],
+        }
+    },
+}
 
 
 def assessor_key(key=ASSESSOR):
@@ -64,6 +76,13 @@ def zone_rules():
     report = rules["actions"][REPORT]
     report["affected_outside"] = ["customer"]
     report["assessment"]["specification"] = "sha256:" + "0" * 64
+    return rules
+
+
+def ranged_rules():
+    """Return the rules with free text, within bounds, for a report."""
+    rules = zone_rules()
+    rules["actions"][REPORT]["parameter_range"] = copy.deepcopy(RANGE)
     return rules
 
 

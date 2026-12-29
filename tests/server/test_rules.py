@@ -4,17 +4,28 @@ import copy
 import json
 import re
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 import rfc8785
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from kinetic_trust_library.v3.api import InstalledParameterRange
 
 from kinetic_trust_service.server.common.forms import DeclarationRefused
 from kinetic_trust_service.server.common.profiles import ZoneRules
 from kinetic_trust_service.server.common.rules import RULES
 from kinetic_trust_service.server.common.sources import Evidence, Sources, measure
 
-from .zone import AGENT, REPORT, ZONE, assessor_key, zone_rules
+from .zone import (
+    AGENT,
+    RANGE,
+    REPORT,
+    ZONE,
+    assessor_key,
+    ranged_rules,
+    zone_rules,
+)
 
 NOW = 1_800_000_000
 CUSTOMER = {"class": "customer", "review_route": "https://example.com/review"}
@@ -328,6 +339,12 @@ class Checked(unittest.TestCase):
             (f"{action}/resource", "urn:ktp:resource:other"),
             (f"{action}/resource", None),
             (f"{action}/parameters", []),
+            (f"{action}/parameter_range", 5),
+            (f"{action}/parameter_range", 0),
+            (f"{action}/parameter_range", ""),
+            (f"{action}/parameter_range", {}),
+            (f"{action}/parameter_range", {**RANGE, "version": "parameter-range-v2"}),
+            (f"{action}/parameter_range", {**RANGE, "parameters": {}}),
             (f"{action}/class", "Write"),
             (f"{action}/demand", 0),
             (f"{action}/demand", 101),
@@ -397,6 +414,61 @@ class Checked(unittest.TestCase):
         found = ZoneRules(body(rules))
         almost = {**rules["actions"][REPORT]["parameters"], "overwrite": 1}
         self.assertIsNone(found.find("PUT", "/reports/2026", almost))
+
+    def test_a_range_covers_every_request_inside_of_it(self):
+        found = ZoneRules(body(ranged_rules()))
+        for text in ("a", "All programs are running.", "é" * 60):
+            with self.subTest(text=text):
+                action = found.find("PUT", "/reports/2026", {"text": text})
+                self.assertEqual(action.operation, REPORT)
+        for wrong in ({"text": ""}, {"text": "a" * 61}, {"text": "a!"}, {}, None, []):
+            with self.subTest(wrong=wrong):
+                self.assertIsNone(found.find("PUT", "/reports/2026", wrong))
+        self.assertIsNone(found.find("POST", "/reports/2026", {"text": "a"}))
+        self.assertIsNone(found.find("PUT", "/reports/2027", {"text": "a"}))
+
+    def test_the_range_in_the_guide(self):
+        guide = Path(__file__).parents[2] / "docs" / "server.md"
+        (text,) = re.findall(
+            r'```json\n("parameters".*?)```', guide.read_text("utf-8"), re.S
+        )
+        rules = zone_rules()
+        rules["actions"][REPORT].update(json.loads(f"{{{text}}}"))
+        found = ZoneRules(body(rules))
+        for text, inside in (("One\nTwo: 3", True), ("What?", False)):
+            with self.subTest(text=text):
+                action = found.find("PUT", "/reports/2026", {"text": text})
+                self.assertIs(action is not None, inside)
+
+    def test_the_parameters_are_an_example_of_the_range(self):
+        """The Oracle measures with them, before anybody has sent anything."""
+        rules = ranged_rules()
+        rules["actions"][REPORT]["parameters"]["text"] = "What?"
+        with self.assertRaisesRegex(
+            DeclarationRefused, f"^rules.actions.{REPORT}.parameters: .* the range"
+        ):
+            ZoneRules(body(rules))
+
+    def test_no_other_action_can_have_the_address_of_a_range(self):
+        """Not even one outside of it, so that nobody has to compare the ranges."""
+        rules = ranged_rules()
+        other = copy.deepcopy(rules["actions"][REPORT])
+        rules["actions"]["urn:ktp:operation:other-report"] = other
+        exact = {k: v for k, v in other.items() if k != "parameter_range"}
+        exact["parameters"] = {"text": "What?"}
+        for second in (other, exact):
+            for names in (list(rules["actions"]), list(rules["actions"])[::-1]):
+                with self.subTest(names=names, ranged=second is other):
+                    each = {**rules["actions"], names[-1]: second}
+                    changed = {**rules, "actions": {n: each[n] for n in names}}
+                    with self.assertRaisesRegex(DeclarationRefused, "has a range"):
+                        ZoneRules(body(changed))
+        # Two addresses can have the same range.
+        other["path"] = "/reports/2027"
+        found = ZoneRules(body(rules))
+        action = found.find("PUT", "/reports/2027", {"text": "a"})
+        self.assertEqual(action.operation, "urn:ktp:operation:other-report")
+        found.readiness_verifier(SimpleNamespace(resolve=print))
 
     def test_one_key_stands_for_one_assessor(self):
         """Otherwise the name in an order would not say who has to do the test."""
@@ -572,6 +644,21 @@ class Profiles(unittest.TestCase):
                 self.assertNotEqual(after[0], before[0])
                 self.assertNotEqual(after[1], before[1])
 
+    def test_a_test_is_about_the_whole_range(self):
+        found = ZoneRules(body(ranged_rules()))
+        action = found.actions[REPORT]
+        self.assertEqual(
+            action.scope["parameters_digest"],
+            InstalledParameterRange(rfc8785.dumps(RANGE)).digest(1),
+        )
+        found.readiness_verifier(SimpleNamespace(resolve=print))
+        before = self.digests(ranged_rules())
+        self.assertNotEqual(before, self.digests())
+        wider = ranged_rules()
+        text = wider["actions"][REPORT]["parameter_range"]["parameters"]["text"]
+        text["max_length"] = 61
+        self.assertNotEqual(self.digests(wider)[1], before[1])
+
     def test_new_software_needs_a_new_test(self):
         before = self.digests()
         for name in ("service", "library"):
@@ -619,6 +706,17 @@ class Operations(unittest.TestCase):
         operation["parameters"]["text"] = "changed"
         again = found.operation(REPORT, agent=AGENT, request_id="request-1")
         self.assertNotEqual(again["parameters"]["text"], "changed")
+
+    def test_an_operation_has_the_parameters_of_the_request(self):
+        found = ZoneRules(body(ranged_rules()))
+        usual = {"agent": AGENT, "request_id": "request-1"}
+        example = found.operation(REPORT, **usual)
+        self.assertEqual(example["parameters"], {"text": "All programs are running."})
+        sent = rfc8785.dumps({"text": "a"})
+        self.assertEqual(
+            found.operation(REPORT, **usual, parameters=sent),
+            {**example, "parameters": {"text": "a"}},
+        )
 
     def test_a_zone_can_have_several_resources(self):
         rules = zone_rules()

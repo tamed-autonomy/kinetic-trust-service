@@ -2,9 +2,11 @@
 
 import asyncio
 import json
+import re
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 from kinetic_trust_service.server.common.files import write_private
@@ -12,7 +14,14 @@ from kinetic_trust_service.server.common.files import write_private
 from .oracle import registration
 from .test_admin import Commands
 from .test_oracle import OracleCase
-from .zone import AGENT, PASSPHRASE, REPORT, SECRET, zone_rules
+from .zone import (
+    AGENT,
+    PASSPHRASE,
+    REPORT,
+    SECRET,
+    ranged_rules,
+    zone_rules,
+)
 
 FRAMEWORK = "example-registry"
 
@@ -89,6 +98,8 @@ class TellingWhatOthersSay(AskingTheOracle):
     async def test_an_answer_and_a_veto(self):
         printed = await self.command(self.do, "soul", "list")
         self.assertIn(f"{FRAMEWORK} has not answered about {REPORT}", printed)
+        self.assertIn("request: PUT /reports/2026", printed)
+        self.assertIn('parameters: {"text": "All programs are running."}', printed)
         words = ("soul", "answer", FRAMEWORK, REPORT)
         when = ("--until", self.day(5), "--reason", "Asked on the phone")
         await self.command(self.do, *words, "clear", *when)
@@ -142,7 +153,9 @@ class TellingWhatOthersSay(AskingTheOracle):
         self.assertRegex(printed, r"anomaly .*monitor .*silent")
 
 
-class TestingAnAgent(AskingTheOracle):
+class WithAnAssessor(AskingTheOracle):
+    rules = staticmethod(zone_rules)
+
     def prepare(self):
         """The assessor makes a key, and the operator adds it to the declaration."""
         self.key = self.desk / "assessor.key"
@@ -150,16 +163,104 @@ class TestingAnAgent(AskingTheOracle):
         self.assertNotIn(PASSPHRASE, printed)
         self.assertEqual(self.key.stat().st_mode & 0o777, 0o600)
         self.added = json.loads(printed[printed.index("{") : printed.rindex("}") + 1])
-        rules = zone_rules()
+        rules = self.rules()
         rules["assessors"] = self.added
         self.body = self.zone.declare(rules=rules)
 
-    async def test_from_the_order_to_the_suspension(self):
+    async def order(self):
         await self.register()
         await self.command(
             self.do, "assessment", "order", AGENT, REPORT,
             "--assessor", "assessor-1", "--out", self.desk / "order.json",
         )  # fmt: skip
+
+    async def sign(self, check, *text, **more):
+        await asyncio.sleep(1)  # The order can be from the same second.
+        evidence = self.write("log.json", {})
+        when = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        words = (
+            "assessment", "sign", self.desk / "order.json",
+            "--key", self.key, "--out", self.desk / "signed.json",
+            "--check", "rollback", when, evidence,
+            "--check", "permissions", when, evidence,
+        )  # fmt: skip
+        return await asyncio.to_thread(partial(check, *text, *words, **more))
+
+
+class TestingARange(WithAnAssessor):
+    @staticmethod
+    def rules():
+        rules = ranged_rules()
+        text = rules["actions"][REPORT]["parameter_range"]["parameters"]["text"]
+        text["characters"].append(" -.")
+        return rules
+
+    def look(self, printed):
+        """Check that this shows the whole range, and nothing in its place."""
+        (text,) = re.findall(r"any parameters inside of: (.*)", printed)
+        self.assertEqual(
+            json.loads(text),
+            self.rules()["actions"][REPORT]["parameter_range"],
+        )
+        self.assertNotIn(" parameters: ", printed)
+        self.assertIn("request: PUT /reports/2026", printed)
+        self.assertIn(r'"\u00e9"', text)  # and no letter that only looks like it
+        # This looks like three characters.
+        self.assertIn('" -." means 15 characters, U+0020 to U+002E', printed)
+        self.assertIn('"A-Z" means 26 characters, U+0041 to U+005A', printed)
+        self.assertNotIn('"." means', printed)
+
+    async def test_the_assessor_sees_the_whole_range(self):
+        await self.order()
+        self.assertTrue((self.desk / "order.json").read_bytes().isascii())
+        self.look(await self.sign(self.do))
+
+    async def test_the_assessor_sees_it_before_the_signature(self):
+        """Whoever does not give the passphrase then has signed nothing."""
+        await self.order()
+        printed = await self.sign(self.printed_until_asked)
+        self.look(printed)
+        self.assertIn(AGENT, printed)
+        self.assertNotIn("Signed", printed)
+        self.assertFalse((self.desk / "signed.json").exists())
+
+    def printed_until_asked(self, *words):
+        code, printed = self.run_command(*words, answers=("a wrong one",))
+        self.assertEqual(code, 1)
+        return printed
+
+    async def test_a_framework_is_asked_about_the_whole_range(self):
+        self.look(await self.command(self.do, "soul", "list"))
+
+
+class TestingAnotherAlphabet(WithAnAssessor):
+    @staticmethod
+    def rules():
+        rules = zone_rules()
+        rules["actions"][REPORT]["parameters"] = {"text": "\u0430"}
+        return rules
+
+    async def test_a_letter_that_looks_like_another_is_a_number(self):
+        await self.order()
+        self.assertTrue((self.desk / "order.json").read_bytes().isascii())
+        self.assertIn(r'parameters: {"text": "\u0430"}', await self.sign(self.do))
+
+    async def test_an_order_cannot_change_what_the_screen_shows(self):
+        await self.order()
+        path = self.desk / "order.json"
+        order = json.loads(path.read_bytes())
+        order["operation_id"] = "\x1b[2Ka good one"
+        order["subject"]["\x1b[1A"] = "\u0430"
+        path.write_text(json.dumps(order))
+        printed = await self.sign(self.do)
+        self.assertTrue(printed.isascii())
+        self.assertNotIn("\x1b", printed)
+        self.assertIn(r"\u001b[2Ka good one", printed)
+
+
+class TestingAnAgent(WithAnAssessor):
+    async def test_from_the_order_to_the_suspension(self):
+        await self.order()
         evidence = self.desk / "log.txt"
         evidence.write_text("It went well")
         when = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.999Z")
@@ -184,7 +285,13 @@ class TestingAnAgent(AskingTheOracle):
         )  # fmt: skip
         words += ("--check", "permissions", when, evidence, *out)
         printed = await asyncio.to_thread(self.do, *words)
-        for text in (AGENT, REPORT, registration()["software"]["model_digest"]):
+        for text in (
+            AGENT,
+            REPORT,
+            registration()["software"]["model_digest"],
+            "request: PUT /reports/2026",
+            'parameters: {"text": "All programs are running."}',
+        ):
             self.assertIn(text, printed)
         await self.command(self.do, "assessment", "enter", self.desk / "signed.json")
         printed = await self.command(self.do, "assessment", "list")
