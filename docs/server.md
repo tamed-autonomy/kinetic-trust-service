@@ -685,6 +685,9 @@ of the request and the proof. The Oracle measures again and answers with the evi
 the state of the agent, whether the proof is revoked, the keys, and a signed decision
 about the readiness test. These facts count for that moment only.
 
+In the evidence, `agent` is null if it is still the same as for the proof. The
+enforcement point has it from there already, with the whole history.
+
 ### When something is taken away
 
 Some changes restrict an agent: it is changed or removed, a framework no longer clears
@@ -846,8 +849,8 @@ answers 503 and records nothing, because then it cannot.
 ### What it cannot do yet
 
 - **Fast decisions.** KTP-ENFORCE names 15 milliseconds as a target. On one Mac, a
-  request takes about 40, of which the facts are 14. The measured agent has a history
-  of 500 acts, which is the longest that the Oracle takes.
+  request takes about 33, of which the facts are 7. The measured agent has a history of
+  500 acts, which is the longest that the Oracle takes.
 - **Stop work that has begun.** An action here is one short write.
 - **Supervision.** An action that needs a person is refused.
 - **Sign a refusal with the facts of now.** Library makes a geometry only of the
