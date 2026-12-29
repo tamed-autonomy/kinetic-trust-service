@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives.serialization import load_der_public_key
 from kinetic_trust_library.v3._jws_keys import public_key
 
 from kinetic_trust_service.server.common.keys import KEY_TABLES, KeyRefused, Keys
+from kinetic_trust_service.server.common.records import check_record, write_time
 from kinetic_trust_service.server.common.sealed import SealRefused
 from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.v3.clock import ClockReading
@@ -62,6 +63,7 @@ class KeysCase(unittest.TestCase):
         self.path = Path(directory.name) / "state.db"
         Store.create(self.path, owner=OWNER, upgrades=(KEY_TABLES,))
         self.clock = Clock()
+        self.records = []
         self.store = None
         self.keys = self.open()
         self.keys.make_missing()
@@ -79,7 +81,12 @@ class KeysCase(unittest.TestCase):
             owner=owner,
             purposes=purposes or self.purposes,
             clock=self.clock,
+            record=self.record,
         )
+
+    def record(self, db, record):
+        check_record(record)
+        self.records.append(record)
 
     def change(self, statement, *values):
         """Change the file behind the program's back."""
@@ -291,7 +298,6 @@ class Rotating(KeysCase):
         for table, event in (
             ("signing_keys", "INSERT"),
             ("signing_keys", "UPDATE"),
-            ("key_events", "INSERT"),
         ):
             with self.subTest(table=table, event=event):
                 with self.store.write() as db:
@@ -307,6 +313,23 @@ class Rotating(KeysCase):
                 self.assertEqual(set(self.keys.listed("trust-proof")), {old})
                 with self.store.write() as db:
                     db.execute("DROP TRIGGER stop")
+
+    def test_a_change_that_cannot_be_recorded_does_not_happen(self):
+        kid = self.assertSigns(self.keys)
+        for number in range(1, 3):
+            keys = self.open()
+            done = []
+
+            def record(db, record, number=number, done=done):
+                done.append(record)
+                if len(done) == number:
+                    raise sqlite3.OperationalError("the disk is full")
+
+            keys._record = record
+            with self.subTest(number=number), self.assertRaises(sqlite3.Error):
+                keys.rotate("trust-proof", by="operator")
+            self.assertEqual(self.assertSigns(keys), kid)
+            self.assertEqual(self.assertSigns(self.open()), kid)
 
     def test_a_clock_that_was_set_back_brings_no_key_back(self):
         self.keys.rotate("trust-proof", by="operator")
@@ -528,25 +551,39 @@ class Publishing(KeysCase):
         with self.assertRaises(InvalidSignature):
             verify(key.jwk, b"other", decode(raw))
 
-    def test_every_event_is_written_down(self):
+    def test_every_event_becomes_a_record(self):
         old = self.keys.current("trust-proof").kid
+        self.assertEqual(
+            [(r["content"]["event"], r["content"]["by"]) for r in self.records],
+            [("key_created", OWNER)] * 2,
+        )
+        self.records.clear()
         self.later(1)
         self.keys.rotate("trust-proof", by="robin")
-        new = self.keys.current("trust-proof").kid
+        new = self.keys.current("trust-proof")
         self.keys.revoke(old, "key_compromise", by="robin")
-        with self.store.read() as db:
-            found = db.execute(
-                "SELECT at, event, kid, reason, by FROM key_events ORDER BY number"
-            ).fetchall()
-        tomorrow = NOW + DAY
         self.assertEqual(
-            found[2:],
-            [
-                (tomorrow, "created", new, None, "robin"),
-                (tomorrow, "retired", old, None, "robin"),
-                (tomorrow, "revoked", old, "key_compromise", "robin"),
-            ],
+            {(r["timestamp"], r["record_type"]) for r in self.records},
+            {(write_time((NOW + DAY) * 1000), "system_event")},
         )
         self.assertEqual(
-            {(event, by) for _, event, _, _, by in found[:2]}, {("created", OWNER)}
+            [r["content"] for r in self.records],
+            [
+                {
+                    "event": "key_created",
+                    "key_id": new.kid,
+                    "by": "robin",
+                    "purpose": "trust-proof",
+                    "public_key": new.jwk,
+                    "not_before": "2027-01-16T08:00:00Z",
+                    "not_after": "2028-01-16T08:00:00Z",
+                },
+                {"event": "key_retired", "key_id": old, "by": "robin"},
+                {
+                    "event": "key_revoked",
+                    "key_id": old,
+                    "by": "robin",
+                    "reason": "key_compromise",
+                },
+            ],
         )

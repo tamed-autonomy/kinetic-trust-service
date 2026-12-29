@@ -1,6 +1,7 @@
 """What every program does when it starts, while it runs and when it stops."""
 
 import asyncio
+import json
 import logging
 import time
 import unittest
@@ -15,8 +16,8 @@ from kinetic_trust_service.server.common.declaration import (
     create_operator_key,
 )
 from kinetic_trust_service.server.common.files import FileRefused
-from kinetic_trust_service.server.common.keys import KEY_TABLES
 from kinetic_trust_service.server.common.program import (
+    SIGNING_TABLES,
     Program,
     ProgramRefused,
     create_program,
@@ -349,14 +350,14 @@ class Running(ProgramCase):
 class SigningCase(ProgramCase):
     def setUp(self):
         super().setUp()
-        self.home = self.zone.program("oracle", upgrades=(KEY_TABLES,))
+        self.home = self.zone.program("oracle", upgrades=SIGNING_TABLES)
 
     def open(self):
         program = Program(
             self.home,
             self.zone.directory,
             kind="oracle",
-            upgrades=(KEY_TABLES,),
+            upgrades=SIGNING_TABLES,
             purposes=("trust-proof", "readiness-decision"),
             ask=self.fail,
         )
@@ -365,6 +366,10 @@ class SigningCase(ProgramCase):
 
     async def start(self, program, routes=()):
         found = await super().start(program, routes)
+        for _ in range(100):
+            if program.keys.problem() is None:
+                break
+            await asyncio.sleep(0.01)
         self.url = f"https://localhost:{self.body['programs']['oracle']['port']}"
         self.operator = client_for(self.zone.issue("operator", "robin"))
         self.addAsyncCleanup(self.operator.aclose)
@@ -372,12 +377,27 @@ class SigningCase(ProgramCase):
 
 
 class SigningKeys(SigningCase):
+    async def test_nothing_is_recorded_with_a_clock_that_nobody_trusts(self):
+        """The record of the start would have a wrong time for good."""
+        program = self.open()
+        program.clock.latest = int(time.time()) + 1000
+        with patch(f"{MODULE}._LOOK_EVERY", 0.01):
+            await ProgramCase.start(self, program)
+
+            def waiting():
+                with program.store.read() as db:
+                    return db.execute("SELECT count(*) FROM outbox").fetchone()[0]
+
+            await asyncio.sleep(0.3)
+            self.assertEqual(waiting(), 0)
+            program.clock.latest = int(time.time())
+            await self.until(lambda: waiting() == 3)
+
     async def post(self, path, body):
         return await self.operator.post(self.url + path, json=body)
 
     async def test_the_first_start_makes_the_keys(self):
         await self.start(self.open())
-        self.assertEqual((await self.get("/v1/health", "agent")).status_code, 200)
         found = (await self.get("/v1/keys", "agent")).json()
         self.assertEqual(
             [key["purpose"] for key in found["keys"]],
@@ -423,10 +443,12 @@ class SigningKeys(SigningCase):
         (entry,) = (await self.get("/v1/revocations", "agent")).json()["revoked_keys"]
         self.assertEqual(entry["key_id"], old["key_id"])
         with program.store.read() as db:
-            (by,) = db.execute(
-                "SELECT by FROM key_events WHERE event = 'revoked'"
-            ).fetchone()
-        self.assertEqual(by, "operator:zone:test:robin")
+            waiting = [
+                json.loads(raw)["content"]
+                for (raw,) in db.execute("SELECT raw FROM outbox ORDER BY number")
+            ]
+        (revoked,) = [each for each in waiting if each["event"] == "key_revoked"]
+        self.assertEqual(revoked["by"], "operator:zone:test:robin")
         reply = await self.post("/v1/keys/revoke", body)
         self.assertEqual(reply.status_code, 409)
         self.assertRegex(reply.json()["error"]["message"], "revoked already")

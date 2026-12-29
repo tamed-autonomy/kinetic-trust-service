@@ -386,7 +386,15 @@ class Chain:
                     break
                 records.append(self._shown(entry, record_hash, salt, raw))
         positions = [record["sequence_number"] for record in records]
-        self._note(search, positions, by)
+        # KTP-AUDIT, Record Confidentiality: before the result leaves.
+        self.note(
+            {
+                "event": "records_searched",
+                "by": by,
+                "query": search.shown(),
+                "returned": positions,
+            }
+        )
         cursor = f"{newest}-{positions[-1]}" if more else None
         return Page(total, records, cursor)
 
@@ -404,13 +412,7 @@ class Chain:
             "record": json.loads(raw),
         }
 
-    def _note(self, search, positions, by):
-        """Record a search before its result leaves: KTP-AUDIT, Record Confidentiality."""
-        content = {
-            "event": "records_searched",
-            "by": by,
-            "query": search.shown(),
-            "returned": positions,
-        }
+    def note(self, content):
+        """Record what the recorder itself did."""
         record = new_record("system_event", at=self._now(), content=content)
         self.append(record, sender=self._owner)

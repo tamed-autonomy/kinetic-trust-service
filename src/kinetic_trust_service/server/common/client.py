@@ -45,6 +45,13 @@ class Reply:
         except ValueError as error:
             raise CallFailed(f"the answer cannot be read: {error}") from None
 
+    def code(self):
+        """Return the code of a refusal in the form of KTP-TRANSPORT."""
+        match self.json():
+            case {"error": {"code": str(code)}}:
+                return code
+        raise CallFailed(f"the answer {self.status} has no code")
+
 
 class _Stream(httpcore.AsyncNetworkStream):
     """A connection that shows the server's certificate before anything is sent."""

@@ -29,6 +29,8 @@ class RecorderCase(ProgramCase):
 
     async def begin(self):
         self.recorder = Recorder(self.home, self.zone.directory, ask=self.fail)
+        # Only the records of the test get numbers here.
+        self.recorder._announced = True
         self.addCleanup(self.recorder.program.close)
         self.stopping = await self.start(self.recorder.program, self.recorder.routes)
 
@@ -104,6 +106,17 @@ class Storing(RecorderCase):
         self.assertEqual(stored["record"], record)
         self.assertEqual(stored["sender"], "pep:zone:test:pep-1")
         self.assertLess(abs(read_time(stored["received_at"]) - self.at()), 60_000)
+
+    async def test_the_recorders_own_start_comes_first(self):
+        """So the chain shows which records belong to which start."""
+        await self.begin()
+        self.recorder.program.jobs.remove(self.recorder._announce)
+        self.recorder._announced = False
+        self.assertRefused(await self.post(), 503, "UNAVAILABLE")
+        self.recorder._announce()
+        self.assertEqual((await self.post()).json()["chain_position"], 2)
+        (first, _) = (await self.find()).json()["records"]
+        self.assertEqual(first["record"]["content"]["event"], "program_started")
 
     async def test_only_the_two_deciding_programs_send_records(self):
         await self.begin()
@@ -293,6 +306,11 @@ class Reading(RecorderCase):
         await self.begin()
         self.assertRefused(await self.post(), 503, "UNAVAILABLE")
         self.assertRefused(await self.find(), 503, "UNAVAILABLE")
+        self.recorder._announced = False
+        self.recorder._announce()
+        with self.recorder.program.store.read() as db:
+            found = db.execute("SELECT count(*) FROM chain").fetchone()
+        self.assertEqual(found, (3,))
         self.assertEqual((await self.check(ids[0], ids[0])).status_code, 200)
         self.assertEqual((await self.get("/v1/health", "agent")).status_code, 503)
 

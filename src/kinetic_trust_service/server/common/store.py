@@ -91,7 +91,7 @@ class Store:
         self._held = _hold(self._path)
         self._db = None
         # The last program may have ended before it could overwrite everything.
-        self._untidy = True
+        self.untidy = True
         try:
             self._db = _connect(self._path, "rw")
             self._check(owner, len(upgrades))
@@ -196,15 +196,18 @@ class Store:
 
         That fails while somebody reads what was there before. ``tidy`` tries again.
         """
-        self._untidy = True
+        self.untidy = True
         self.tidy()
-        if self._untidy:
+        if self.untidy:
             _LOG.warning("%s: deleted content is not overwritten yet", self._path)
 
     def tidy(self):
-        """Do what ``shred`` could not do, if there is anything."""
+        """Do what ``shred`` does, but only if ``untidy`` says that it is needed.
+
+        Set ``untidy`` after deleting something that may stay a few seconds longer.
+        """
         with self._lock:
-            if not self._untidy:
+            if not self.untidy:
                 return
             before = self._value("PRAGMA busy_timeout")
             self._db.execute(f"PRAGMA busy_timeout = {_SHRED_MILLISECONDS}")
@@ -212,7 +215,7 @@ class Store:
                 busy = self._value("PRAGMA wal_checkpoint(TRUNCATE)")
             finally:
                 self._db.execute(f"PRAGMA busy_timeout = {before}")
-            self._untidy = bool(busy)
+            self.untidy = bool(busy)
 
     def close(self):
         """Write no more, and let another program open the file."""
