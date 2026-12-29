@@ -44,6 +44,41 @@ class Example(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertRegex(done.stdout, text)
 
+    def act(self, *results):
+        """Act while the commands have these results. Return how often it asked."""
+        module = load_example()
+        waits, left = [], list(results)
+
+        async def do(example, *words, fails=False):
+            if (result := left.pop(0)) != "done":
+                raise module.Failed(result)
+            return result
+
+        async def sleep(seconds):
+            waits.append(seconds)
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(module.Example, "do", do),
+            patch.object(module.asyncio, "sleep", sleep),
+            patch("builtins.print"),
+        ):
+            try:
+                asyncio.run(module.Example(Path(directory)).act())
+            except module.Failed as error:
+                return len(results) - len(left), str(error)
+        self.assertTrue(all(waits))
+        return len(waits) + 1, None
+
+    def test_an_agent_asks_again_if_the_computer_was_too_slow(self):
+        """The facts for an action count for a tenth of a second only."""
+        slow = "the enforcement point refuses: ORACLE_UNAVAILABLE: no current answer"
+        self.assertEqual(self.act("done"), (1, None))
+        self.assertEqual(self.act(slow, slow, "done"), (3, None))
+        self.assertEqual(self.act(*[slow] * 50), (10, slow))
+        other = "the enforcement point refuses: TRUST_INSUFFICIENT"
+        self.assertEqual(self.act(other, "done"), (1, other))
+
     def run_part(self, module):
         """Run it until it fails. Return the error and how each program ended."""
         directory = tempfile.TemporaryDirectory()
