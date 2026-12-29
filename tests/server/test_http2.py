@@ -295,7 +295,11 @@ class Hostile(FrameCase):
         await frames.ask(1, "GET", "/who")
         start = time.monotonic()
         while not frames.closed and time.monotonic() < start + 3:
-            frames.h2.ping(bytes(8))
+            # The server says goodbye first and hangs up then. No ping fits in between.
+            if not any(
+                isinstance(event, ConnectionTerminated) for event in frames.events
+            ):
+                frames.h2.ping(bytes(8))
             await frames.receive(0.1)
         self.assertEqual(frames.status(1), "200")
         self.assertTrue(0.8 < time.monotonic() - start < 2)
