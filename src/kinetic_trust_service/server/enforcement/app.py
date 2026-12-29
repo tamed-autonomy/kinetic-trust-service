@@ -13,12 +13,12 @@ from ..common.refusal import Refusal
 from ..common.start import start
 from ..common.web import Response, Route
 from .gate import ENFORCEMENT_TABLES, Gate
+from .signature import GEOMETRY
 
 __all__ = ["UPGRADES", "Enforcer", "main"]
 
 UPGRADES = (*SIGNING_TABLES, ENFORCEMENT_TABLES)
 
-_GEOMETRY = "decision-geometry"
 _ORACLE = frozenset({"oracle"})
 
 
@@ -32,7 +32,7 @@ class Enforcer:
             kind="pep",
             upgrades=UPGRADES,
             ask=ask,
-            purposes=(_GEOMETRY,),
+            purposes=(GEOMETRY,),
         )
         program = self.program
         self.oracle = Link(partial(program.client, "oracle"))
@@ -41,6 +41,7 @@ class Enforcer:
             program.store,
             put=program.outbox.put,
             clock=program.clock,
+            keys=program.keys,
             oracle=self.oracle.ask,
             problems=program.problems,
         )

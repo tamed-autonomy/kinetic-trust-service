@@ -22,6 +22,7 @@ from ..common.turns import Turns
 from ..common.web import Response, json_response
 from .attempt import read_attempt
 from .case import Case
+from .signature import KeyInside
 from .target import REPORT_TABLES, write_report
 
 __all__ = ["ENFORCEMENT_TABLES", "Gate"]
@@ -78,6 +79,7 @@ class Gate:
         *,
         put,
         clock,
+        keys,
         oracle,
         problems=lambda: [],
         steady=time.monotonic,
@@ -86,6 +88,7 @@ class Gate:
         self._store = store
         self._put = put
         self._clock = clock
+        self._keys = keys
         self._oracle = oracle
         self._problems = problems
         self._steady = steady
@@ -216,12 +219,17 @@ class Gate:
             decision = case.decide(
                 db, facts, now=reading.time, clock_healthy=reading.healthy
             )
-            reading = self._clock.read()
-            if decision.reason == VALID:
-                if not reading.healthy:
-                    decision = decision.refuse("CLOCK_UNTRUSTED")
-                elif reading.time >= decision.expires_at:
-                    decision = decision.refuse("NATIVE_EVALUATION_EXPIRED")
+            decision, reading = self._look_again(decision)
+            carrier = case.sign(
+                decision,
+                KeyInside(self._keys, db),
+                now=reading.time,
+                clock_healthy=reading.healthy,
+            )
+            if decision.reason == VALID and carrier is None:
+                decision = decision.refuse("RECORD_UNSIGNED")
+            # To sign took time as well.
+            decision, reading = self._look_again(decision)
             if decision.reason == VALID:
                 if self._steady() - asked_at > _FRESH_SECONDS:
                     raise _TooOld
@@ -232,8 +240,18 @@ class Gate:
                     at=reading.time,
                     decision_id=case.decision_id,
                 )
-            self._record(db, case, decision)
+            self._record(db, case, decision, carrier)
         return decision
+
+    def _look_again(self, decision):
+        """Return the decision by the clock of now, and what the clock says."""
+        reading = self._clock.read()
+        if decision.reason == VALID:
+            if not reading.healthy:
+                decision = decision.refuse("CLOCK_UNTRUSTED")
+            elif reading.time >= decision.expires_at:
+                decision = decision.refuse("NATIVE_EVALUATION_EXPIRED")
+        return decision, reading
 
     async def _refuse(self, case, decision):
         """Record a refusal that no facts are needed for."""
@@ -244,7 +262,7 @@ class Gate:
         with self._store.write() as db:
             self._record(db, case, decision)
 
-    def _record(self, db, case, decision):
+    def _record(self, db, case, decision, carrier=None):
         account, action = decision.account, case.attempt.action
         record = new_record(
             _DECISION,
@@ -255,13 +273,18 @@ class Gate:
             resource=None if action is None else action.resource,
             supervision=decision.supervision,
             reason=decision.reason,
-            content=self._content(case, decision, account),
+            carrier=carrier,
+            content=self._content(case, decision, account, carrier),
         )
         self._put(db, record)
 
-    def _content(self, case, decision, account):
-        """Say what the decision rests on. What was not established is null."""
+    def _content(self, case, decision, account, carrier):
+        """Say what the decision rests on. What was not established is null.
+
+        The geometry is here only if ``carrier`` does not have it.
+        """
         association, facts = decision.association, case.facts
+        geometry = decision.canonical_geometry_bytes
         denied = decision.reason != VALID
         request, proof = association.canonical_request_bytes, association.compact_proof
         evidence = facts and Evidence(**facts["evidence"]).shortened(ALGORITHM)
@@ -284,7 +307,7 @@ class Gate:
             "review_routes": account.review_routes if denied else [],
             "checks_not_installed": _listed(decision.checks_not_installed),
             "settings_missing": _listed(decision.settings_missing),
-            "geometry": _read_or_none(decision.canonical_geometry_bytes),
+            "geometry": None if carrier else _read_or_none(geometry),
             "constraints": _read_or_none(decision.tightened_constraints_bytes),
             "live_reading": _read_or_none(decision.live_reading_bytes),
             "facts_taken_at": facts and facts["taken_at"],
