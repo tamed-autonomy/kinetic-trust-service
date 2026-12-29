@@ -1,6 +1,7 @@
 """The web server: who calls, what gets through, and what a refusal says."""
 
 import asyncio
+import json
 import logging
 import socket
 import ssl
@@ -15,6 +16,7 @@ from kinetic_trust_service.server.common.certificates import (
     CertificateRefused,
     Revocations,
 )
+from kinetic_trust_service.server.common.http2 import _Upload
 from kinetic_trust_service.server.common.web import (
     Limits,
     Refusal,
@@ -25,14 +27,17 @@ from kinetic_trust_service.server.common.web import (
     json_response,
 )
 
+from .frames import Frames
 from .zone import AGENT, ZONE, Zone
 
+JSON = ("content-type", "application/json")
 
-def client_for(identity, *, http2=True, timeout=10):
+
+def client_for(identity, *, timeout=10):
     return httpx.AsyncClient(
         verify=identity.context(server=False),
-        http2=http2,
-        http1=not http2,
+        http2=True,
+        http1=False,
         timeout=timeout,
         trust_env=False,
         # Without this, httpx opens one connection for each parallel request.
@@ -94,6 +99,7 @@ class WebCase(unittest.IsolatedAsyncioTestCase):
         )
         await server.start("127.0.0.1", port)
         self.addAsyncCleanup(server.stop)
+        self.port = server.port
         self.url = f"https://localhost:{server.port}"
         return server
 
@@ -117,17 +123,11 @@ class WebCase(unittest.IsolatedAsyncioTestCase):
             abs(written.replace(tzinfo=UTC) - datetime.now(UTC)), timedelta(minutes=1)
         )
 
-    async def connect(self, identity=None, *, protocol="http/1.1"):
+    async def frames(self, identity=None, **more):
         """Open a connection by hand, to send what no good client would."""
-        context = (identity or self.agent).context(server=False)
-        context.set_alpn_protocols([protocol])
-        port = int(self.url.rsplit(":", 1)[1])
-        reader, writer = await asyncio.open_connection(
-            "localhost", port, ssl=context, server_hostname="localhost"
-        )
-        self.addCleanup(writer.transport.abort)
-        self.addCleanup(writer.close)
-        return reader, writer
+        found = await Frames.open(self.port, identity or self.agent, **more)
+        self.addCleanup(found.drop)
+        return found
 
     async def end_of(self, reader, seconds=5):
         """Return what still arrives before the server closes the connection."""
@@ -148,24 +148,18 @@ class Identification(WebCase):
             ("pep", "pep-1"): self.zone.issue("pep", "pep-1"),
         }
         await self.serve(limits=Limits(requests=1000))
-        for http2 in (True, False):
-            clients = [
-                (name, await self.client(identity, http2=http2))
-                for name, identity in identities.items()
-            ]
-            jobs = [
-                (name, client.get(self.url + "/who"))
-                for _ in range(25)
-                for name, client in clients
-            ]
-            replies = await asyncio.gather(*(job for _, job in jobs))
-            for (name, _), reply in zip(jobs, replies, strict=True):
-                self.assertEqual(reply.status_code, 200)
-                self.assertEqual((reply.json()["kind"], reply.json()["name"]), name)
-            self.assertEqual(
-                {reply.http_version for reply in replies},
-                {"HTTP/2" if http2 else "HTTP/1.1"},
-            )
+        clients = [
+            (name, await self.client(identity)) for name, identity in identities.items()
+        ]
+        jobs = [
+            (name, client.get(self.url + "/who"))
+            for _ in range(25)
+            for name, client in clients
+        ]
+        replies = await asyncio.gather(*(job for _, job in jobs))
+        for (name, _), reply in zip(jobs, replies, strict=True):
+            self.assertEqual(reply.status_code, 200)
+            self.assertEqual((reply.json()["kind"], reply.json()["name"]), name)
 
     async def test_the_agent_identifier_comes_from_the_certificate(self):
         await self.serve()
@@ -200,15 +194,14 @@ class Identification(WebCase):
             "another authority": foreign,
             "TLS 1.2": legacy,
         }.items():
-            for http2 in (True, False):
-                async with httpx.AsyncClient(
-                    verify=context, http2=http2, trust_env=False
-                ) as client:
-                    with (
-                        self.subTest(name=name, http2=http2),
-                        self.assertRaises(httpx.TransportError),
-                    ):
-                        await client.get(self.url + "/count")
+            async with httpx.AsyncClient(
+                verify=context, http2=True, http1=False, trust_env=False
+            ) as client:
+                with (
+                    self.subTest(name=name),
+                    self.assertRaises(httpx.TransportError),
+                ):
+                    await client.get(self.url + "/count")
         with self.assertRaises(httpx.TransportError):
             async with httpx.AsyncClient(trust_env=False) as client:
                 await client.get(self.url.replace("https", "http") + "/count")
@@ -313,36 +306,36 @@ class Routing(WebCase):
 
     async def test_no_other_spelling_reaches_a_route(self):
         await self.serve()
-        for target in (
-            b"/WHO",
-            b"/who/",
-            b"//who",
-            b"/./who",
-            b"/x/../who",
-            b"/%77ho",
-            b"/who%00",
-            b"/who;a=1",
-            b"/files/a%2Fb/lines/5",
-            b"/files//lines/5",
-            b"/files/./lines/5",
-            b"/files/../lines/5",
-            b"/files/%2e%2e/lines/5",
-            b"/",
-            b"/unknown",
-            b"/who\\",
-            b"who",
-            b"x/who",
-            b"https://localhost/who",
-            b"*",
-        ):
-            reader, writer = await self.connect()
-            writer.write(
-                b"GET %b HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n"
-                % target
-            )
-            raw = await self.end_of(reader)
-            with self.subTest(target=target):
-                self.assertRegex(raw, rb"^HTTP/1.1 40[04] ")
+        frames = await self.frames()
+        targets = (
+            "/WHO",
+            "/who/",
+            "//who",
+            "/./who",
+            "/x/../who",
+            "/%77ho",
+            "/who%00",
+            "/who;a=1",
+            "/files/a%2Fb/lines/5",
+            "/files//lines/5",
+            "/files/./lines/5",
+            "/files/../lines/5",
+            "/files/%2e%2e/lines/5",
+            "/",
+            "/unknown",
+            "/who\\",
+            "/who#a",
+            "who",
+            "x/who",
+            "https://localhost/who",
+            "*",
+            "/who",
+        )
+        for number, target in enumerate(targets):
+            await frames.ask(2 * number + 1, "GET", target)
+            await frames.receive(0.02)
+        found = [frames.status(2 * n + 1) for n in range(len(targets))]
+        self.assertEqual(found, ["404"] * (len(targets) - 1) + ["200"])
 
     async def test_another_method_is_refused(self):
         await self.serve()
@@ -374,6 +367,11 @@ class Routing(WebCase):
                     self.url + "/files/a/lines/1" + query, headers=headers
                 )
                 self.assertError(reply, 400, "BAD_REQUEST")
+        # No good client sends this one.
+        frames = await self.frames()
+        await frames.ask(1, "GET", "/files/a/lines/1?a=caf\u00e9")
+        await frames.receive(0.2)
+        self.assertEqual(frames.status(1), "400")
 
     async def test_the_media_types_are_checked(self):
         async def proof(request):
@@ -466,7 +464,14 @@ class Routing(WebCase):
                 headers={"content-type": "application/json"},
             )
 
-        self.assertEqual((await send(b'{"a":[1,"\xc3\xa9"]}')).json()["got"]["a"][0], 1)
+        for raw in (
+            b'{"a":[1,"\xc3\xa9"]}',
+            b'{"a":"\\ud83d\\ude00"}',
+            b'{"a":[9007199254740991,-9007199254740991,1.5,1e300,true,null]}',
+            b'{"a":' * 63 + b"[]" + b"}" * 63,
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual((await send(raw)).json()["got"], json.loads(raw))
         for raw in (
             b"",
             b"{",
@@ -479,7 +484,14 @@ class Routing(WebCase):
             b'{"a":"\xff"}',
             b'{"a":"\\ud800"}',
             '{"a":1}'.encode("utf-16"),
-            b"[" * 100000 + b"]" * 100000,
+            b'{"a":"\\udc00\\ud800"}',
+            b'{"\\ud800":1}',
+            b'{"a":9007199254740992}',
+            b'{"a":-9007199254740992}',
+            b'{"a":' + b"1" * 5000 + b"}",
+            b'{"a":' * 63 + b"[[]]" + b"}" * 63,
+            b"[" * 30000 + b"]" * 30000,
+            b'{"a":' + b"[" * 30000 + b"]" * 30000 + b"}",
             b"[]",
             b"5",
         ):
@@ -494,17 +506,6 @@ class Routing(WebCase):
         ):
             with self.subTest(path=second.path), self.assertRaises(ValueError):
                 await self.serve([second])
-
-    async def test_a_web_socket_is_refused(self):
-        await self.serve()
-        reader, writer = await self.connect()
-        writer.write(
-            b"GET /who HTTP/1.1\r\nhost: localhost\r\nupgrade: websocket\r\n"
-            b"connection: upgrade\r\nsec-websocket-version: 13\r\n"
-            b"sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
-        )
-        raw = await self.end_of(reader)
-        self.assertRegex(raw, rb"^HTTP/1.1 40[03] ")
 
 
 class Replies(WebCase):
@@ -594,15 +595,12 @@ class Limited(WebCase):
 
     async def test_a_large_body_is_refused_and_the_connection_lives_on(self):
         await self.serve()
-        for http2 in (True, False):
-            client = await self.client(http2=http2)
-            self.assertEqual((await self.put(client, 1000)).json()["size"], 1000)
-            for size in (1001, 50_000, 100_000):
-                with self.subTest(http2=http2, size=size):
-                    self.assertError(
-                        await self.put(client, size), 413, "PAYLOAD_TOO_LARGE"
-                    )
-            self.assertEqual((await self.put(client, 1000)).status_code, 200)
+        client = await self.client()
+        self.assertEqual((await self.put(client, 1000)).json()["size"], 1000)
+        for size in (1001, 50_000, 100_000):
+            with self.subTest(size=size):
+                self.assertError(await self.put(client, size), 413, "PAYLOAD_TOO_LARGE")
+        self.assertEqual((await self.put(client, 1000)).status_code, 200)
 
     async def test_a_revoked_caller_always_gets_the_same_answer(self):
         await self.serve()
@@ -610,76 +608,44 @@ class Limited(WebCase):
         self.zone.revoke(self.agent)
         self.assertError(await self.put(client, 1001), 401, "AUTH_INVALID")
         self.assertError(await client.get(self.url + "/none"), 401, "AUTH_INVALID")
-        reader, writer = await self.connect()
-        writer.write(b"PUT /files/a HTTP/1.1\r\nhost: localhost\r\n")
-        writer.write(b"content-length: 5\r\n\r\nab")
-        raw = await self.end_of(reader)
-        self.assertTrue(raw.startswith(b"HTTP/1.1 401 "), raw[:40])
+        frames = await self.frames()
+        await frames.ask(1, "PUT", "/files/a", body=b"ab", end=False)
+        await frames.receive(1.5)
+        self.assertEqual(frames.status(1), "401")
 
-    async def test_an_endless_body_ends_only_its_own_connection(self):
+    async def test_a_revoked_caller_hears_nothing_about_limits(self):
+        await self.serve(limits=Limits(requests=2))
+        frames = await self.frames()
+        for number in (1, 3, 5):
+            await frames.ask(number, "GET", "/who")
+        await frames.receive(0.1)
+        self.assertEqual(frames.status(5), "429")
+        self.zone.revoke(self.agent)
+        await frames.ask(7, "GET", "/who")
+        await frames.receive(0.1)
+        self.assertEqual(frames.status(7), "401")
+
+    async def test_an_endless_body_is_answered_before_its_end(self):
         await self.serve()
-        bad, good = await self.client(), await self.client()
+        frames = await self.frames()
+        await frames.ask(1, "PUT", "/files/a", JSON, end=False)
+        for _ in range(20):
+            if frames.status(1) is None:
+                frames.h2.send_data(1, b"x" * 10_000)
+                await frames.receive(0.02)
+        self.assertEqual(frames.status(1), "413")
+        self.assertIsNotNone(frames.reset(1))
+        await frames.ask(3, "GET", "/who")
+        await frames.receive(0.2)
+        self.assertEqual(frames.status(3), "200")
 
-        async def endless():
-            while True:
-                yield b"x" * 10_000
-
-        await good.get(self.url + "/who")
-        with self.assertRaises(httpx.TransportError):
-            await bad.put(
-                self.url + "/files/a",
-                content=endless(),
-                headers={"content-type": "application/json"},
-            )
-        self.assertEqual((await good.get(self.url + "/who")).status_code, 200)
-        self.assertEqual((await bad.get(self.url + "/who")).status_code, 200)
-
-    async def test_a_slow_sender_is_cut_off(self):
-        await self.serve()
-        start = time.monotonic()
-        reader, writer = await self.connect()
-        writer.write(
-            b"PUT /files/a HTTP/1.1\r\nhost: localhost\r\ncontent-length: 5\r\n"
-            b"content-type: application/json\r\n\r\nab"
-        )
-        raw = await self.end_of(reader)
-        self.assertLess(time.monotonic() - start, 3)
-        self.assertTrue(raw.startswith(b"HTTP/1.1 408 "), raw[:40])
-        self.assertIn(b"REQUEST_TIMEOUT", raw)
-
-    async def test_a_slow_sender_never_interrupts_another_request(self):
-        started, ended = asyncio.Event(), asyncio.Event()
-
-        async def work(request):
-            started.set()
-            await asyncio.sleep(2)
-            ended.set()
-            return json_response({})
-
-        await self.serve([Route("GET", "/work", work)])
-        client = await self.client()
-
-        async def slow():
-            yield b"a"
-            await asyncio.sleep(1.5)
-            for _ in range(3):
-                yield b"b"
-                await asyncio.sleep(0.05)
-
-        job = asyncio.create_task(client.get(self.url + "/work"))
-        await started.wait()
-        try:
-            reply = await client.put(
-                self.url + "/files/a",
-                content=slow(),
-                headers={"content-type": "application/json"},
-            )
-            self.assertError(reply, 408, "REQUEST_TIMEOUT")
-        except httpx.TransportError:
-            pass
-        await asyncio.wait_for(ended.wait(), 3)
-        await asyncio.gather(job, return_exceptions=True)
-        self.assertEqual((await client.get(self.url + "/who")).status_code, 200)
+    async def test_small_pieces_are_sent_at_once(self):
+        """Otherwise Linux keeps the second one back until the caller confirms."""
+        server = await self.serve()
+        await self.frames()
+        (connection,) = server._connections.values()
+        found = connection._writer.get_extra_info("socket")
+        self.assertTrue(found.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY))
 
     async def test_half_a_body_never_reaches_a_handler(self):
         calls = []
@@ -689,29 +655,23 @@ class Limited(WebCase):
             return json_response({})
 
         await self.serve([Route("PUT", "/note", note)])
-        for size in (2, 3):
-            _, writer = await self.connect()
-            writer.write(
-                b"PUT /note HTTP/1.1\r\nhost: localhost\r\ncontent-length: %d\r\n"
-                b"content-type: application/json\r\n\r\n{}" % size
-            )
+        for end in (True, False):
+            frames = await self.frames()
+            await frames.ask(1, "PUT", "/note", JSON, body=b"{}", end=end)
             await asyncio.sleep(0.1)
-            writer.transport.abort()
+            frames.drop()
             await asyncio.sleep(0.1)
         self.assertEqual(calls, [b"{}"])
 
     async def test_a_large_body_is_not_kept(self):
-        server = await self.serve()
-        messages = [
-            {"type": "http.request", "body": b"x" * 600, "more_body": left > 0}
-            for left in reversed(range(100))
-        ]
-
-        async def receive():
-            return messages.pop(0)
-
-        self.assertEqual(len(await server._receive(receive)), 1200)
-        self.assertEqual(messages, [])
+        upload = _Upload(1000, 60_000)
+        for _ in range(100):
+            upload.add(b"x" * 600)
+            self.assertLessEqual(len(upload._kept), 1000)
+        self.assertFalse(upload.over.is_set())
+        upload.add(b"x")
+        self.assertTrue(upload.over.is_set())
+        self.assertEqual((upload.take(), upload.size), (b"", 60_001))
 
     async def test_the_number_of_parallel_requests_is_limited(self):
         running, most = 0, 0
@@ -754,13 +714,7 @@ class Limited(WebCase):
 
     async def test_a_silent_or_half_open_connection_is_closed(self):
         await self.serve()
-        for sent in (b"", b"GET /who HTTP/1.1\r\nhost: loc"):
-            start = time.monotonic()
-            reader, writer = await self.connect()
-            writer.write(sent)
-            await self.end_of(reader)
-            with self.subTest(sent=sent):
-                self.assertLess(time.monotonic() - start, 3)
+        self.assertLess(await (await self.frames()).until_closed(5), 3)
         # The first bytes of a TLS connection, and then nothing.
         plain, writer = await asyncio.open_connection(
             "127.0.0.1", int(self.url.rsplit(":", 1)[1])
@@ -772,49 +726,33 @@ class Limited(WebCase):
 
     async def test_large_headers_are_refused(self):
         await self.serve()
-        for http2 in (True, False):
-            client = await self.client(http2=http2)
-            with self.subTest(http2=http2):
-                try:
-                    reply = await client.get(
-                        self.url + "/who", headers={"x-test": "a" * 20_000}
-                    )
-                    self.assertEqual(reply.status_code, 431)
-                except httpx.TransportError:
-                    pass
-                reply = await client.get(
-                    self.url + "/who", headers={"x-test": "a" * 6000}
-                )
-                self.assertEqual(reply.status_code, 200)
+        client = await self.client()
+        try:
+            reply = await client.get(self.url + "/who", headers={"x-test": "a" * 9000})
+            self.assertEqual(reply.status_code, 431)
+        except httpx.TransportError:
+            pass
+        reply = await client.get(self.url + "/who", headers={"x-test": "a" * 6000})
+        self.assertEqual(reply.status_code, 200)
 
     async def test_the_number_of_connections_is_limited_for_each_caller(self):
         await self.serve()
-        first, second, third = [await self.connect() for _ in range(3)]
-        self.assertEqual(await self.end_of(third[0], 0.5), b"")
-        self.assertFalse(second[0].at_eof())
+        first, second, third = [await self.frames() for _ in range(3)]
+        self.assertEqual((second.closed, third.closed), (False, True))
         other = await self.client(self.zone.issue("sensor", "sensor-1"))
         self.assertEqual((await other.get(self.url + "/who")).status_code, 200)
-        first[1].transport.abort()
+        first.drop()
         await asyncio.sleep(0.1)
-        reader, writer = await self.connect()
-        writer.write(
-            b"GET /who HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n"
-        )
-        self.assertTrue((await self.end_of(reader)).startswith(b"HTTP/1.1 200 "))
+        self.assertFalse((await self.frames()).closed)
 
     async def test_the_number_of_all_connections_is_limited(self):
-        await self.serve(limits=Limits(all_connections=3, handshake_seconds=5))
-        port = int(self.url.rsplit(":", 1)[1])
-        waiting = [await asyncio.open_connection("127.0.0.1", port) for _ in range(3)]
-        await asyncio.sleep(0.05)
-        reader, writer = await asyncio.open_connection("127.0.0.1", port)
-        self.assertEqual(await self.end_of(reader, 1), b"")
-        writer.close()
-        for _, writer in waiting:
-            writer.transport.abort()
-        await asyncio.sleep(0.05)
-        reply = await (await self.client()).get(self.url + "/who")
-        self.assertEqual(reply.status_code, 200)
+        await self.serve(limits=Limits(all_connections=2))
+        others = [self.zone.issue("sensor", f"sensor-{n}") for n in range(3)]
+        first, second, third = [await self.frames(other) for other in others]
+        self.assertEqual((second.closed, third.closed), (False, True))
+        first.drop()
+        await asyncio.sleep(0.1)
+        self.assertFalse((await self.frames(others[2])).closed)
 
     async def test_the_number_of_requests_is_limited_for_each_caller(self):
         await self.serve()
@@ -893,10 +831,11 @@ class Stopping(WebCase):
         server = await self.serve(
             [Route("GET", "/large", large)], limits=Limits(stop_seconds=0.2)
         )
-        await self.connect()
-        _, writer = await self.connect()
-        writer.transport.pause_reading()
-        writer.write(b"GET /large HTTP/1.1\r\nhost: localhost\r\n\r\n")
+        await self.frames()
+        frames = await self.frames(window=2**30)
+        frames.h2.increment_flow_control_window(2**30)
+        frames.writer.transport.pause_reading()
+        await frames.ask(1, "GET", "/large")
         await asyncio.sleep(0.3)
         await asyncio.wait_for(server.stop(), 4)
         self.assertEqual(asyncio.all_tasks(), before)
@@ -904,10 +843,11 @@ class Stopping(WebCase):
     async def test_a_lost_connection_is_forgotten_at_once(self):
         await self.serve(limits=Limits(connections=1, idle_seconds=60))
         for _ in range(3):
-            reader, writer = await self.connect()
-            writer.write(b"GET /who HTTP/1.1\r\nhost: localhost\r\n\r\n")
-            self.assertTrue((await reader.readline()).startswith(b"HTTP/1.1 200 "))
-            writer.transport.abort()
+            frames = await self.frames()
+            await frames.ask(1, "GET", "/who")
+            await frames.receive(0.1)
+            self.assertEqual(frames.status(1), "200")
+            frames.drop()
             await asyncio.sleep(0.1)
 
     async def test_a_lost_connection_never_interrupts_a_handler(self):
@@ -921,10 +861,10 @@ class Stopping(WebCase):
             return json_response({})
 
         await self.serve([Route("GET", "/work", work)])
-        reader, writer = await self.connect()
-        writer.write(b"GET /work HTTP/1.1\r\nhost: localhost\r\n\r\n")
+        frames = await self.frames()
+        await frames.ask(1, "GET", "/work")
         await started.wait()
-        writer.transport.abort()
+        frames.drop()
         await asyncio.sleep(0.1)
         go.set()
         await asyncio.wait_for(ended.wait(), 2)

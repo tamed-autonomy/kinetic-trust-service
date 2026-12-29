@@ -204,7 +204,7 @@ class Identity:
         context.verify_mode = ssl.CERT_REQUIRED
         context.verify_flags |= ssl.VERIFY_X509_STRICT
         context.load_verify_locations(cadata=read_public(self.authority).decode())
-        context.set_alpn_protocols(["h2", "http/1.1"])
+        context.set_alpn_protocols(["h2"])
         if server:
             # Without tickets, every connection shows its certificate anew.
             context.num_tickets = 0
