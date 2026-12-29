@@ -73,6 +73,8 @@ class Answering(FactsCase):
         self.assertEqual(entry["issuer"], self.rules.issuer)
         self.assertEqual(entry["zone"], "zone:test")
         self.assertFalse(entry["revoked"])
+        self.assertEqual(entry["not_before"], proof.not_before)
+        self.assertEqual(entry["not_after"], proof.not_after)
         entry = found["readiness-decision"][decision.kid]
         self.assertEqual(entry["subject"], self.owner)
         self.assertEqual(entry["purpose"], "ktp-readiness-decision-v1")
@@ -287,6 +289,18 @@ class Deciding(FactsCase):
         found = self.about()
         self.assertEqual(found["readiness"]["decision"]["expires_at"], NOW + 8)
         self.assertEqual(self.verify(found, later=7), "READINESS_DECISION_VALID")
+
+    def test_it_ends_with_the_key(self):
+        with self.store.write() as db:
+            db.execute(
+                "UPDATE signing_keys SET not_after = ? WHERE purpose = ?",
+                (NOW + 3, "readiness-decision"),
+            )
+        self.open()
+        self.report()
+        found = self.about()
+        self.assertEqual(found["readiness"]["decision"]["expires_at"], NOW + 3)
+        self.assertEqual(self.verify(found, later=2), "READINESS_DECISION_VALID")
 
     def test_it_is_for_this_request_only(self):
         self.assertNotEqual(
