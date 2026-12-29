@@ -577,6 +577,7 @@ class Routing(WebCase):
             (406, "PUT", {"headers": {"Accept": "text/html"}, "json": {}}),
             (400, "GET", {"params": "a=1&a=2"}),
             (400, "GET", {"json": {"a": 1}}),
+            (400, "GET", {"params": "a=1", "json": {"a": 1}}),
             (413, "PUT", {"json": {"a": "a" * 20}}),
             (200, "PUT", {"json": {"a": 1}}),
         ):
