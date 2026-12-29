@@ -188,7 +188,9 @@ class Ordering(RepairCase):
         entries = {kid: {**entry, "verifies": True} for kid, entry in PEOPLE.items()}
         self.people = read_people(entries)
         self.open()
-        for verifier in (OWNER, AUTHORITY):
+        entry = {**PEOPLE[KIDS[VERIFIER]], "person": self.owner}
+        self.declare((KIDS[VERIFIER], entry), *list(entries.items())[:2])
+        for verifier in (OWNER, AUTHORITY, self.owner):
             with self.subTest(verifier):
                 self.refused(
                     400,

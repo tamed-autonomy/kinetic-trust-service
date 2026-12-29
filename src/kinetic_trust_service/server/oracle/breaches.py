@@ -156,6 +156,7 @@ class Breaches:
         owner, lineage = agent["metadata"]["owner"], agent["lineage_id"]
         details = {"terminator": owner, **more}
         new = Breached(
+            name=name,
             # Library sees it after those of the same moment.
             number=float("inf"),
             entry_class=entry_class,
@@ -166,7 +167,7 @@ class Breaches:
             parties=len(parties_in(details)),
         )
         others = self._breached(db, agent["agent_id"], lineage)
-        cost = self._cost([*others, new], new.number)
+        cost = self._cost([*others, new], name)
         record = new_record(
             "system_event",
             at=entered_at,
@@ -260,7 +261,7 @@ class Breaches:
     def _breached(db, agent, lineage):
         """Return the breaches of an agent and of every other one of its lineage."""
         rows = db.execute(
-            """SELECT b.number, b.entry_class, b.breached_at, b.standing, b.anchor,
+            """SELECT b.breach_id, b.number, b.entry_class, b.breached_at, b.standing, b.anchor,
                       b.delta, b.body, r.anchored_at, r.facts
                FROM breaches AS b LEFT JOIN reconciled AS r
                    ON r.breach_id = b.breach_id AND r.anchor IS NOT NULL
@@ -275,26 +276,45 @@ class Breaches:
             found.append(Breached(*plain, parties, closed_at, facts))
         return found
 
-    def _cost(self, breaches, number):
+    def _cost(self, breaches, name):
         """Return what one of these breaches costs."""
         found = costs(breaches, self._rules)
-        return next(cost for cost in found if cost.number == number)
+        return next(cost for cost in found if cost.name == name)
 
     def cost(self, db, name, **closed):
         """Return what one breach costs, among all of its lineage. With ``facts`` and
         ``closed_at`` this is what it would cost after such a repair."""
-        query = "SELECT number, agent_id, lineage_id FROM breaches WHERE breach_id = ?"
-        number, agent, lineage = db.execute(query, (name,)).fetchone()
+        query = "SELECT agent_id, lineage_id FROM breaches WHERE breach_id = ?"
+        agent, lineage = db.execute(query, (name,)).fetchone()
         breaches = [
-            replace(breach, **closed) if breach.number == number else breach
+            replace(breach, **closed) if breach.name == name else breach
             for breach in self._breached(db, agent, lineage)
         ]
-        return self._cost(breaches, number)
+        return self._cost(breaches, name)
+
+    def all_costs(self, db):
+        """Return what each breach costs, by its name."""
+        found = {}
+        query = "SELECT DISTINCT agent_id, lineage_id FROM breaches"
+        for agent, lineage in db.execute(query).fetchall():
+            for cost in costs(self._breached(db, agent, lineage), self._rules):
+                found.setdefault(cost.name, {})[agent, lineage] = cost
+        query = "SELECT breach_id, agent_id, lineage_id FROM breaches"
+        # The breach of an agent can count for another lineage, which it came from.
+        return {name: found[name][*whose] for name, *whose in db.execute(query)}
 
     def known(self, db, agent, lineage):
         """Return the breaches that lower this agent, in the form of ``Evidence``."""
         found = costs(self._breached(db, agent, lineage), self._rules)
         return [cost.entry for cost in found]
+
+    @staticmethod
+    def barred(db):
+        """Return the lineages that have an open breach."""
+        query = """SELECT DISTINCT lineage_id FROM breaches WHERE breach_id NOT IN (
+                       SELECT breach_id FROM reconciled WHERE anchor IS NOT NULL)
+                   ORDER BY lineage_id"""
+        return [lineage for (lineage,) in db.execute(query)]
 
     def limit(self, db, agent, lineage):
         """Return whether a breach bars this agent, and the ceiling of its standing.

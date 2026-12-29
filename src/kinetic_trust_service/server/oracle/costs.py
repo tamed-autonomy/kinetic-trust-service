@@ -71,6 +71,7 @@ def project(facts):
 class Breached:
     """One breach as the Oracle keeps it. Times are milliseconds since 1970."""
 
+    name: str
     number: int
     entry_class: str
     breached_at: int
@@ -92,7 +93,7 @@ class Breached:
 class Cost:
     """What a breach costs now. ``entry`` is what Library's repair policy reads."""
 
-    number: int
+    name: str
     entry: dict
     # The first pair counts from the breach on, and the second one from its repair on.
     first: tuple[float, float]
@@ -154,7 +155,9 @@ def _previous(breach, before, *, declared, declared_raise):
     """Return the least share that this breach has to cost, apart from the rules.
 
     Library knows only the rules of today. KTP-REPAIR lets nothing but later acts lift
-    a ceiling, so cheaper rules cannot do it either.
+    a ceiling, so cheaper rules cannot do it either. If they ask less for harm that is
+    not repaired, a breach from between this one and its repair can cost more than it
+    did. Library has no other way to say it.
     """
     if breach.delta is not None and breach.delta > declared:
         before = max(before, breach.delta)
@@ -189,14 +192,14 @@ def _cost(breach, rules, *, before, ceiling):
     )
     first = max(declared, previous), wire_standing(lowered)
     if breach.facts is None:
-        return Cost(breach.number, entry, first, *first)
+        return Cost(breach.name, entry, first, *first)
     record = _record(breach, entry, declared=declared, declared_raise=declared_raise)
     found = project(record)
     if not found.record_valid:
         # Whatever happened to it: the breach is open then.
-        return Cost(breach.number, entry, first, *first)
+        return Cost(breach.name, entry, first, *first)
     return Cost(
-        breach.number,
+        breach.name,
         {**entry, "record_facts": record},
         first,
         wire_share(found.delta),

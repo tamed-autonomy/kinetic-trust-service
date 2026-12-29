@@ -103,7 +103,7 @@ class Evidence:
     readings: dict[str, dict[str, dict]]
     # "state" and "constraint" by the name of the sovereignty framework.
     soul: dict[str, dict]
-    # Every breach of this agent that is not reconciled.
+    # Every breach of this agent, with its reconciliation if there is one.
     breaches: list[dict] | None
     # The zone's own account of breaches and repairs, for all agents together.
     ledger: dict | None

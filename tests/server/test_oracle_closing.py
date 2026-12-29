@@ -109,6 +109,9 @@ class OnlyTheZone(ClosingCase):
         self.assertEqual(float(found.standing_ceiling), self.reduced(".25"))
         # Only a readiness test from after that counts.
         self.assertEqual(found.readiness_after, self.now // 1000)
+        _, sources = self.sources()
+        standing = sources.standing(evaluated_at=self.now // 1000).base.base_trust
+        self.assertEqual(float(standing), self.reduced(".25"))
         self.assertEqual(
             self.knowledge.shown(AGENT)["current_e_base"], self.reduced(".25")
         )

@@ -202,6 +202,8 @@ class Repairs:
         """KTP-REPAIR: the verifier is independent of every party at the date of the
         record. This finds only those who are one of them, maybe by another name."""
         names = {breach["agent_id"], breach["lineage_id"], breach["terminator"]}
+        # KTP-REPAIR: and it is never the Oracle.
+        names.add(self._store.owner)
         for party, others in breach["parties"].items():
             names |= {party, *others}
         names |= Agents.owners_of(db, sorted(names), breach["lineage_id"])
@@ -509,12 +511,12 @@ class Repairs:
         """Return every breach, with who still has no key, its repair, and what its
         reconciliation says as soon as there is one."""
         with self._store.read() as db:
-            found = Breaches.all(db)
+            found, closed = Breaches.all(db), self._closings.listed(db)
             for breach in found:
                 query = "SELECT order_id, body FROM repairs WHERE breach_id = ?"
                 row = db.execute(query, (breach["breach_id"],)).fetchone()
                 at, name = self._now() // 1000, breach["breach_id"]
-                breach["closed"] = self._closings.shown(db, name)
+                breach["closed"] = closed.get(name)
                 breach["without_key"] = [
                     person
                     for person in parties_in(breach)

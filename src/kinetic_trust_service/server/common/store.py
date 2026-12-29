@@ -86,6 +86,7 @@ class Store:
     """
 
     def __init__(self, path, *, owner, upgrades):
+        self.owner = owner
         self._path = Path(path)
         self._lock = Lock()
         check_private(self._path)

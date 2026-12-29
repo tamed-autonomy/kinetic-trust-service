@@ -186,20 +186,12 @@ class Knowledge:
     def warnings_of_breaches(self):
         """Say what breaches do to the zone, and to which agents."""
         with self._store.read() as db:
-            lineages = sorted(
-                {
-                    breach["lineage_id"]
-                    for breach in self.breaches.all(db)
-                    if self.closings.shown(db, breach["breach_id"]) is None
-                }
-            )
+            barred = self.breaches.barred(db)
         account = self.account()
         if account["stopped"]:
             found = ["an open breach stops the whole zone"]
         else:
-            found = [
-                f"an open breach stops the agents of {lineage}" for lineage in lineages
-            ]
+            found = [f"an open breach stops the agents of {name}" for name in barred]
         if account["beyond_capacity"]:
             found.append(
                 "breaches come faster than this zone has shown that it can repair. "

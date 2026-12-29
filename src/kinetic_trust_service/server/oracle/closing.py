@@ -72,17 +72,21 @@ class Closings:
         """Whether there is a record for a breach, in the chain or on its way."""
         return self._find(db, name) is not None
 
-    def shown(self, db, name):
-        """Return how a breach was closed, or None as long as it is open."""
-        found = self._find(db, name)
-        if found is None or found[0] is None:
-            return None
-        cost = self._breaches.cost(db, name)
+    def listed(self, db):
+        """Return how each breach was closed that is not open any more, by its name."""
+        costs = self._breaches.all_costs(db)
+        rows = db.execute(
+            """SELECT breach_id, anchor, anchored_at FROM reconciled
+               WHERE anchor IS NOT NULL"""
+        )
         return {
-            "anchor": found[0],
-            "at": write_time(found[1]),
-            "delta": cost.delta,
-            "ceiling": cost.ceiling,
+            name: {
+                "anchor": anchor,
+                "at": write_time(anchored_at),
+                "delta": costs[name].delta,
+                "ceiling": costs[name].ceiling,
+            }
+            for name, anchor, anchored_at in rows
         }
 
     def _record(self, db, breach, **content):
@@ -110,7 +114,7 @@ class Closings:
                 "acknowledged_by": acknowledged["person"],
                 "residual_harm": UNDECLARED if silent else DECLARED,
                 "verifier": signed["person"],
-                "oracle": self._rules.issuer,
+                "oracle": self._store.owner,
                 "independent_of": signed["independent_of"],
                 # It closes nothing before the Flight Recorder has confirmed it.
                 "current_anchor_verified": True,

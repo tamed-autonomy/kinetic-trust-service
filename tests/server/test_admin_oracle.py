@@ -131,7 +131,9 @@ class TellingWhatOthersSay(AskingTheOracle):
     async def test_enter_and_withdraw_a_breach(self):
         await self.register()
         printed = await self.command(self.do, "breach", "list")
-        self.assertEqual(printed, "There is no open breach.\n")
+        self.assertIn("There is no open breach.\n", printed)
+        self.assertIn("Its capacity: 4.", printed)
+        self.assertIn("breach index 0, excess 0, pressure on every agent 0,", printed)
         printed = await self.command(
             self.do, "breach", "enter", AGENT, "misattestation",
             "--at", f"{self.day(-1)}T08:00:00Z",
@@ -202,11 +204,11 @@ class RepairingABreach(AskingTheOracle, RepairingCase):
     async def listed(self):
         return await self.command(self.do, "breach", "list")
 
-    async def break_a_rule(self):
+    async def break_a_rule(self, affected=CUSTOMER):
         await self.register()
         await self.command(
             self.do, "breach", "enter", AGENT, "misattestation",
-            "--at", f"{self.day(-1)}T08:00:00Z", "--affected", CUSTOMER,
+            "--at", f"{self.day(-1)}T08:00:00Z", "--affected", affected,
             "--reason", "It said that it had asked",
         )  # fmt: skip
         (breach,) = self.oracle.knowledge.breaches.listed()
@@ -237,8 +239,54 @@ class RepairingABreach(AskingTheOracle, RepairingCase):
         self.assertIn(f"{OWNER} took part", printed)
         await self.say(CUSTOMER, "harm", "--remains", "One report is lost")
         self.assertIn(f"{CUSTOMER} said which harm remains", await self.listed())
-        # The breach is still open.
+        await self.verify()
+        await self.until(self.closed)
+        printed = await self.listed()
+        self.assertIn("There is no open breach.", printed)
+        self.assertNotIn(self.name, printed)
+        printed = await self.command(self.do, "breach", "list", "--all")
         self.assertIn(self.name, printed)
+        self.assertRegex(printed, "closed at .*: the standing is at most [0-9.]+")
+        self.assertIn("readiness test", printed)
+
+    def closed(self):
+        return self.oracle.knowledge.repairs.listed()[0]["closed"]
+
+    async def verify(self, *more):
+        """Send the review to the verifier, and hand in what they sign."""
+        review = self.desk / "review.json"
+        printed = await self.command(
+            self.do, "breach", "review", self.name, "--out", review
+        )
+        self.assertIn(f"Send it to: {VERIFIER}", printed)
+        out, key = self.desk / "verified.json", self.desk / "Verifier-Ltd.key"
+        words = ("verify", review, "--key", key, "--out", out, *more)
+        await asyncio.to_thread(self.repair, self.do, *words)
+        printed = await self.command(self.do, "breach", "statement", out)
+        self.assertIn("The breach closes when the Flight Recorder has this", printed)
+        return printed
+
+    async def test_not_to_take_part_for_an_agent_is_shown_as_a_breach(self):
+        others = {"name": "x", "purpose": "x", "owner": "team-others"}
+        body = registration(agent_id=OTHER, lineage_id="lineage-2", metadata=others)
+        await self.command(self.do, "agent", "register", self.write("other.json", body))
+        await self.break_a_rule(affected=OTHER)
+        await self.order()
+        await self.say(OWNER, "seek", "--until", self.day(3))
+        await self.say(OWNER, "acknowledge")
+        printed = await self.verify("--route-followed")
+        await self.until(self.closed)
+        _, new = self.oracle.knowledge.repairs.listed()
+        self.assertIn(
+            f"Not to take part is another breach: {new['breach_id']}", printed
+        )
+        self.assertIn(new["breach_id"], await self.listed())
+
+    async def test_a_review_replaces_no_file(self):
+        await self.break_a_rule()
+        file = self.write("review.json", {})
+        words = ("breach", "review", self.name, "--out", file)
+        await self.command(self.refused, *words, text=("exists already",))
 
     async def test_a_file_that_cannot_be_written_ends_no_repair(self):
         await self.break_a_rule()
@@ -273,10 +321,11 @@ class RepairingABreach(AskingTheOracle, RepairingCase):
         found = {
             "breach_id": "breach-1", "agent_id": AGENT, "anchor": None,
             "entry_class": "misattestation", "breached_at": "x", "reason": "y",
-            "terminator": OWNER, "without_key": [],
+            "terminator": OWNER, "without_key": [], "closed": None,
             "repair": {
                 "order_id": "repair-1", "verifier": VERIFIER, "issued_at": "z",
                 "seek": "yesterday", "acknowledged": False, "absent": True,
+                "verified": False,
                 "answers": {CUSTOMER: "decline", "team-others": "decline"},
                 "declined_for": {"team-others": [OTHER]},
             },

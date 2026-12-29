@@ -11,7 +11,15 @@ from kinetic_trust_service.server.recorder.app import UPGRADES as RECORDER_UPGRA
 from kinetic_trust_service.server.recorder.app import Recorder
 
 from .oracle import crisis, digest, registration
-from .repairing import CUSTOMER, CUSTOMER_ENTRY, OWNER, PEOPLE, VERIFIER, said
+from .repairing import (
+    CUSTOMER,
+    CUSTOMER_ENTRY,
+    OWNER,
+    PEOPLE,
+    VERIFIER,
+    said,
+    verified,
+)
 from .test_program import ProgramCase
 from .test_web import client_for
 from .zone import AGENT, ASSESSOR, REPORT
@@ -102,6 +110,7 @@ class Allowing(OracleCase):
             ("POST", f"{BREACHES}/key"): ("operator",),
             ("POST", f"{BREACHES}/order"): ("operator",),
             ("POST", f"{BREACHES}/statement"): ("operator",),
+            ("POST", f"{BREACHES}/review"): ("operator",),
             ("POST", ASSESSMENTS): ("operator",),
             ("POST", f"{ASSESSMENTS}/enter"): ("operator",),
             ("POST", f"{ASSESSMENTS}/suspend"): ("operator",),
@@ -285,7 +294,9 @@ class Entering(OracleCase):
             await self.do("POST", f"{BREACHES}/withdraw", body),
             {"breach_id": name, "status": "withdrawn"},
         )
-        self.assertEqual(await self.do("GET", BREACHES), {"breaches": []})
+        found = await self.do("GET", BREACHES)
+        self.assertEqual(found["breaches"], [])
+        self.assertEqual(found["account"]["open"], 0)
 
     async def test_a_readiness_test(self):
         await self.begin()
@@ -364,19 +375,38 @@ class Repairing(RepairingCase):
             signed = said(order, kind, person, at=now, **more)
             self.assertEqual(
                 await self.do("POST", f"{BREACHES}/statement", signed, status=201),
-                {"breach_id": name, "kind": kind, "person": person},
+                {
+                    "breach_id": name,
+                    "kind": kind,
+                    "person": person,
+                    "new_breaches": [],
+                },
             )
-        (breach,) = (await self.do("GET", BREACHES))["breaches"]
+        found = await self.do("GET", BREACHES)
+        (breach,) = found["breaches"]
         self.assertEqual(breach["repair"]["answers"], {CUSTOMER: "decline"})
         self.assertEqual(breach["without_key"], [])
+        self.assertIs(found["account"]["stopped"], True)
+        review = await self.do("POST", f"{BREACHES}/review", {"breach_id": name})
+        self.assertEqual(review["order"], order)
+        signed = verified(review, at=int(time.time()), route_followed=True)
+        await self.do("POST", f"{BREACHES}/statement", signed, status=201)
+        await self.until(lambda: self.oracle.knowledge.repairs.listed()[0]["closed"])
+        found = await self.do("GET", BREACHES)
+        self.assertIs(found["account"]["stopped"], False)
+        standing = (await self.do("GET", f"{AGENTS}/{AGENT}"))["current_e_base"]
+        self.assertEqual(standing, found["breaches"][0]["closed"]["ceiling"])
         # KTP-REPAIR: the anchor is the hash of the record in the audit chain.
         with self.recorder.program.store.read() as db:
             query = """SELECT record_hash, raw FROM chain
                        JOIN contents USING (position)"""
             rows = db.execute(query).fetchall()
-        wanted = b'"event":"breach_entered"'
-        (found,) = (each for each, raw in rows if wanted in raw)
-        self.assertEqual(found, breach["anchor"])
+        for wanted, name in (
+            (b'"event":"breach_entered"', breach["anchor"]),
+            (b'"event":"breach_reconciled"', found["breaches"][0]["closed"]["anchor"]),
+        ):
+            (anchor,) = (each for each, raw in rows if wanted in raw)
+            self.assertEqual(anchor, name)
 
 
 if __name__ == "__main__":
