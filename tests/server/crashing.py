@@ -16,13 +16,14 @@ import rfc8785
 
 from kinetic_trust_service.server.common.client import Reply
 from kinetic_trust_service.server.common.geometry import GEOMETRY
-from kinetic_trust_service.server.common.keys import KEY_TABLES, Keys
-from kinetic_trust_service.server.common.outbox import OUTBOX_TABLES
+from kinetic_trust_service.server.common.keys import Keys
 from kinetic_trust_service.server.common.profiles import ZoneRules
 from kinetic_trust_service.server.common.records import pack_record
 from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.server.common.web import Request
 from kinetic_trust_service.server.enforcement import case, gate
+from kinetic_trust_service.server.enforcement.app import UPGRADES
+from kinetic_trust_service.server.enforcement.observing import Observing
 
 from .zone import SECRET
 
@@ -71,8 +72,7 @@ def _main(file, wanted):
     gate.write_report = _end_after("effect", wanted, gate.write_report)
     # A slow computer must not change what this is about.
     gate._FRESH_SECONDS = 60
-    upgrades = (KEY_TABLES, OUTBOX_TABLES, gate.ENFORCEMENT_TABLES)
-    store = Store(Path(given["store"]), owner=given["owner"], upgrades=upgrades)
+    store = Store(Path(given["store"]), owner=given["owner"], upgrades=UPGRADES)
     rules = ZoneRules(given["rules"])
     clock = SimpleNamespace(
         read=lambda: SimpleNamespace(time=now, healthy=True),
@@ -88,6 +88,7 @@ def _main(file, wanted):
         clock=clock,
         record=put,
     )
+    observing = Observing(rules, store, boundary=given["owner"], put=put, clock=clock)
     found = gate.Gate(
         rules,
         store,
@@ -95,6 +96,7 @@ def _main(file, wanted):
         clock=clock,
         keys=keys,
         oracle=ask,
+        observing=observing,
     )
     found._settle = _end_after("commit", wanted, found._settle)
     asked = given["request"]

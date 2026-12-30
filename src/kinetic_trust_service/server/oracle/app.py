@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives import serialization
 from kinetic_trust_library.v3._jws_keys import public_key
 
 from ..common.client import Link
+from ..common.entries import bad, checked, unknown_agent
 from ..common.forms import check_number, check_object
 from ..common.program import SIGNING_TABLES, Program
 from ..common.proof_check import DECISION, PROOF
@@ -21,7 +22,7 @@ from ..common.start import start
 from ..common.turns import Turns
 from ..common.web import Refusal, Response, Route, json_response
 from ..repair.review import LARGEST_STATEMENT
-from .entries import bad, checked, unknown_agent
+from .bypassed import BYPASSED_TABLES
 from .evidence import (
     AMENDING_TABLES,
     KNOWLEDGE_TABLES,
@@ -45,6 +46,7 @@ UPGRADES = (
     RECONCILING_TABLES,
     AMENDING_TABLES,
     VOUCHER_TABLES,
+    BYPASSED_TABLES,
 )
 
 # An agent can have a history of 500 acts.
@@ -176,6 +178,7 @@ class Oracle:
             Route("POST", f"{tests}/enter", self._enter_test, callers=_OPERATOR),
             Route("POST", f"{tests}/suspend", self._suspend_test, callers=_OPERATOR),
             Route("POST", "/v1/date", self._confirm_date, callers=_OPERATOR),
+            Route("POST", "/v1/bypasses", self._hear_of_bypass, callers=_ENFORCER),
         )
 
     def _attestation_routes(self):
@@ -405,6 +408,15 @@ class Oracle:
             self.knowledge.breaches.enter, request.json(), request=request
         )
         # It stops every agent, not only this one.
+        return await self._told(
+            json_response({"breach_id": name}, 201), "breach_entered"
+        )
+
+    async def _hear_of_bypass(self, request):
+        """Take from the enforcement point what a refused agent did all the same."""
+        name = await self._enter(
+            self.knowledge.bypassed.enter, request.json(), request=request
+        )
         return await self._told(
             json_response({"breach_id": name}, 201), "breach_entered"
         )

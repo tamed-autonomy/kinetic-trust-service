@@ -191,7 +191,11 @@ class Zone:
             "limits": {"connections": 8, "requests": 100},
             "replay_domain": 1,
             "rules": zone_rules(),
-            "records": {**RECORDS, "owner": "Audit", "authority": "The data policy"},
+            "records": {
+                **copy.deepcopy(RECORDS),
+                "owner": "Audit",
+                "authority": "The data policy",
+            },
             **changes,
         }
         write_public(

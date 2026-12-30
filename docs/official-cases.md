@@ -4,8 +4,8 @@ KTP v3.0.0 comes with
 [35 files of cases](https://github.com/nmcitra/ktp-rfc/tree/v3.0.0/specifications/conformance).
 Kinetic Trust Library [runs most of them](https://github.com/tamed-autonomy/kinetic-trust-library/blob/main/docs/traceability/ktp-v3-suite-inventory.md)
 against its own functions. This page is about the [server programs](server.md). It
-covers seven files that say what a running server has to do with a request, with a
-breach, or with somebody who stands behind an agent.
+covers eight files that say what a running server has to do with a request, with a
+breach, with somebody who stands behind an agent, or with what was done in the end.
 
 `tests/server/test_official_cases.py` starts a real Oracle, enforcement point and
 Flight Recorder, connects as an agent, and does what a case describes.
@@ -13,7 +13,7 @@ Flight Recorder, connects as an agent, and does what a case describes.
 takes days, so nearly all of its tests use the Oracle's own parts with a clock that the
 test sets, and not the running programs. `tests/server/test_official_roots.py` does the
 same for those who stand behind an agent. The cases are the released files, byte for byte.
-Of their 313 cases, 161 are run in one of these ways. **This is not a claim of
+Of their 316 cases, 163 are run in one of these ways. **This is not a claim of
 conformance**, and nobody outside this project has checked it.
 
 - Where a case gives numbers that cannot be made in a running zone, such as a trust of
@@ -23,7 +23,7 @@ conformance**, and nobody outside this project has checked it.
   refused if nothing is wrong with its content, but then for another reason.
 - "Not run" means that no test sends it to the server. It says nothing about Library.
 
-The other 28 files are not run against the server. Most are about what it
+The other 27 files are not run against the server. Most are about what it
 [does not do](duties.md#what-the-server-programs-do), such as hand-backs,
 federation and sponsors. But `trust-proof-v3`, `readiness-lifecycle-v1` and
 `zone-boundary-v1` also say something about a running server. So far only Library runs
@@ -370,3 +370,22 @@ over what they signed.
 - `none`, `bond`, `bond-missing-kind`, `bond-missing-status`, `bond-missing-end_time`, `bond-missing-terminator`, `bond-missing-root_person`, `bond-missing-chain_length`, `bond-missing-bond_id`, `bond-missing-bond_digest`, `bond-missing-sponsor_id`, `bond-missing-bond_inputs`, `bond-non-renewable`, `attestation`, `attestation-missing-kind`, `attestation-missing-status`, `attestation-missing-end_time`, `attestation-missing-terminator`, `attestation-missing-root_person`, `attestation-missing-chain_length`, `attestation-missing-attestation_id`, `attestation-missing-attestation_digest`, `attestation-missing-attestor_id`, `attestation-missing-exposure_class`, `attestation-missing-declared_exposure`, `attestation-missing-anchored_capacity`, `attestation-non-renewable`, `none-missing-reason`, `none-with-declared_exposure`, `none-with-anchored_capacity`, `none-with-end_time`, `zero-capacity`, `negative-capacity`, `null-capacity`, `negative-exposure`, `null-terminator`, `zero-chain`, `above-maximum-chain`, `mixed-bond-claim`, `reject-active-zero-exposure`, `unknown-kind`, `named-human-is-not-institution-terminator`:
   They are about the form of one member of a proof. This Oracle makes that member with
   Library, and takes it from nobody.
+
+## `execution-observation-v1`
+
+A decision does not say whether its action was done. Only somebody who looks at the place
+where actions are done can say that.
+
+### Run
+
+- `EO01-denial-with-dispatch-observed-is-a-bypass`:
+  A report that is there after a refusal is recorded as a failure, and is a breach of the
+  agent.
+- `EO02-denial-with-no-observation-is-unverified-not-did-not-run`:
+  A refusal has no observation, and no record says that its action was not done.
+
+### Not run
+
+- `EO03-permit-with-non-dispatch-is-recorded-as-not-executed`:
+  This enforcement point permits an action and does it in one transaction. So there is
+  never a permission without its action.

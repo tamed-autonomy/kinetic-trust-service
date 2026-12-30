@@ -13,6 +13,7 @@ import uuid
 import rfc8785
 
 from ..common.documents import moment, read_object
+from ..common.entries import bad, checked, conflict, unknown
 from ..common.forms import WORDS, check_object, check_text
 from ..common.jws import check_over
 from ..common.people import alike, read_people
@@ -23,7 +24,6 @@ from ..repair.statements import ORDER, STATEMENT, agents_of, check_statement
 from .account import AWAY
 from .agents import AGENT_VERSIONS, Agents
 from .breaches import BREACH_ANCHORS, Breaches, parties_in, who_did
-from .entries import bad, checked, conflict, unknown
 
 __all__ = ["REPAIR_TABLES", "Repairs"]
 

@@ -183,9 +183,10 @@ class Program:
         self._limits = Limits(**body["limits"])
         self._started = time.monotonic()
 
-    def problems(self):
-        """Say what keeps this program from doing its work."""
-        return [problem for check in self.checks if (problem := check()) is not None]
+    def problems(self, *, besides=None):
+        """Say what keeps this program from doing its work, ``besides`` one check."""
+        checks = [check for check in self.checks if check != besides]
+        return [problem for check in checks if (problem := check()) is not None]
 
     def _room(self):
         return disk_usage(self._directory).free

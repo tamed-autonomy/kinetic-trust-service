@@ -172,6 +172,30 @@ class Upgrades(StoreCase):
         self.assertEqual(done.returncode, 9)
         self.assertEqual(self.rows(self.open()), [("one",)])
 
+    def test_the_form_of_a_table(self):
+        """How somebody has laid out the statement is not a part of it."""
+        spaced = ("CREATE TABLE note\n    (text  TEXT NOT\nNULL)", *FIRST[1:])
+        self.create((spaced, SECOND))
+        store = self.open((FIRST, SECOND))
+        trigger = "CREATE TRIGGER t AFTER INSERT ON owner BEGIN {}; END"
+        for changed, statement in (
+            (False, "INSERT INTO note VALUES ('two', 1)"),
+            (True, "CREATE INDEX texts ON note (text)"),
+            (False, "DROP INDEX texts"),
+            (True, "ALTER TABLE note RENAME TO other"),
+            # SQLite writes the name in quotes from then on.
+            (False, "ALTER TABLE other RENAME TO note"),
+            (True, trigger.format("DELETE FROM Note")),
+            (False, "DROP TRIGGER t"),
+            (False, trigger.format("SELECT 1")),
+            (False, "DROP TRIGGER t"),
+            (True, "ALTER TABLE note ADD COLUMN more TEXT"),
+        ):
+            with self.subTest(statement):
+                self.raw(statement)
+                with store.read() as db:
+                    self.assertEqual(store.is_altered(db, "note"), changed)
+
     def test_a_file_of_a_newer_program_is_refused(self):
         self.create((FIRST, SECOND))
         with self.assertRaisesRegex(StoreRefused, "newer"):

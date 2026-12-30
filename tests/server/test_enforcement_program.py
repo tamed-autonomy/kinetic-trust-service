@@ -1,8 +1,10 @@
 """The enforcement point as a program, with a real Oracle and Flight Recorder."""
 
 import asyncio
+import sqlite3
 import time
 import unittest
+from contextlib import closing
 from unittest.mock import patch
 
 from kinetic_trust_service.server.common.client import CallFailed
@@ -242,6 +244,132 @@ class Acting(ActingCase):
         await task
         with self.assertRaisesRegex(CallFailed, "closed"):
             await client.ask("GET", "/v1/health")
+
+
+class WatchedCase(ActingCase):
+    """Somebody else can write to the file with the protected data."""
+
+    BYPASSES = "/v1/bypasses"
+
+    def change_data(self, statement, *values):
+        file = self.others["pep"] / "state.db"
+        with closing(sqlite3.connect(file)) as db, db:
+            self.assertEqual(db.execute(statement, values).rowcount, 1)
+
+    async def events(self, event):
+        port = self.body["programs"]["recorder"]["port"]
+        reply = await self.client("auditor").get(
+            f"https://localhost:{port}/v1/flight-recorder/records",
+            params={"record_type": "system_event", "limit": 100},
+        )
+        found = [entry["record"] for entry in reply.json()["records"]]
+        return [each for each in found if each["content"]["event"] == event]
+
+    async def recorded_event(self, event):
+        for _ in range(200):
+            if found := await self.events(event):
+                return found
+            await asyncio.sleep(0.05)
+        self.fail(event)
+
+    async def bypasses(self, kind="operator"):
+        reply = await self.client(kind).get(self.pep_url + self.BYPASSES)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        return reply.json()["bypasses"]
+
+    def add_report(self, decision_id):
+        """Do again what was done, and say that this decision permitted it."""
+        self.change_data(
+            """INSERT INTO reports (replay_domain, request_id, agent_id, operation,
+                   resource, parameters, written_at, decision_id)
+               SELECT replay_domain, 'request-2', agent_id, operation, resource,
+                      parameters, written_at, ? FROM reports""",
+            decision_id,
+        )
+
+
+class Observing(WatchedCase):
+    async def test_the_effect_of_an_action_is_recorded(self):
+        await self.begin()
+        done = (await self.act(await self.issue())).json()
+        (record,) = await self.recorded_event("execution_observed")
+        content = record["content"]
+        self.assertEqual(content["decision_id"], done["decision_id"])
+        self.assertEqual(content["evidence_state"], "effect_confirmed")
+
+    async def test_something_that_was_done_after_a_refusal(self):
+        await self.begin()
+        await self.act(await self.issue())
+        reply = await self.act(await self.issue(), "request-1")
+        self.assertEqual(reply.status_code, 403)
+        (refused,) = [
+            each
+            for each in await self.recorded(2)
+            if each["supervision"] == "silent_veto"
+        ]
+        self.add_report(refused["record_id"])
+        (closed,) = await self.recorded_event("bypass_closed")
+        (found,) = await self.events("bypass_found")
+        self.assertEqual(found["content"]["kind"], "refused")
+        self.assertEqual(await self.bypasses(), [])
+        (breach,) = (await self.do("GET", BREACHES))["breaches"]
+        self.assertEqual(breach["breach_id"], closed["content"]["breach_id"])
+        self.assertEqual(breach["agent_id"], AGENT)
+
+    async def test_nothing_is_permitted_until_somebody_knows_what_it_was(self):
+        await self.begin()
+        await self.act(await self.issue())
+        self.change_data("UPDATE reports SET parameters = '{}'")
+        await self.until(self.enforcer.program.problems)
+        reply = await self.act(await self.issue(), "request-2")
+        self.assertEqual(reply.status_code, 403)
+        self.assertEqual((await self.recorded(2))[-1]["reason"], "BYPASS_OPEN")
+        (case,) = await self.bypasses("auditor")
+        body = {"number": case["number"], "reason": "I have changed it for a test"}
+        page = f"{self.pep_url}{self.BYPASSES}/close"
+        for kind in (*KINDS, "oracle"):
+            if kind not in ("pep", "operator"):
+                with self.subTest(kind=kind):
+                    reply = await self.client(kind).post(page, json=body)
+                    self.assertEqual(reply.status_code, 403, reply.text)
+                    reply = await self.client(kind).get(self.pep_url + self.BYPASSES)
+                    allowed = kind == "auditor"
+                    self.assertEqual(reply.status_code, 200 if allowed else 403)
+        operator = self.client("operator")
+        reply = await operator.post(page, json=body)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(reply.json(), {"number": 1, "status": "closed"})
+        (closed,) = await self.recorded_event("bypass_closed")
+        self.assertRegex(closed["content"]["by"], "^operator:")
+        reply = await self.act(await self.issue(), "request-3")
+        self.assertEqual(reply.status_code, 200, reply.text)
+
+    async def test_a_table_that_is_not_as_it_was(self):
+        """The records of attempts could be wrong as well then."""
+        await self.begin()
+        proof = await self.issue()
+        with closing(sqlite3.connect(self.others["pep"] / "state.db")) as db, db:
+            db.execute("ALTER TABLE decisions RENAME TO others")
+        reply = await self.act(proof)
+        self.assertEqual(reply.status_code, 503)
+        (problem,) = self.enforcer.program.problems()
+        self.assertIn("form of the tables", problem)
+        await self.recorded_event("protected_tables_altered")
+        reply = await self.client("auditor").get(self.pep_url + self.BYPASSES)
+        self.assertEqual(reply.status_code, 503)
+        # It works again as soon as the tables are right.
+        with closing(sqlite3.connect(self.others["pep"] / "state.db")) as db, db:
+            db.execute("ALTER TABLE others RENAME TO decisions")
+        reply = await self.act(await self.issue(), "request-2")
+        self.assertEqual(reply.status_code, 200, reply.text)
+
+    async def test_refusals_are_forgotten_with_their_records(self):
+        records = self.body["records"]
+        records["kept"]["authorization_decision"]["days"] = 400
+        self.body = self.zone.declare(version=2, records=records)
+        await self.begin()
+        self.assertIn(self.enforcer.bypasses.forget, self.enforcer.program.jobs)
+        self.assertEqual(self.enforcer.bypasses.kept_days, 400)
 
 
 class Stopping(ActingCase):

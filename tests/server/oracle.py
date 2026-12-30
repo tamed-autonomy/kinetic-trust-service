@@ -11,6 +11,7 @@ from kinetic_trust_service.server.common.profiles import ZoneRules
 from kinetic_trust_service.server.common.records import pack_record, write_time
 from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.server.common.web import Refusal
+from kinetic_trust_service.server.oracle.bypassed import BYPASSED_TABLES
 from kinetic_trust_service.server.oracle.evidence import (
     AMENDING_TABLES,
     KNOWLEDGE_TABLES,
@@ -120,7 +121,7 @@ class Clock:
 class KnowledgeCase(unittest.TestCase):
     UPGRADES = (
         *(OUTBOX_TABLES, KNOWLEDGE_TABLES, REPAIR_TABLES, RECONCILING_TABLES),
-        *(AMENDING_TABLES, VOUCHER_TABLES),
+        *(AMENDING_TABLES, VOUCHER_TABLES, BYPASSED_TABLES),
     )
     people = read_people({})
     # What this zone declares otherwise: the entries of these people, and its rules.

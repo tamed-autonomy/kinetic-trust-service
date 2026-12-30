@@ -35,6 +35,7 @@ from .common.sealed import create_secret, load_secret
 from .common.store import Store
 from .common.versions import SOFTWARE
 from .oracle.assessor import AssessmentRefused
+from .enforcement.commands import add_bypass_commands
 from .oracle.commands import add_commands
 
 __all__ = ["main"]
@@ -397,6 +398,7 @@ def _parser():
     found.add_argument("key", help="its name, as the list shows it")
     found.add_argument("--reason", choices=REASONS, required=True)
     add_commands(subject, command, asking)
+    add_bypass_commands(subject, asking)
     return parser
 
 

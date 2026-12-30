@@ -24,7 +24,7 @@ from ..common.web import Response, json_response
 from .attempt import read_attempt
 from .case import Case
 from .signature import KeyInside
-from .target import REPORT_TABLES, find_report, say_done, write_report
+from .target import REPORT_TABLES, find_report, is_taken, say_done, write_report
 
 __all__ = ["ENFORCEMENT_TABLES", "Gate"]
 
@@ -87,8 +87,10 @@ def _digest_of_proof(proof):
 class Gate:
     """``oracle`` sends one question to the Oracle, as ``Client.ask`` does.
 
-    ``problems`` says what keeps this program from doing its work. With any, nothing
-    is decided, because the decision could not be recorded.
+    ``observing`` looks later at what each decision has done. ``problems`` says what
+    keeps this program from doing its work. With any, nothing is decided, because the
+    decision could not be recorded. ``unexplained`` says whether the protected data
+    shows something that nobody has permitted. Then every action is refused.
     """
 
     def __init__(
@@ -100,7 +102,9 @@ class Gate:
         clock,
         keys,
         oracle,
+        observing,
         problems=lambda: [],
+        unexplained=lambda db: False,
         steady=steady,
     ):
         self._rules = rules
@@ -109,7 +113,9 @@ class Gate:
         self._clock = clock
         self._keys = keys
         self._oracle = oracle
+        self._observing = observing
         self._problems = problems
+        self._unexplained = unexplained
         self._steady = steady
         self._turns = Turns(_REQUESTS, seconds=_SECONDS)
         # What proofs rest on, until they end.
@@ -247,7 +253,7 @@ class Gate:
 
         A refusal counts even if the facts for it are older. It permits nothing.
         """
-        attempt = case.attempt
+        attempt, written = case.attempt, None
         with self._store.write() as db:
             if stops != self._stops_for(attempt.agent):
                 raise _TooOld
@@ -256,6 +262,8 @@ class Gate:
                 db, facts, now=reading.time, clock_healthy=reading.healthy
             )
             decision, reading = self._look_again(case, decision)
+            if decision.reason == VALID and (reason := self._hindered(db, attempt)):
+                decision = decision.refuse(reason)
             carrier = case.sign(
                 decision,
                 KeyInside(self._keys, db),
@@ -276,15 +284,24 @@ class Gate:
                         *(each * 1000 for each in (age, _FRESH_SECONDS, waited)),
                     )
                     raise _TooOld
-                write_report(
+                written = write_report(
                     db,
                     attempt,
                     replay_domain=self._rules.replay_domain,
                     at=reading.time,
                     decision_id=case.decision_id,
                 )
-            self._record(db, case, decision, carrier)
+            self._record(db, case, decision, carrier, written)
         return decision
+
+    def _hindered(self, db, attempt):
+        """Say why the protected data takes nothing now, or return None."""
+        if self._unexplained(db):
+            return "BYPASS_OPEN"
+        # This program would remember its own.
+        if is_taken(db, attempt.request_id, self._rules.replay_domain):
+            return "REPORT_EXISTS"
+        return None
 
     def _look_again(self, case, decision):
         """Return the decision as it is now, and what the clock says."""
@@ -314,7 +331,7 @@ class Gate:
         with self._store.write() as db:
             self._record(db, case, decision)
 
-    def _record(self, db, case, decision, carrier=None):
+    def _record(self, db, case, decision, carrier=None, written=None):
         account, action = decision.account, case.attempt.action
         record = new_record(
             _DECISION,
@@ -329,6 +346,7 @@ class Gate:
             content=self._content(case, decision, account, carrier),
         )
         self._put(db, record)
+        self._observing.decided(db, record, written=written)
         if decision.reason == _VETO:
             self._put(db, self._veto(record))
 

@@ -15,13 +15,13 @@ import rfc8785
 from kinetic_trust_library.v3.rule_repair import project_rule_repairs
 
 from ..common.documents import moment
+from ..common.entries import conflict
 from ..common.records import new_record, read_time
 from ..common.rules import ALGORITHM, digest
 from ..repair.statements import UNDECLARED, parties_of
 from .agents import Agents
 from .breaches import LONGEST_NAMES, MOST_AFFECTED
 from .costs import DECLARED
-from .entries import conflict
 
 __all__ = ["RULE_TABLES", "TIER", "BrokenRules"]
 

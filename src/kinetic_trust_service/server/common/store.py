@@ -39,6 +39,37 @@ class StoreRefused(Exception):
     """The database is damaged, in use, or not the one this program needs."""
 
 
+def _run(db, statements):
+    for statement in statements:
+        if callable(statement):
+            statement(db)
+        else:
+            db.execute(statement)
+
+
+def _form(db, tables):
+    """Return how these tables are made, with everything that belongs to them.
+
+    A trigger of any other table can change them as well, if it names them.
+    """
+    rows = db.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"
+    )
+    return [
+        (kind, name, table, sql and _words(sql, tables))
+        for kind, name, table, sql in rows
+        if table in tables
+        or (kind == "trigger" and any(each in sql.lower() for each in tables))
+    ]
+
+
+def _words(sql, tables):
+    """SQLite writes the name of a table in quotes if somebody has renamed it."""
+    for table in tables:
+        sql = sql.replace(f'"{table}"', table)
+    return sql.split()
+
+
 @contextmanager
 def _transaction(db, begin):
     db.execute(begin)
@@ -81,13 +112,17 @@ def _hold(path):
 class Store:
     """Open the file of ``owner`` and bring its tables up to date.
 
-    Each upgrade is a tuple of SQL statements. The file remembers how many it has,
-    so an upgrade never changes once a program has used it.
+    Each upgrade is a tuple of SQL statements, or of functions that take the
+    connection. The file remembers how many it has, so an upgrade never changes once a
+    program has used it.
     """
 
     def __init__(self, path, *, owner, upgrades):
         self.owner = owner
         self._path = Path(path)
+        self._upgrades = upgrades
+        # How tables are made in a new file, by their names.
+        self._forms = {}
         self._lock = Lock()
         check_private(self._path)
         self._held = _hold(self._path)
@@ -116,8 +151,7 @@ class Store:
         path = Path(path)
         write_private(path, b"")
         with closing(_connect(path, "rw")) as db, _transaction(db, "BEGIN IMMEDIATE"):
-            for statement in _BASE:
-                db.execute(statement)
+            _run(db, _BASE)
             db.execute("INSERT INTO owner VALUES (?)", (owner,))
         cls(path, owner=owner, upgrades=upgrades).close()
 
@@ -163,9 +197,20 @@ class Store:
         done = self._value("PRAGMA user_version")
         for number, statements in enumerate(upgrades[done:], done + 1):
             with _transaction(self._db, "BEGIN IMMEDIATE"):
-                for statement in statements:
-                    self._db.execute(statement)
+                _run(self._db, statements)
                 self._db.execute(f"PRAGMA user_version = {number}")
+
+    def is_altered(self, db, *tables):
+        """Say whether somebody else has changed how one of these tables is made.
+
+        What the rows hold is another question.
+        """
+        if tables not in self._forms:
+            with closing(sqlite3.connect(":memory:", isolation_level=None)) as new:
+                for statements in (_BASE, *self._upgrades):
+                    _run(new, statements)
+                self._forms[tables] = _form(new, tables)
+        return _form(db, tables) != self._forms[tables]
 
     @contextmanager
     def write(self, *, wait=True):

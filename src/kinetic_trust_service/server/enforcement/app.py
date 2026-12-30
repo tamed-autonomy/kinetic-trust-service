@@ -14,12 +14,20 @@ from ..common.program import SIGNING_TABLES, Program
 from ..common.refusal import Refusal
 from ..common.start import start
 from ..common.web import Response, Route, json_response
+from .bypasses import BYPASS_TABLES, Bypasses
 from .gate import ENFORCEMENT_TABLES, Gate
+from .observing import OBSERVING_TABLES, Observing
 
 __all__ = ["UPGRADES", "Enforcer", "main"]
 
-UPGRADES = (*SIGNING_TABLES, ENFORCEMENT_TABLES)
+UPGRADES = (
+    *SIGNING_TABLES,
+    ENFORCEMENT_TABLES,
+    (*OBSERVING_TABLES, *BYPASS_TABLES),
+)
 
+_READERS = frozenset({"operator", "auditor"})
+_OPERATOR = frozenset({"operator"})
 _ORACLE = frozenset({"oracle"})
 _AGENT = frozenset({"agent"})
 
@@ -36,19 +44,37 @@ class Enforcer:
             ask=ask,
             purposes=(GEOMETRY,),
         )
-        program = self.program
+        program, rules = self.program, self.program.declaration.rules
+        kept = program.declaration.body["records"]["kept"]["authorization_decision"]
+        shared = {"put": program.outbox.put, "clock": program.clock}
+        observing = Observing(rules, program.store, boundary=program.ktp_id, **shared)
+        self.bypasses = Bypasses(
+            *(rules, program.store),
+            boundary=program.ktp_id,
+            kept_days=kept["days"],
+            **shared,
+        )
         self.oracle = Link(partial(program.client, "oracle"))
         self.gate = Gate(
-            program.declaration.rules,
-            program.store,
-            put=program.outbox.put,
-            clock=program.clock,
+            *(rules, program.store),
+            **shared,
             keys=program.keys,
             oracle=self.oracle.ask,
-            problems=program.problems,
+            observing=observing,
+            # An attempt while something waits for its explanation has a record.
+            problems=partial(program.problems, besides=self.bypasses.problem),
+            unexplained=self.bypasses.is_open,
         )
-        program.tasks.append(self.oracle.hold)
+        program.outbox.watchers.append(observing.confirmed)
+        program.checks += [self.bypasses.altered, self.bypasses.problem]
+        program.jobs += [self.bypasses.look, self.bypasses.forget]
+        program.tasks += [
+            self.oracle.hold,
+            partial(self.bypasses.tell, self.oracle.ask),
+        ]
         self.routes = (
+            Route("GET", "/v1/bypasses", self._list_bypasses, callers=_READERS),
+            Route("POST", "/v1/bypasses/close", self._close, callers=_OPERATOR),
             Route("POST", "/v1/stops", self._stop, callers=_ORACLE),
             Route("GET", "/v1/requests/{request_id}", self._result, callers=_AGENT),
             # Every attempt has to be known, whatever its path looks like.
@@ -64,6 +90,22 @@ class Enforcer:
                 await self.gate.stop(agent)
                 return Response(204)
         raise Refusal(400, "BAD_REQUEST", "The body has exactly: event, agent_id")
+
+    async def _list_bypasses(self, request):
+        found = await asyncio.to_thread(self.bypasses.listed)
+        return json_response({"bypasses": found})
+
+    async def _close(self, request):
+        """Take the word of the operator for what a bypass was."""
+        body = request.members(number=int, reason=str)
+        await asyncio.to_thread(
+            partial(
+                self.bypasses.close,
+                *(body["number"], body["reason"]),
+                by=request.caller.ktp_id,
+            )
+        )
+        return json_response({"number": body["number"], "status": "closed"})
 
     async def _result(self, request):
         """Say that a request of this agent was done, whose answer may be lost."""

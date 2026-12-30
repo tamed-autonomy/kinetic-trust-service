@@ -2,9 +2,9 @@
 
 from contextlib import contextmanager
 
-from ..common.forms import DeclarationRefused
-from ..common.records import read_time
-from ..common.refusal import Refusal
+from .forms import DeclarationRefused
+from .records import read_time
+from .refusal import Refusal
 
 __all__ = ["bad", "check_moment", "checked", "conflict", "unknown", "unknown_agent"]
 

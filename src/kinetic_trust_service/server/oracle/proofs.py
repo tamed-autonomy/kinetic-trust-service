@@ -17,13 +17,13 @@ from kinetic_trust_library.v3.api import (
 
 from ..common.documents import read_object
 from ..common.dormancy import is_behind
+from ..common.entries import bad, unknown, unknown_agent
 from ..common.keys import KeyRefused
 from ..common.proof_check import PROOF, SIGNED_WITH
 from ..common.records import new_record, write_time
 from ..common.refusal import Refusal
 from ..common.rules import ALGORITHM, digest
 from ..common.sources import Roots, claims_of, digest_of, root_ends, root_outcomes
-from .entries import bad, unknown, unknown_agent
 from .registry import Registry
 from .tiers import required_tier
 

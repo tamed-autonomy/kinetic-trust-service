@@ -10,19 +10,20 @@ import rfc8785
 
 from kinetic_trust_service.server.common.client import CallFailed, Reply
 from kinetic_trust_service.server.common.geometry import GEOMETRY
-from kinetic_trust_service.server.common.keys import KEY_TABLES, Keys
-from kinetic_trust_service.server.common.outbox import OUTBOX_TABLES
+from kinetic_trust_service.server.common.keys import Keys
 from kinetic_trust_service.server.common.records import pack_record
 from kinetic_trust_service.server.common.refusal import Refusal
 from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.server.common.web import Request
-from kinetic_trust_service.server.enforcement.gate import ENFORCEMENT_TABLES, Gate
+from kinetic_trust_service.server.enforcement.app import UPGRADES
+from kinetic_trust_service.server.enforcement.bypasses import Bypasses
+from kinetic_trust_service.server.enforcement.gate import Gate
+from kinetic_trust_service.server.enforcement.observing import Observing
 
 from .issuing import IssuingCase
 from .zone import AGENT, REPORT, SECRET
 
 TEXT = {"text": "All programs are running."}
-UPGRADES = (KEY_TABLES, OUTBOX_TABLES, ENFORCEMENT_TABLES)
 EVIDENCE, FACTS = "evidence", "facts"
 
 
@@ -91,9 +92,17 @@ class EnforcingCase(IssuingCase):
             record=self.put,
         )
         self.pep_keys.make_missing()
+        shared = {"put": self.put, "clock": self.clock}
+        self.observing = Observing(
+            self.rules, self.pep_store, boundary=self.pep, **shared
+        )
+        self.bypasses = Bypasses(
+            self.rules, self.pep_store, boundary=self.pep, kept_days=30, **shared
+        )
         parts = {
-            "put": self.put,
-            "clock": self.clock,
+            **shared,
+            "observing": self.observing,
+            "unexplained": self.bypasses.is_open,
             "keys": self.pep_keys,
             "oracle": self.oracle.ask,
             "steady": lambda: self.steady,
