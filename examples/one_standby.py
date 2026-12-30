@@ -38,7 +38,7 @@ class Standby(Example):
 
     def change_programs(self, programs):
         first = programs["oracle"]
-        first["standby"] = {**first, "name": SECOND, "port": free_port()}
+        first["standby"] = {**first, "name": SECOND, "port": free_port(programs)}
 
     async def watch(self):
         """The sensors go on trying while no Oracle is in charge."""
@@ -111,7 +111,8 @@ class Standby(Example):
         say("The first Oracle comes back, and follows the other one now")
         await self.launch("oracle")
         await self.until_it_says(f"oracle-1 {READY}", "oracle", "show")
-        await self.until_it_says("It is in charge", "program", "status", "oracle")
+        # That one hears it a moment later than the operator.
+        await self.until_it_says(", and can take over", "program", "status", "oracle")
 
         say("An auditor reads what the Flight Recorder kept")
         await self.audit()

@@ -40,6 +40,17 @@ class Example(unittest.TestCase):
                 self.assertRegex(left, text)
             left = left[re.search(text, left).end() :]
 
+    def test_each_program_has_a_port_of_its_own(self):
+        """The system can offer one again as long as nobody uses it."""
+        module, offered = load_example(), iter([8443, 8445, 8447])
+        found = {"oracle": {"port": 8443}, "pep": {"port": 8445}}
+        with patch.object(
+            module.socket.socket,
+            "getsockname",
+            lambda free: ("127.0.0.1", next(offered)),
+        ):
+            self.assertEqual(module.free_port(found), 8447)
+
     def test_from_an_empty_directory_to_a_checked_record(self):
         self.says(
             "one_report.py",

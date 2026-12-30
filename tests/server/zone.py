@@ -130,6 +130,13 @@ def free_ports(count):
             found.close()
 
 
+def another_port(programs):
+    """Return a port for one more program. As long as the others do not run, the system
+    can offer one of theirs."""
+    theirs = {each["port"] for each in programs.values()}
+    return next(port for port in free_ports(len(theirs) + 1) if port not in theirs)
+
+
 async def no_more_threads():
     """Wait for a job that still runs when a program ends, as ``asyncio.run`` does.
 

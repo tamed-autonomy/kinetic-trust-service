@@ -16,6 +16,7 @@ import signal
 import socket
 import sys
 import tempfile
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -58,10 +59,16 @@ def now():
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def free_port():
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        return free.getsockname()[1]
+def free_port(programs):
+    """Return one that none of these programs has. As long as they do not run, the system
+    can offer one of theirs, so this asks for one more than there are."""
+    theirs = {each["port"] for each in programs.values()}
+    with ExitStack() as held:
+        asked = [held.enter_context(socket.socket()) for _ in range(len(theirs) + 1)]
+        for each in asked:
+            each.bind(("127.0.0.1", 0))
+        offered = [each.getsockname()[1] for each in asked]
+    return next(port for port in offered if port not in theirs)
 
 
 class Example:
@@ -129,7 +136,7 @@ class Example:
         await self.admin("zone", "create", self.zone, "--zone", ZONE)
         draft = json.loads(await self.admin("declaration", "draft", self.zone))
         for kind, address in draft["programs"].items():
-            address["port"] = free_port()
+            address["port"] = free_port(draft["programs"])
             if (place := self.second_place(kind)) is not None:
                 address["witness"] = str(place)
         draft["records"] |= {"owner": "Audit", "authority": "The data policy"}
