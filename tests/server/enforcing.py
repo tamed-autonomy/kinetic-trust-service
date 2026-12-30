@@ -21,8 +21,10 @@ from kinetic_trust_service.server.enforcement.app import UPGRADES
 from kinetic_trust_service.server.enforcement.bypasses import Bypasses
 from kinetic_trust_service.server.enforcement.gate import Gate
 from kinetic_trust_service.server.enforcement.observing import Observing
+from kinetic_trust_service.server.enforcement.questions import Questions
 
 from .issuing import IssuingCase
+from .oracle import OPERATOR, OTHER, crisis, registration
 from .zone import AGENT, REPORT, SECRET
 
 TEXT = {"text": "All programs are running."}
@@ -59,6 +61,11 @@ class Direct:
             reply = Reply(refusal.status, {}, rfc8785.dumps(error))
         self.after(what)
         return reply
+
+
+def caller_of(name, kind="agent"):
+    """Return who is at the other end of a connection."""
+    return SimpleNamespace(kind=kind, ktp_id=name, key_id=f"the key of {name}")
 
 
 class EnforcingCase(IssuingCase):
@@ -108,8 +115,10 @@ class EnforcingCase(IssuingCase):
         self.bypasses = Bypasses(
             self.rules, self.pep_store, boundary=self.pep, kept_days=30, **shared
         )
+        self.questions = self.make_questions(**shared)
         parts = {
             **shared,
+            "questions": self.questions,
             "daily": Daily(
                 self.pep_store, self.daily_actions, put=self.put, clock=self.clock
             ),
@@ -123,6 +132,10 @@ class EnforcingCase(IssuingCase):
         parts = {name: part for name, part in parts.items() if part is not None}
         self.gate = Gate(self.rules, self.pep_store, **parts)
 
+    def make_questions(self, **shared):
+        """Usually there are no supervisors."""
+        return Questions(self.rules, self.pep_store, supervisors=None, **shared)
+
     def request(self, **changes):
         """Return the request that the proof is for, with other members if wanted."""
         headers = {
@@ -130,7 +143,7 @@ class EnforcingCase(IssuingCase):
             "x-ktp-request-id": changes.get("request_id", "request-1"),
         }
         found = {
-            "caller": SimpleNamespace(kind="agent", ktp_id=AGENT),
+            "caller": caller_of(AGENT),
             "method": "PUT",
             "path": "/reports/2026",
             "parts": {},
@@ -142,6 +155,16 @@ class EnforcingCase(IssuingCase):
             **changes,
         }
         return Request(**found)
+
+    def register_other(self):
+        history = [crisis(number) for number in range(500)]
+        self.knowledge.agents.register(
+            registration(
+                agent_id=OTHER, lineage_id="lineage-2", resilience_history=history
+            ),
+            by=OPERATOR,
+        )
+        self.assess(agent_id=OTHER)
 
     def without(self, name, **changes):
         """Return the usual request without one of its headers."""
@@ -170,7 +193,8 @@ class EnforcingCase(IssuingCase):
         return [name for (name,) in self.select(query)]
 
     def reserved(self):
-        return [name for (name,) in self.select("SELECT request_id FROM reservations")]
+        names = self.select("SELECT request_id FROM reservations ORDER BY request_id")
+        return [name for (name,) in names]
 
     def sent(self):
         """Return what the Flight Recorder would get from the enforcement point."""

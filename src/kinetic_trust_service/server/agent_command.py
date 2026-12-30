@@ -1,17 +1,17 @@
 """``ktp-agent``: send one request as an agent, or ask what came of one."""
 
 import argparse
-import asyncio
 import sys
 import uuid
 from pathlib import Path
 
 from .agent import Agent, Refused, Unknown
-from .common.asking import asking_options, join_as
-from .common.client import CallFailed
-from .common.command import Mistake, passphrase_option, run_command
+from .common.asking import ask_as, asking_options
+from .common.command import Mistake, passphrase_option, plain, run_command
 from .common.documents import read_object
 from .common.files import read_public
+from .common.supervisors import SELF_CHECK
+from .supervise_command import answer_question, digest_option, show_question
 
 __all__ = ["main"]
 
@@ -20,39 +20,44 @@ _UNKNOWN = 3
 
 
 def _ask(options, question, *, code=1):
-    """Return the answer to ``question``, which gets the agent.
+    """Return the answer to ``question``, which gets the agent."""
 
-    ``code`` is what the command ends with if there is no answer or a refusal.
-    """
-    declaration, identity = join_as(options)
-
-    async def ask():
-        async with Agent(identity, declaration) as agent:
+    async def ask(agent):
+        try:
             return await question(agent)
+        except Unknown as error:
+            raise Mistake(str(error), _UNKNOWN) from None
+        except Refused as error:
+            if error.supervision is None:
+                raise
+            raise Mistake(str(error), code, _say_who(error)) from None
 
     try:
-        return asyncio.run(ask())
-    except Refused as error:
-        said = [str(error)]
-        if error.remedy is not None:
-            said.append(error.remedy)
-        if error.wait is not None:
-            said.append(f"Seconds to wait: {error.wait}")
-        raise Mistake("\n".join(said), code) from None
-    except Unknown as error:
-        raise Mistake(str(error), _UNKNOWN) from None
-    except CallFailed as error:
-        raise Mistake(str(error), code) from None
-    except ValueError as error:
-        raise Mistake(str(error)) from None
+        return ask_as(options, Agent, ask, code=code)
     except KeyboardInterrupt:
         raise Mistake("stopped before the answer came", _UNKNOWN) from None
 
 
+def _say_who(refused):
+    """Return the lines that say who has to agree, and what to do then."""
+    asked = refused.supervision
+    name = asked["request_id"]
+    if asked["level"] == SELF_CHECK:
+        what = (
+            f"The agent itself has to look at it again, until {asked['ends_at']}: "
+            f"ktp-agent show with {name}, and then ktp-agent confirm with that and "
+            "the digest that show prints."
+        )
+    else:
+        who = ", ".join(str(each) for each in asked["asked"])
+        what = f"Asked until {asked['ends_at']} about {name}: {who}"
+    return what, f"After that, send the same action again with --request-id {name}"
+
+
 def _tell(done):
     print(
-        f"{done.request_id} was done, by the decision {done.decision_id}: "
-        f"{done.operation}"
+        f"{plain(done.request_id)} was done, by the decision "
+        f"{plain(done.decision_id)}: {plain(done.operation)}"
     )
 
 
@@ -70,10 +75,29 @@ def _act(options):
         _ask(
             options,
             lambda agent: agent.act(
-                options.method, options.path, content, request_id=name
+                options.method,
+                options.path,
+                content,
+                request_id=name,
+                patience=options.wait,
             ),
         )
     )
+
+
+def _show(options):
+    show_question(options, Agent)
+
+
+def _confirm(options):
+    answer_question(options, Agent, favorable=True)
+
+
+def _seconds(text):
+    found = int(text)
+    if found < 0:
+        raise ValueError
+    return found
 
 
 def _result(options):
@@ -94,6 +118,8 @@ def main(arguments=None):
     for name, run, text in (
         ("act", _act, "Get a Trust Proof and ask for one declared action"),
         ("result", _result, "Ask whether an earlier request was done"),
+        ("show", _show, "Show a request that somebody has to agree to"),
+        ("confirm", _confirm, "Sign that the agent still wants a request"),
     ):
         found = commands.add_parser(
             name, help=text, description=text, parents=[passphrase_option()]
@@ -107,8 +133,17 @@ def main(arguments=None):
             found.add_argument(
                 "--request-id", help="a new name for this request, or one is made"
             )
+            found.add_argument(
+                "--wait",
+                type=_seconds,
+                default=0,
+                metavar="SECONDS",
+                help="so long at most if somebody has to agree first",
+            )
         else:
             found.add_argument("request_id", help="the name of the request")
+        if name == "confirm":
+            digest_option(found)
     return run_command(parser, arguments)
 
 

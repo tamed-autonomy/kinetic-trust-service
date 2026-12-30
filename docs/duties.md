@@ -69,14 +69,15 @@ own store of reports. The [server guide][server] has the details and the limits.
 | Record every decision | In a chain of its own program. A decision has a signature if it came as far as a Decision Geometry. The guide says which attempts leave no record. |
 | Keep each agent's history, and have it signed | What was done before the registration is the operator's word. After that the Oracle counts what the enforcement point has seen, with the stress that it measured itself, and signs an attestation for each act that earns something. The history is no signed chain that an agent can take along. |
 | Observe what was done | The enforcement point reads each report again and records what it found. It also looks for reports that no decision permitted, and then permits nothing more until that is explained. Nobody else checks it. |
+| Collect the statements of supervisors | The enforcement point asks the programs that the declaration names, and the agent itself. Each signs with the key of its certificate, and the record of the decision keeps that. Nobody checks that a supervisor is independent, or that it really looks. |
 | Name the checks that were not installed | `checks_not_installed` in each record |
 | Keep the newest record digest elsewhere | In part: each sender keeps its newest receipt and names it with the next record. There are no anchors in another system. |
 | Retain, query and erase records | As declared, with holds |
 | Breaches and their repair | An operator enters one, and orders its repair. Everybody signs on a computer of their own, and a verifier checks it. The record in the Flight Recorder closes the breach. The Oracle follows the tier of the zone, and enters by itself that the rules are broken if breaches recur. Nobody checks what a verifier says about their independence, except that they are no party and not the Oracle. The operator publishes the reproduction. |
 | Somebody accountable behind an agent | A person outside the zone signs an attestation, and can withdraw it without the operator. The judge whom the rules name decides whether it was false. Nobody checks that the person, the institution and what they can lose are real, except the operator who enters it. |
 
-**It does none of the rest**: people as requesters, statements of supervisors, sponsors
-and their bonds, encrypted evidence archives, review routes, hand-backs, single-use
+**It does none of the rest**: people as requesters or supervisors, sponsors and their
+bonds, encrypted evidence archives, review routes, hand-backs, single-use
 grants and leases, effect budgets, enclosures, federation, and work that takes time. It
 refuses what would need them, or its rules cannot say it.
 

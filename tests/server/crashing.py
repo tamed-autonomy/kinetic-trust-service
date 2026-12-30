@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import rfc8785
 
+from kinetic_trust_service.server.common.certificates import read_authority
 from kinetic_trust_service.server.common.client import Reply
 from kinetic_trust_service.server.common.daily import Daily
 from kinetic_trust_service.server.common.geometry import GEOMETRY
@@ -21,11 +22,13 @@ from kinetic_trust_service.server.common.keys import Keys
 from kinetic_trust_service.server.common.profiles import ZoneRules
 from kinetic_trust_service.server.common.records import pack_record
 from kinetic_trust_service.server.common.store import Store
+from kinetic_trust_service.server.common.supervisors import read_supervisors
 from kinetic_trust_service.server.common.web import Request
 from kinetic_trust_service.server.enforcement import case, gate
 from kinetic_trust_service.server.enforcement.acts import Acts
 from kinetic_trust_service.server.enforcement.app import UPGRADES
 from kinetic_trust_service.server.enforcement.observing import Observing
+from kinetic_trust_service.server.enforcement.questions import Questions
 
 from .zone import SECRET
 
@@ -90,7 +93,7 @@ def _main(file, wanted):
         clock=clock,
         record=put,
     )
-    acts = Acts(store)
+    acts, declared = Acts(store), given["supervision"]
     observing = Observing(
         rules, store, boundary=given["owner"], put=put, clock=clock, acts=acts
     )
@@ -101,13 +104,22 @@ def _main(file, wanted):
         clock=clock,
         keys=keys,
         oracle=ask,
+        questions=Questions(
+            rules,
+            store,
+            supervisors=declared and read_supervisors(declared, rules.zone),
+            put=put,
+            clock=clock,
+            authority=declared and read_authority(Path(given["authority"])),
+            revoked=lambda serial, at: False,
+        ),
         observing=observing,
         daily=Daily(store, 1000, put=put, clock=clock),
     )
     found._settle = _end_after("commit", wanted, found._settle)
     asked = given["request"]
     request = Request(
-        caller=SimpleNamespace(kind="agent", ktp_id=asked["agent"]),
+        caller=SimpleNamespace(**asked["caller"]),
         method=asked["method"],
         path=asked["path"],
         parts={},

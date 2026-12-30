@@ -18,7 +18,7 @@ from kinetic_trust_service.server.agent_command import main
 from kinetic_trust_service.server.common.files import write_private
 from kinetic_trust_service.server.common.client import CallFailed, Client, Reply
 from kinetic_trust_service.server.common.turns import Turns
-from kinetic_trust_service.server.enforcement import gate
+from kinetic_trust_service.server.enforcement import questions
 from kinetic_trust_service.server.enforcement.target import digests_for
 from kinetic_trust_service.server.common.declaration import (
     load_declaration,
@@ -59,13 +59,15 @@ class AgentCase(ActingCase):
         watching.start()
         self.addCleanup(watching.stop)
 
-    def join(self, kind="agent", **more):
+    def join(self, kind="agent", *, identity=None, **more):
         directory = self.zone.directory
         declaration = load_declaration(
             (directory / "declaration.json").read_bytes(),
             read_operator_key(directory)[0],
         )
-        agent = Agent(self.zone.issue(kind, "somebody", **more), declaration)
+        identity = identity or self.zone.issue(kind, "somebody", **more)
+        agent = Agent(identity, declaration)
+        agent.identity = identity
         self.addAsyncCleanup(agent.close)
         return agent
 
@@ -281,6 +283,20 @@ class Answers(unittest.TestCase):
                 found = self.refused(body, **{"retry-after": text})
                 self.assertEqual(found.wait, seconds)
 
+    def test_who_is_asked_under_no_name(self):
+        """The agent, or whoever reads that, would send the action with it."""
+        for name in ("request-1", "", "..", "a/b", "$(b)", "a\nb", 7):
+            asked = {"request_id": name, "level": "assisted", "asked": ["a"]}
+            asked["ends_at"] = "2027-01-15T08:05:00.000Z"
+            body = {
+                "error": "POLICY_VIOLATION",
+                "message": "No",
+                "details": {"remediation": "Ask", "supervision": asked},
+            }
+            with self.subTest(name=name):
+                found = self.refused(body).supervision
+                self.assertEqual(found, asked if name == "request-1" else None)
+
     def test_an_answer_without_a_code(self):
         for body in ({}, {"error": {"code": 5, "message": "x"}}, {"error": "x"}):
             with self.subTest(body=body):
@@ -313,7 +329,7 @@ class Refusing(AgentCase):
     async def test_no_result(self):
         """That is no answer to the question whether it was done."""
         await self.begin()
-        with patch.object(gate, "find_report", side_effect=OSError):
+        with patch.object(questions, "find_reports", side_effect=OSError):
             with self.assertRaises(Refused) as caught:
                 await self.agent.result("report-1")
         self.assertGreaterEqual(caught.exception.status, 500)
@@ -504,7 +520,16 @@ class Losing(AgentCase):
 
     async def test_a_result_that_says_nothing(self):
         await self.begin()
-        for raw in (b"<html>", b"{}", b'{"request_id": "report-1"}'):
+        good = {
+            **{"request_id": "report-1", "decision_id": "dr-1", "outcome": "written"},
+            **{"operation": REPORT, "parameters_digest": "a", "replay_domain": "b"},
+        }
+        for raw in (
+            *(b"<html>", b"{}", b'{"request_id": "report-1"}'),
+            json.dumps({**good, "decision_id": 1}).encode(),
+            json.dumps({**good, "operation": None}).encode(),
+            json.dumps({**good, "earlier_request_id": ["report-1"]}).encode(),
+        ):
 
             async def ask(*question, _raw=raw):
                 return Reply(200, {}, _raw)
@@ -647,7 +672,7 @@ class Commanding(AgentCase):
         await self.begin()
         with patch.object(Agent, "act", side_effect=Unknown("report-1", "no answer")):
             await self.assertSays(3, "not known whether report-1 was", *self.write)
-        with patch.object(gate, "find_report", side_effect=OSError):
+        with patch.object(questions, "find_reports", side_effect=OSError):
             await self.assertSays(3, "INTERNAL_ERROR", "result", "report-1")
         with patch.object(Agent, "result", side_effect=CallFailed("no answer")):
             await self.assertSays(3, "no answer", "result", "report-1")

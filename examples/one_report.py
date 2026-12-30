@@ -138,11 +138,16 @@ class Example:
         rules["actions"][WRITE]["assessment"]["specification"] = DIGEST
         self.change(rules)
         draft["people"] = await self.people()
+        draft["supervision"] |= self.supervision()
         file = self.write("declaration.json", draft)
         await self.admin("declaration", "sign", self.zone, file)
 
     def change(self, rules):
         """Change what the zone declares. This example leaves it as it is."""
+
+    def supervision(self):
+        """Return who has to agree to an action. Nobody has to here."""
+        return {}
 
     async def people(self):
         """Return the keys of those who sign something about agents. Here nobody does."""
@@ -302,10 +307,10 @@ class Example:
         )
         await self.ask("assessment", "enter", signed)
 
-    async def act(self, **more):
+    async def act(self, *others, **more):
         report = self.write("report.json", {"text": "All programs are running."})
         zone = (self.zone, "--as", self.home / "agent")
-        words = ("act", *zone, "PUT", "/reports/2026", report)
+        words = ("act", *zone, "PUT", "/reports/2026", report, *others)
         for left in reversed(range(_TRIES)):
             try:
                 print(await self.do(ACT, *words, **more), end="")

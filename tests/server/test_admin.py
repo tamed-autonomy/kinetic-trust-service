@@ -211,6 +211,10 @@ class Admin(Commands, unittest.TestCase):
         body = json.loads(draft.read_text())
         self.assertEqual((body["zone"], body["version"]), (ZONE, 1))
         self.assertEqual(body["people"], {})
+        # An agent can look at its own action again. Nobody supervises anything else.
+        supervision = body["supervision"]
+        self.assertEqual(supervision["open_seconds"], 300)
+        self.assertEqual((supervision["assisted"], supervision["regulated"]), ([], []))
         # Nobody but the operator can know these two.
         words = ("declaration", "sign", self.zone, draft)
         self.refused("who is responsible", *words, answers=(PASSPHRASE,))
@@ -235,12 +239,12 @@ class Admin(Commands, unittest.TestCase):
         self.do("declaration", "sign", self.zone, draft, answers=(PASSPHRASE,))
         again = json.loads(self.do("declaration", "draft", self.zone, answers=()))
         self.assertEqual(again, {**body, "version": 3})
-        # One from before there were people gets the place for them.
-        del body["people"]
+        # One from before there were people or supervisors gets the places for them.
+        nobody = {name: body.pop(name) for name in ("people", "supervision")}
         draft.write_text(json.dumps({**body, "version": 3}))
         self.do("declaration", "sign", self.zone, draft, answers=(PASSPHRASE,))
         again = json.loads(self.do("declaration", "draft", self.zone, answers=()))
-        self.assertEqual(again, {**body, "version": 4, "people": {}})
+        self.assertEqual(again, {**body, "version": 4, **nobody})
 
     def test_a_short_time_for_soul_vetoes_is_pointed_out(self):
         """KTP-AUDIT asks for seven years, unless the law says something else."""
@@ -513,6 +517,31 @@ class KeepingRecords(Commands, RecorderCase):
         self.assertIn("is not healthy", printed)
         self.assertIn("something is wrong", printed)
         self.assertIn("look here", printed)
+
+    async def test_nothing_that_a_screen_would_obey(self):
+        """An operator reads here what others wrote."""
+        strange = "\x1b[2J\r\u202e\nThere is no hold."
+        program = self.recorder.program
+        with (
+            patch.object(program, "problems", lambda: [strange]),
+            patch.object(program, "advice", [lambda: [strange]]),
+        ):
+            printed = await self.command(self.do, "program", "status", "recorder")
+        self.assertEqual(printed.count("\n"), 3)
+        self.assertEqual(printed.count("u001b[2J"), 2)
+        self.assertNotRegex(printed, "[\x1b\r\u202e]")
+        await self.command(
+            self.do, "hold", "place", "--start", self.day(-9), "--end", self.day(-1),
+            "--authority", "Court order 12", "--reason", "A dispute",
+            "--reviewer", "The head of audit",
+            "--review", self.day(30), "--until", self.day(90),
+        )  # fmt: skip
+        (hold,) = self.recorder.retention.holds()
+        holds = [{**hold, "hold_id": strange, "reason": strange}]
+        with patch.object(self.recorder.retention, "holds", lambda: holds):
+            printed = await self.command(self.do, "hold", "list")
+        self.assertEqual(printed.count("u001b[2J"), 2)
+        self.assertNotRegex(printed, "(?m)[\x1b\r\u202e]|^There")
 
 
 if __name__ == "__main__":

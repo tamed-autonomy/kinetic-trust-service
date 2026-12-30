@@ -1,31 +1,48 @@
 """Whether the enforcement point signed what its records say.
 
 The chain shows that a record is as it came. A signature shows who evaluated the
-decision in it. The key for that also stands in the chain, in a record of the same
-program from before the decision. So a signature can be checked long after the
-program has forgotten the key.
+decision in it, and with those of the supervisors, who agreed to it. The key for that
+also stands in the chain, in a record of the same program from before the decision. So a
+signature can be checked long after the program has forgotten the key.
 """
 
 import json
 import logging
+import re
 from base64 import urlsafe_b64decode
 from dataclasses import dataclass
 
 import rfc8785
 from kinetic_trust_library.v3.api import verify_archived_carrier
+from kinetic_trust_library.v3.supervision_evidence import SUPERVISION_KINDS
 
+from ..common.certificates import describe_authority
 from ..common.geometry import GEOMETRY, geometry_keys
 from ..common.keys import Key
 from ..common.proof_check import SIGNED_WITH
 from ..common.records import read_time
 from ..common.rules import ALGORITHM
 from ..common.sources import digest_of
+from ..common.supervisors import LONGEST_OPEN, SELF_CHECK, read_statement
 
 __all__ = ["ANNOUNCED", "SignatureReport", "Signatures", "still_needed"]
 
 _LOG = logging.getLogger("kinetic_trust_service.server")
 # The members of a public key, each a text, as programs announce it.
 _KEY = dict.fromkeys(("alg", "kty", "crv", "x", "y"), str)
+# What an action can need before it is done, the least first.
+_LEVELS = ("stable", *SUPERVISION_KINDS)
+# What all statements about one action have in common, besides its agent.
+_BOUND = "cnf_jkt", "operation_digest", "grant_digest", "topology_epoch"
+# Everything that a statement says, as the enforcement point takes it.
+_STATEMENT = {
+    **dict.fromkeys(("kind", "participant_id", "level", "zone_id", "jti"), str),
+    **dict.fromkeys(("actor", "cnf_jkt", "operation_digest", "grant_digest"), str),
+    **dict.fromkeys(("iat", "exp", "topology_epoch"), int),
+    "favorable": bool,
+}
+_WORD = re.compile(r"\S+")
+_DIGEST = re.compile("sha256:[0-9a-f]{64}")
 # What a program said about itself, the oldest first.
 ANNOUNCED = """
     SELECT position, content_hash, salt, raw FROM chain JOIN contents USING (position)
@@ -74,7 +91,75 @@ def _permitted(record):
     )
 
 
-def _flaw(signed, record):
+def _is_statement(said):
+    """Tell whether everything is there that a statement has to say, in its form."""
+    return (
+        {name: type(value) for name, value in said.items()} == _STATEMENT
+        and all(_WORD.fullmatch(said[name]) for name in ("jti", "cnf_jkt"))
+        and _DIGEST.fullmatch(said["grant_digest"]) is not None
+        and min(said["iat"], said["topology_epoch"]) >= 0
+        and said["exp"] - said["iat"] <= LONGEST_OPEN
+    )
+
+
+def _is_agreed(record, body, authority):
+    """Tell whether everybody has signed for this action whom the record names.
+
+    Nobody can see here whether they were the right ones. The declaration of that time
+    says so. The chain does not show either whether a certificate was revoked by then,
+    and what exactly the action was. It has only the digest that each of them signed.
+    """
+    content, level = record["content"], record["supervision"]
+    agreement = content["agreement"]
+    if not agreement or (agreement["request_id"], agreement["level"]) != (
+        *(content["request_id"], level),
+    ):
+        return False
+    # The signed part is as old as the proof. What people said about the action counted
+    # when the enforcement point looked at everything again.
+    at = content["live_reading"]["evaluated_at"]
+    if not body["evaluated_at"] <= at <= read_time(record["timestamp"]) // 1000:
+        return False
+    alone = level == SELF_CHECK
+    if alone and agreement["asked"] != [body["actor"]]:
+        return False
+    zone, _ = describe_authority(authority)
+    keys, bound = set(), set()
+    for name, each in zip(agreement["asked"], agreement["statements"], strict=True):
+        found = read_statement(
+            each["statement"],
+            authority=authority,
+            zone=zone,
+            at=at,
+            revoked=lambda serial, at: False,
+        )
+        said = json.loads(found.payload)
+        expected = {
+            "kind": SUPERVISION_KINDS[level],
+            "level": level,
+            "zone_id": zone,
+            "actor": body["actor"],
+            "participant_id": name,
+            "operation_digest": agreement["operation_digest"],
+        }
+        if (
+            not _is_statement(said)
+            or {member: said[member] for member in expected} != expected
+            or said["favorable"] is not True
+            or found.signer.ktp_id != name
+            or found.signer.kind != ("agent" if alone else "supervisor")
+            or not said["iat"] <= at < said["exp"]
+        ):
+            return False
+        keys.add(found.signer.key_id)
+        bound.add(tuple(said[member] for member in _BOUND))
+    if len(bound) != 1 or len(keys) != len(agreement["asked"]):
+        return False
+    ((agent_key, *_),) = bound
+    return (agent_key in keys) == alone
+
+
+def _flaw(signed, record, authority):
     """Say how the rest of a record differs from the signed part, or return None."""
     body = json.loads(signed)["geometry"]
     if (
@@ -83,9 +168,18 @@ def _flaw(signed, record):
         or body["association"]["proof_jti"] != record["content"].get("proof_id")
     ):
         return "it belongs to another decision"
-    if _permitted(record) and body["result"]["supervision"] != "stable":
+    if not _permitted(record):
+        return None
+    level, needed = record["supervision"], body["result"]["supervision"]
+    if not {level, needed} <= set(_LEVELS) or _LEVELS.index(level) < _LEVELS.index(
+        needed
+    ):
         return "it does not permit this"
-    return None
+    try:
+        agreed = level == "stable" or _is_agreed(record, body, authority)
+    except (LookupError, TypeError, ValueError):
+        agreed = False
+    return None if agreed else "nobody can see who agreed"
 
 
 def _read_key(content):
@@ -106,10 +200,12 @@ def _read_key(content):
 
 
 class Signatures:
-    """Checks the records of the chain ``db``, one after the other."""
+    """Checks the records of the chain ``db``, one after the other. ``authority`` issues
+    the certificates of the zone."""
 
-    def __init__(self, db):
+    def __init__(self, db, authority=None):
         self._db = db
+        self._authority = authority
         # For each program its keys by name, with the records between which each signed.
         self._keys = {}
         self._checked = self._unchecked = self._unsigned = 0
@@ -164,7 +260,7 @@ class Signatures:
                 self._unchecked += 1
             else:
                 self._note(position, result.reason)
-        elif flaw := _flaw(result.canonical_payload_bytes, record):
+        elif flaw := _flaw(result.canonical_payload_bytes, record, self._authority):
             self._note(position, flaw)
         else:
             self._checked += 1

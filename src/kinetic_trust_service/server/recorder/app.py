@@ -95,6 +95,7 @@ class Recorder:
                 self.program.store,
                 owner=self.program.ktp_id,
                 now=self.program.clock.milliseconds,
+                authority=self.program.identity.authority,
             )
             self.retention = Retention(
                 self.program.store,

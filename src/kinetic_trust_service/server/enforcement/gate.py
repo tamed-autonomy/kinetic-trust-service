@@ -25,7 +25,7 @@ from ..common.turns import Turns
 from ..common.web import Response, json_response
 from .attempt import read_attempt
 from .case import Case
-from .target import REPORT_TABLES, find_report, is_taken, say_done, write_report
+from .target import REPORT_TABLES, is_taken, say_done, write_report
 
 __all__ = ["ENFORCEMENT_TABLES", "Gate"]
 
@@ -88,7 +88,8 @@ def _digest_of_proof(proof):
 class Gate:
     """``oracle`` sends one question to the Oracle, as ``Client.ask`` does.
 
-    ``observing`` looks later at what each decision has done. ``daily`` limits how many
+    ``questions`` asks supervisors, if an action needs them. ``observing`` looks later
+    at what each decision has done. ``daily`` limits how many
     decisions about one agent are recorded in a day. ``problems`` says what
     keeps this program from doing its work. With any, nothing is decided, because the
     decision could not be recorded. ``unexplained`` says whether the protected data
@@ -104,6 +105,7 @@ class Gate:
         clock,
         keys,
         oracle,
+        questions,
         observing,
         daily,
         problems=lambda: [],
@@ -116,6 +118,7 @@ class Gate:
         self._clock = clock
         self._keys = keys
         self._oracle = oracle
+        self._questions = questions
         self._observing = observing
         self._daily = daily
         self._problems = problems
@@ -145,7 +148,8 @@ class Gate:
     async def enforce(self, request):
         """Answer a request for an action. Do the action only if it is permitted."""
         attempt = read_attempt(self._rules, request)
-        case = Case(self._rules, attempt, decision_id=new_name(_DECISION))
+        name = new_name(_DECISION)
+        case = Case(self._rules, attempt, decision_id=name, questions=self._questions)
         async with self._turns.take(attempt.agent):
             if await asyncio.to_thread(self._problems):
                 raise Refusal(503, "UNAVAILABLE", "No action can be decided now")
@@ -154,7 +158,9 @@ class Gate:
         if case.refusal is not None:
             raise case.refusal
         if decision.reason != VALID:
-            status, headers, body = refusal_reply(decision, case.request_bytes)
+            status, headers, body = refusal_reply(
+                decision, case.request_bytes, asked=case.asked
+            )
             return Response(status, body, headers=headers)
         return json_response(
             say_done(
@@ -168,8 +174,7 @@ class Gate:
 
     def result(self, agent, request_id):
         """Return the answer to an earlier request again, or None if it was not done."""
-        with self._store.read() as db:
-            return find_report(db, agent=agent, request_id=request_id)
+        return self._questions.result(agent, request_id)
 
     async def _decide(self, case):
         """Return the decision, which is recorded, and done if it permits that."""
@@ -263,9 +268,7 @@ class Gate:
             if stops != self._stops_for(attempt.agent):
                 raise _TooOld
             reading = self._clock.read()
-            decision = case.decide(
-                db, facts, now=reading.time, clock_healthy=reading.healthy
-            )
+            decision = self._evaluate(db, case, facts, reading)
             decision, reading = self._look_again(case, decision)
             if decision.reason == VALID and (reason := self._hindered(db, attempt)):
                 decision = decision.refuse(reason)
@@ -296,8 +299,23 @@ class Gate:
                     at=reading.time,
                     decision_id=case.decision_id,
                 )
+                self._questions.note_done(db, case.operation)
+            case.supervise(db, decision)
             self._record(db, case, decision, carrier, written)
         return decision
+
+    def _evaluate(self, db, case, facts, reading):
+        """Let Library decide, unless somebody has to answer first. The name of the
+        request is not used up as long as that is so."""
+        attempt = case.attempt
+        case.question = found = self._questions.find(
+            db, attempt.request_id, agent=attempt.agent
+        )
+        if found is not None and self._questions.waits_for(
+            found, case.operation, case.bond
+        ):
+            return case.refuse("SUPERVISION_PENDING")
+        return case.decide(db, facts, now=reading.time, clock_healthy=reading.healthy)
 
     def _hindered(self, db, attempt):
         """Say why the protected data takes nothing now, or return None."""
@@ -415,4 +433,6 @@ class Gate:
             "facts_taken_at": facts and facts["taken_at"],
             "evidence": evidence,
             "readiness": facts and facts["readiness"],
+            "question": case.asked,
+            "agreement": case.agreement,
         }

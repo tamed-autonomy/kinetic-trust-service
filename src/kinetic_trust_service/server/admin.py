@@ -18,7 +18,14 @@ from .common.certificates import (
     describe_authority,
     read_authority,
 )
-from .common.command import Mistake, ask_passphrase, passphrase_option, run_command
+from .common.command import (
+    Mistake,
+    ask_passphrase,
+    passphrase_option,
+    plain,
+    printable,
+    run_command,
+)
 from .common.declaration import (
     RECORDS,
     create_operator_key,
@@ -41,6 +48,12 @@ from .oracle.commands import add_commands
 __all__ = ["main"]
 
 _SEVEN_YEARS = 2557  # days, with two leap days
+# An agent can look at its own action again, and nobody else is asked.
+_NOBODY = {
+    "open_seconds": 300,
+    **{"scope": "", "authority": "", "conflicts": ""},
+    **{"assisted": [], "regulated": []},
+}
 # Programs that delete by the date, and where each of them hears it.
 _DATES = {"oracle": "/v1/date", "recorder": "/v1/flight-recorder/date"}
 
@@ -78,7 +91,12 @@ def _declaration_draft(options):
     zone, authority = _authority(options)
     current = current_declaration(options.directory)
     if current is not None:
-        body = {"people": {}, **current.body, "version": current.version + 1}
+        body = {
+            "people": {},
+            "supervision": _NOBODY,
+            **current.body,
+            "version": current.version + 1,
+        }
         if body["rules"]["software"] != SOFTWARE:
             body["rules"]["software"] = SOFTWARE
             body["rules"]["version"] += 1
@@ -104,6 +122,7 @@ def _declaration_draft(options):
             "records": RECORDS,
             "replay_domain": 1,
             "people": {},
+            "supervision": _NOBODY,
             "rules": RULES,
         }
     print(json.dumps(body, indent=2))
@@ -190,7 +209,10 @@ def _clock_reset(options):
 
 def _key_list(options):
     for key in ask_program(options, "GET", "/v1/keys")["keys"]:
-        print(f"{key['key_id']}  until {key['valid_until']}  {key['status']}")
+        print(
+            f"{plain(key['key_id'])}  until {plain(key['valid_until'])}  "
+            f"{plain(key['status'])}"
+        )
 
 
 def _key_rotate(options):
@@ -226,10 +248,10 @@ def _hold_list(options):
     if not holds:
         print("There is no hold.")
     for hold in holds:
-        print(hold["hold_id"])
+        print(plain(hold["hold_id"]))
         for name, value in hold.items():
             if name != "hold_id" and value is not None:
-                print(f"  {name}: {value}")
+                print(f"  {plain(name)}: {plain(value)}")
 
 
 def _hold_end(options):
@@ -249,9 +271,9 @@ def _program_status(options):
     state = "is not healthy" if found["problems"] else "is healthy"
     print(f"{found['component_id']} {state}.")
     for problem in found["problems"]:
-        print(f"  problem: {problem}")
+        print(printable(f"  problem: {problem}"))
     for warning in found["warnings"]:
-        print(f"  look at: {warning}")
+        print(printable(f"  look at: {warning}"))
 
 
 def _parser():

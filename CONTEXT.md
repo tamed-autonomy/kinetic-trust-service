@@ -33,9 +33,8 @@ and the trusted invocation evidence that the product supplies.
 and a Flight Recorder as separate programs on one computer, with commands for the
 operator, the assessor and the agent. They are a product in the sense above, built on
 the same Library. They are unfinished, and protect only a small store of reports. Among
-other things, they cannot reconcile a breach, check a root outside the zone, hold a
-sponsor's bond, collect a supervisor's signature, stop work that has begun, or run a
-second Oracle. See the
+other things, they cannot hold a sponsor's bond, give a person the role of a supervisor, stop
+work that has begun, or run a second Oracle. See the
 [server guide](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/server.md).
 
 **Local adapters**: `kinetic_trust_service.v3.local`, an offline simulation of a

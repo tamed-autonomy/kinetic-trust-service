@@ -19,6 +19,7 @@ from .acts import ACT_TABLES, Acts
 from .bypasses import BYPASS_TABLES, Bypasses
 from .gate import ENFORCEMENT_TABLES, Gate
 from .observing import OBSERVING_TABLES, Observing
+from .questions import QUESTION_TABLES, Questions
 
 __all__ = ["UPGRADES", "Enforcer", "main"]
 
@@ -28,12 +29,17 @@ UPGRADES = (
     (*OBSERVING_TABLES, *BYPASS_TABLES),
     ACT_TABLES,
     DAILY_TABLES,
+    QUESTION_TABLES,
 )
 
 _READERS = frozenset({"operator", "auditor"})
 _OPERATOR = frozenset({"operator"})
 _ORACLE = frozenset({"oracle"})
 _AGENT = frozenset({"agent"})
+# An agent sees its own questions, and answers one if it has to look at itself again.
+_ASKED = frozenset({"supervisor", "agent"})
+
+_QUESTION = "/v1/questions/{request_id}"
 
 
 class Enforcer:
@@ -65,12 +71,20 @@ class Enforcer:
             *(program.store, program.declaration.daily_requests),
             **shared,
         )
+        self.questions = Questions(
+            *(rules, program.store),
+            supervisors=program.declaration.supervisors,
+            authority=program.identity.authority,
+            revoked=program.revocations.contains,
+            **shared,
+        )
         self.oracle = Link(partial(program.client, "oracle"))
         self.gate = Gate(
             *(rules, program.store),
             **shared,
             keys=program.keys,
             oracle=self.oracle.ask,
+            questions=self.questions,
             observing=observing,
             daily=daily,
             # An attempt while something waits for its explanation has a record.
@@ -81,6 +95,7 @@ class Enforcer:
         program.checks += [self.bypasses.altered, self.bypasses.problem]
         program.advice += [acts.warnings, daily.warnings]
         program.jobs += [self.bypasses.look, self.bypasses.forget, daily.close]
+        program.jobs.append(self.questions.tidy)
         program.tasks += [
             self.oracle.hold,
             partial(self.bypasses.tell, self.oracle.ask),
@@ -91,6 +106,9 @@ class Enforcer:
             Route("POST", "/v1/bypasses/close", self._close, callers=_OPERATOR),
             Route("POST", "/v1/stops", self._stop, callers=_ORACLE),
             Route("GET", "/v1/requests/{request_id}", self._result, callers=_AGENT),
+            Route("GET", "/v1/questions", self._list_questions, callers=_ASKED),
+            Route("GET", _QUESTION, self._show_question, callers=_ASKED),
+            Route("POST", f"{_QUESTION}/statement", self._answer, callers=_ASKED),
             # Every attempt has to be known, whatever its path looks like.
             Route("*", "*", self.gate.enforce, malformed=True),
         )
@@ -120,6 +138,25 @@ class Enforcer:
             )
         )
         return json_response({"number": body["number"], "status": "closed"})
+
+    async def _list_questions(self, request):
+        found = await asyncio.to_thread(self.questions.listed, request.caller)
+        return json_response({"questions": found})
+
+    async def _show_question(self, request):
+        """Return everything that somebody needs to know before they agree."""
+        name = request.parts["request_id"]
+        return json_response(
+            await asyncio.to_thread(self.questions.shown, request.caller, name)
+        )
+
+    async def _answer(self, request):
+        """Take what the caller has signed about one exact action."""
+        body, name = request.members(statement=str), request.parts["request_id"]
+        await asyncio.to_thread(
+            self.questions.answer, request.caller, name, body["statement"]
+        )
+        return Response(204)
 
     async def _result(self, request):
         """Say that a request of this agent was done, whose answer may be lost."""

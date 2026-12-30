@@ -22,8 +22,9 @@ except ImportError as error:
 
 from .certificates import CertificateRefused, RevocationsUnavailable, read_caller
 from .documents import read_object
+from .names import is_request_id
 
-__all__ = ["CallFailed", "Client", "Link", "Reply"]
+__all__ = ["CallFailed", "Client", "Link", "Refused", "Reply"]
 
 _LOG = logging.getLogger(__name__)
 
@@ -54,6 +55,48 @@ class Reply:
             case {"error": {"code": str(code)}}:
                 return code
         raise CallFailed(f"the answer {self.status} has no code")
+
+
+class Refused(Exception):
+    """A program of the zone says no.
+
+    That is what was decided. Only an observation says what was done.
+
+    ``remedy`` says what to do about it, and ``wait`` how many seconds to stay away.
+    ``supervision`` says who has to agree first, with ``level``, ``asked``, ``ends_at``
+    and the ``request_id`` with which to send the action again. Each can be None.
+    """
+
+    def __init__(self, server, reply):
+        body = reply.json()
+        match body:
+            # The form of KTP-TRANSPORT, and that of KTP-ENFORCE.
+            case {"error": {"code": str(code), "message": str(text)}}:
+                self.remedy = None
+            case {
+                "error": str(code),
+                "message": str(text),
+                "details": {"remediation": str(remedy)},
+            }:
+                self.remedy = remedy
+            case _:
+                raise CallFailed(f"{server}: the answer {reply.status} has no code")
+        super().__init__(f"{server} refuses: {code}: {text}")
+        match body.get("details"):
+            case {
+                "supervision": {
+                    "request_id": str(name),
+                    "level": str(),
+                    "ends_at": str(),
+                    "asked": [*_],
+                } as asked
+            } if is_request_id(name):
+                self.supervision = asked
+            case _:
+                self.supervision = None
+        self.status, self.code = reply.status, code
+        wait = reply.headers.get("retry-after", "")
+        self.wait = int(wait) if wait.isdecimal() else None
 
 
 class _Stream(httpcore.AsyncNetworkStream):

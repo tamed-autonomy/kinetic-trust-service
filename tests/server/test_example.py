@@ -83,6 +83,21 @@ class Example(unittest.TestCase):
             r"Everything is stopped",
         )
 
+    def test_from_a_question_to_an_agreement(self):
+        self.says(
+            "one_agreement.py",
+            r"needs somebody who agrees",
+            r"about (request-\S+): supervisor:zone:example:supervisor-1",
+            r"request-\S+  until \S+Z  assisted  agent:",
+            r"PUT /reports/2026",
+            r'"text": "All programs are running."',
+            r"supervisor:zone:example:supervisor-1 has not answered",
+            r"supervisor:zone:example:supervisor-1 agreed to request-",
+            r"request-[0-9a-f-]+ was done, by the decision dr-",
+            r"verified: True",
+            r"Everything is stopped",
+        )
+
     def act(self, *results):
         """Act while the commands have these results. Return how often it asked."""
         module = load_example()

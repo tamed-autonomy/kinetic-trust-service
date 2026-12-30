@@ -34,15 +34,17 @@ from .enforcing import (
     GEOMETRY,
     TEXT,
     EnforcingCase,
+    caller_of,
     geometry_of,
     silent,
 )
-from .oracle import OPERATOR, OTHER, crisis, digest, registration
+from .oracle import OPERATOR, OTHER, digest
 from .test_oracle_measuring import CRISIS
 from .test_rules import changed
 from .zone import AGENT, REPORT, ranged_rules, zone_rules
 
 INVALID = 401, "INVALID_TRUST_PROOF"
+_CALLER = "kind", "ktp_id", "key_id"
 POLICY = 403, "POLICY_VIOLATION"
 SILENT = 503, "ORACLE_UNAVAILABLE"
 MALFORMED = "REQUEST_MALFORMED", 400, "BAD_REQUEST"
@@ -244,7 +246,7 @@ class Asking(EnforcingCase):
             {"path": "/none"},
             {"method": "DELETE", "body": b""},
             {"body": b"[]"},
-            {"caller": SimpleNamespace(kind="operator", ktp_id=OPERATOR)},
+            {"caller": caller_of(OPERATOR, "operator")},
         ):
             with self.subTest(changes=changes):
                 request = self.without("x-trust-proof", **changes)
@@ -256,7 +258,7 @@ class Asking(EnforcingCase):
         for kind in sorted(KINDS - {"agent"}):
             with self.subTest(kind=kind):
                 name = f"{kind}:zone:test:somebody"
-                caller = SimpleNamespace(kind=kind, ktp_id=name)
+                caller = caller_of(name, kind)
                 _, record = self.denied("CALLER_NOT_AGENT", *POLICY, caller=caller)
                 self.assertEqual(record["agent_id"], name)
         self.assertEqual(self.oracle.asked, [])
@@ -320,7 +322,7 @@ class Asking(EnforcingCase):
             *("PROOF_MISSING", 401, "MISSING_TRUST_PROOF"),
             self.without("x-trust-proof", **more),
         )
-        operator = SimpleNamespace(kind="operator", ktp_id=OPERATOR)
+        operator = caller_of(OPERATOR, "operator")
         self.denied("CALLER_NOT_AGENT", *POLICY, caller=operator, **more)
         self.assertEqual(self.oracle.asked, [])
 
@@ -387,7 +389,7 @@ class Proving(EnforcingCase):
         self.refused_proof("TP_SIGNATURE", self.with_proof(proof))
 
     def test_the_proof_of_another_agent(self):
-        caller = SimpleNamespace(kind="agent", ktp_id=OTHER)
+        caller = caller_of(OTHER)
         self.refused_proof("TP_INVARIANT", self.request(caller=caller))
 
     def test_a_proof_that_has_ended(self):
@@ -647,18 +649,8 @@ class Repeating(EnforcingCase):
         self.register_other()
         self.send()
         self.proof = self.issue(OTHER)
-        caller = SimpleNamespace(kind="agent", ktp_id=OTHER)
+        caller = caller_of(OTHER)
         self.denied("RB_COLLISION", *POLICY, caller=caller)
-
-    def register_other(self):
-        history = [crisis(number) for number in range(500)]
-        self.knowledge.agents.register(
-            registration(
-                agent_id=OTHER, lineage_id="lineage-2", resilience_history=history
-            ),
-            by=OPERATOR,
-        )
-        self.assess(agent_id=OTHER)
 
     def test_one_name_for_two_proofs(self):
         """One of them is a forgery, and nobody can tell which."""
@@ -996,47 +988,60 @@ class Declaring(EnforcingCase):
     def test_what_a_permission_requires(self):
         """Library permits it, and this program could not keep to the limits."""
         found = Case(
-            self.rules, read_attempt(self.rules, self.request()), decision_id=""
+            *(self.rules, read_attempt(self.rules, self.request())),
+            decision_id="",
+            questions=self.questions,
         )
         known = {"magnitude": "max_bytes", "max": 1000}
-        for supervision, ceilings, reason in (
-            ("stable", [known], None),
-            ("assisted", [known], "SUPERVISION_UNAVAILABLE"),
-            ("stable", [], "CONSTRAINTS_UNSUPPORTED"),
+        unsupervised = "SUPERVISION_UNAVAILABLE"
+
+        def agreed(level, satisfied=True):
+            return SimpleNamespace(level=level, satisfied=satisfied)
+
+        for supervision, evidence, ceilings, reason in (
+            ("stable", None, [known], None),
+            ("assisted", agreed("assisted"), [known], None),
+            ("assisted", None, [known], unsupervised),
+            ("assisted", agreed("assisted", False), [known], unsupervised),
+            ("regulated", agreed("assisted"), [known], unsupervised),
+            ("stable", None, [], "CONSTRAINTS_UNSUPPORTED"),
             (
-                "stable",
-                [known, {"magnitude": "rate", "max": 1}],
+                *("stable", None, [known, {"magnitude": "rate", "max": 1}]),
                 "CONSTRAINTS_UNSUPPORTED",
             ),
-            ("stable", [{**known, "max": 1}], "CONSTRAINTS_EXCEEDED"),
+            ("stable", None, [{**known, "max": 1}], "CONSTRAINTS_EXCEEDED"),
         ):
             with self.subTest(supervision=supervision, ceilings=ceilings):
                 decision = SimpleNamespace(
                     supervision=supervision,
+                    supervision_evidence=evidence,
                     tightened_constraints_bytes=rfc8785.dumps({"ceilings": ceilings}),
                 )
                 self.assertEqual(found._unmet(decision), reason)
 
 
-class Ending(EnforcingCase):
+class EndingCase(EnforcingCase):
     """The program ends in the middle of a request, as if somebody had killed it."""
 
-    def end_after(self, moment):
+    def end_after(self, moment, request=None, **supervised):
         self.start()
+        request = request or self.request()
         path = f"/v1/trust-proofs/{self.proof['proof_id']}/evidence"
         answers = {
             "evidence": asyncio.run(self.oracle.ask("GET", path)).json(),
-            "facts": self.ask(self.proof),
+            "facts": self.ask(self.proof, request_id=request.request_id),
         }
-        request = self.request()
+        caller = {name: getattr(request.caller, name) for name in _CALLER}
         given = {
             **answers,
+            "supervision": None,
+            **supervised,
             "now": self.now // 1000,
             "store": str(self.pep_path),
             "owner": self.pep,
             "rules": self.rules_body,
             "request": {
-                "agent": AGENT,
+                "caller": caller,
                 "method": request.method,
                 "path": request.path,
                 "headers": request.headers,
@@ -1056,6 +1061,8 @@ class Ending(EnforcingCase):
         self.assertEqual(done.returncode, ENDED, done.stderr.decode())
         self.start()
 
+
+class Ending(EndingCase):
     def test_all_that_belongs_together_is_there_or_nothing(self):
         for moment, is_done in MOMENTS.items():
             with self.subTest(moment=moment):
@@ -1101,6 +1108,7 @@ class Signing(EnforcingCase):
             self.rules,
             read_attempt(self.rules, self.request(request_id=content["request_id"])),
             decision_id=record["record_id"],
+            questions=self.questions,
         )
         now = self.now // 1000
         self.assertIsNone(case.prepare(behind, now=now, clock_healthy=True))
@@ -1331,7 +1339,7 @@ class Together(EnforcingCase):
         self.assertEqual(self.written(), ["request-1"])
 
     def test_two_agents_do_not_get_in_each_others_way(self):
-        caller = SimpleNamespace(kind="agent", ktp_id=OTHER)
+        caller = caller_of(OTHER)
         first, second = self.at_once(self.request(), self.request(caller=caller))
         # The other one has no proof of its own, and hears that.
         self.assertEqual((first.status, second.status), (200, 401))

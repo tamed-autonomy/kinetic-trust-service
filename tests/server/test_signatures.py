@@ -4,6 +4,9 @@ import json
 import unittest
 import unittest.mock
 from base64 import urlsafe_b64decode, urlsafe_b64encode
+from dataclasses import replace
+from datetime import UTC, datetime
+from unittest.mock import patch
 
 import rfc8785
 
@@ -15,6 +18,10 @@ from kinetic_trust_service.server.common.records import (
     write_time,
 )
 from kinetic_trust_service.server.common.store import Store
+from kinetic_trust_service.server.common.supervisors import (
+    read_statement,
+    sign_statement,
+)
 from kinetic_trust_service.server.recorder import signatures
 from kinetic_trust_service.server.recorder.chain import CHAIN_TABLES, Chain
 from kinetic_trust_service.server.recorder.retention import HOLD_TABLES, Retention
@@ -22,8 +29,9 @@ from kinetic_trust_service.server.recorder.signatures import ANNOUNCED
 
 from .enforcing import GEOMETRY, EnforcingCase, geometry_of
 from .oracle import OPERATOR, OTHER
+from .supervising import ASSISTED, METACOGNITIVE, REGULATED, SupervisedCase
 from .test_rules import changed
-from .zone import AGENT, REPORT
+from .zone import AGENT, REPORT, Zone
 
 RECORDER = "recorder:zone:test:recorder-1"
 OTHER_PEP = "pep:zone:test:pep-2"
@@ -33,6 +41,9 @@ DAY = 24 * 60 * 60 * 1000
 
 class SignedCase(EnforcingCase):
     """What the enforcement point sends is stored in a real chain."""
+
+    # Whoever issues the certificates in the zone. Most tests have none.
+    authority = None
 
     def setUp(self):
         super().setUp()
@@ -44,7 +55,12 @@ class SignedCase(EnforcingCase):
         Store.create(path, owner=RECORDER, upgrades=tables)
         self.recorder_store = Store(path, owner=RECORDER, upgrades=tables)
         self.addCleanup(self.recorder_store.close)
-        self.chain = Chain(self.recorder_store, owner=RECORDER, now=lambda: self.now)
+        self.chain = Chain(
+            self.recorder_store,
+            owner=RECORDER,
+            now=lambda: self.now,
+            authority=self.authority,
+        )
         self.last = {}
         self.delivered = 0
 
@@ -569,6 +585,339 @@ class Kept(SignedCase):
         self.store_record(decision)
         self.later(31)
         self.assertEqual(self.kept(), [])
+
+
+# Instead of a member that a statement does not have.
+MISSING = object()
+
+
+class Agreed(SupervisedCase, SignedCase):
+    """An action above ``stable`` needs the word of everybody who was asked."""
+
+    @property
+    def authority(self):
+        return self.people["agent"].authority
+
+    def setUp(self):
+        super().setUp()
+        self.asked = self.ask_first()
+        self.compact = [self.statement(self.asked, f"checker-{n}") for n in (1, 2)]
+        self.agree(self.asked)
+        self.assertEqual(self.send(self.again(self.asked)).status, 200)
+        self.tries = 0
+
+    def rewritten(self, *, name=None, **changes):
+        """Store the records with another agreement, or only that about ``name``."""
+        self.tries += 1
+        self.renew_recorder(f"recorder-{self.tries}")
+
+        def change(record):
+            found = record["content"].get("agreement")
+            if not found or name not in (None, found["request_id"]):
+                return record
+            content = {**record["content"], "agreement": {**found, **changes}}
+            return {**record, "content": content}
+
+        self.deliver(change)
+
+    def wrong(self, **changes):
+        self.rewritten(**changes)
+        self.assertSignatures(1, problem="nobody can see who agreed")
+
+    def said(self, *compacts):
+        """Return what a record says of these statements."""
+        names = self.asked.asked
+        return [
+            {"participant": name, "favorable": True, "statement": compact}
+            for name, compact in zip(names, compacts)
+        ]
+
+    def test_everybody_has_agreed(self):
+        self.deliver()
+        self.assertSignatures(2)
+        self.now += 5 * YEAR * 1000
+        self.assertSignatures(2)
+
+    def test_what_an_agent_says_about_itself(self):
+        self.raise_need(METACOGNITIVE)
+        asked = self.ask_first(request_id="request-2")
+        self.say(asked, "agent")
+        self.assertEqual(self.send(self.again(asked)).status, 200)
+        self.deliver()
+        self.assertSignatures(4)
+
+    def test_a_level_that_stays_after_it_is_not_needed(self):
+        """More was signed for than the action needed in the end."""
+        self.pass_time(1, stability=0.8)
+        self.proof = self.issue()
+        asked = self.ask_first(request_id="request-2")
+        self.assertEqual(asked.level, REGULATED)
+        self.pass_time(1)
+        self.proof = self.issue()
+        self.say(asked, "approver")
+        self.assertEqual(self.send(self.again(asked)).status, 200)
+        self.assertEqual(self.decisions()[-1]["supervision"], REGULATED)
+        self.deliver()
+        self.assertSignatures(4)
+
+    def test_nobody_has_agreed(self):
+        for changes in (
+            {"statements": []},
+            {"statements": self.said(self.compact[0])},
+            {"asked": []},
+            {"asked": [], "statements": []},
+            {"level": REGULATED},
+            {"request_id": "request-1"},
+            {"statements": self.said(*reversed(self.compact))},
+        ):
+            with self.subTest(changes=changes):
+                self.wrong(**changes)
+
+    def later_action(self):
+        """Use a proof for seconds, and let the question come after it."""
+        self.pass_time(2)
+        self.asked = self.ask_first(request_id="request-2")
+        self.pass_time(1)
+        self.compact = [self.statement(self.asked, f"checker-{n}") for n in (1, 2)]
+        self.agree(self.asked)
+        self.pass_time(2)
+        self.assertEqual(self.send(self.again(self.asked)).status, 200)
+
+    def test_a_question_after_the_proof(self):
+        """The agent uses a proof for many requests. So it can be older than what
+        somebody signs."""
+        self.later_action()
+        self.deliver()
+        self.assertSignatures(4)
+
+    def test_what_counted_at_the_time_of_the_action(self):
+        self.later_action()
+        now = self.now // 1000
+        usual = self.compact
+        for changes, counts in (
+            ({"exp": now + 1}, True),
+            ({"exp": now}, False),
+            ({"iat": now}, True),
+            ({"iat": now + 1}, False),
+        ):
+            found = [self.sign_again(n, **changes) for n in (0, 1)]
+            with self.subTest(changes=changes):
+                self.rewritten(name=self.asked.request_id, statements=self.said(*found))
+                problem = None if counts else "nobody can see who agreed"
+                self.assertSignatures(4 if counts else 3, problem=problem)
+        self.compact = usual
+
+    def test_the_time_of_the_action_is_none(self):
+        """It is not in the signed part, but it cannot be before that or after the
+        record."""
+        self.later_action()
+        now = self.now // 1000
+        said = self.said(*(self.sign_again(n, iat=now - 60) for n in (0, 1)))
+        for at, counts in (
+            (now, True),
+            (now - 5, True),
+            (now - 6, False),
+            (now + 1, False),
+            (None, False),
+            (str(now), False),
+        ):
+
+            def change(record, at=at):
+                content = record["content"]
+                if content.get("request_id") != self.asked.request_id:
+                    return record
+                live = {**content["live_reading"], "evaluated_at": at}
+                agreement = {**content["agreement"], "statements": said}
+                changes = {"live_reading": live, "agreement": agreement}
+                return {**record, "content": {**content, **changes}}
+
+            with self.subTest(at=at):
+                self.renew_recorder(f"recorder-{type(at).__name__}-{at}")
+                self.deliver(change)
+                self.assertEqual(self.signatures().problem is None, counts)
+
+    def test_there_is_no_agreement(self):
+        def change(record):
+            content = {**record["content"], "agreement": None}
+            return {**record, "content": content}
+
+        self.deliver(change)
+        self.assertSignatures(1, problem="nobody can see who agreed")
+
+    def sign_again(self, number, *, by=None, **changes):
+        """Return what one of the two has signed, with other members."""
+        body = self.compact[number].split(".")[1]
+        content = json.loads(urlsafe_b64decode(body + "=="))
+        by = by or self.people[f"checker-{number + 1}"]
+        content = {
+            name: value
+            for name, value in {**content, **changes}.items()
+            if value is not MISSING
+        }
+        return sign_statement(content, by)
+
+    def test_what_was_signed_is_something_else(self):
+        """Everybody has to sign for the same thing, and for this decision."""
+        now, usual = self.now // 1000, self.compact[0]
+        for changes in (
+            {"favorable": False},
+            {"level": REGULATED},
+            {"kind": "approval"},
+            {"zone_id": "zone:other"},
+            {"actor": OTHER},
+            {"participant_id": self.asked.asked[0]},
+            {"exp": now},
+            {"iat": now + 1},
+            {"operation_digest": "sha256:" + "0" * 64},
+            {"cnf_jkt": "another"},
+            {"grant_digest": "sha256:" + "0" * 64},
+            {"topology_epoch": 3},
+        ):
+            with self.subTest(changes=changes):
+                found = self.sign_again(1, **changes)
+                self.wrong(statements=self.said(usual, found))
+        self.rewritten(statements=self.said(usual, self.sign_again(1)))
+        self.assertSignatures(2)
+
+    def test_a_statement_of_another_form(self):
+        """The enforcement point would not have taken it."""
+        body = json.loads(urlsafe_b64decode(self.compact[0].split(".")[1] + "=="))
+        for changes in (
+            {"more": 1},
+            {"jti": MISSING},
+            {"jti": None},
+            {"jti": ""},
+            {"jti": "a b"},
+            {"iat": 0.5},
+            {"iat": True},
+            {"iat": -1},
+            {"exp": float(body["exp"]) + 0.5},
+            {"topology_epoch": True},
+            {"topology_epoch": -1},
+            {"cnf_jkt": ""},
+            {"cnf_jkt": 1},
+            {"grant_digest": "none"},
+            {"grant_digest": None},
+        ):
+            both = [self.sign_again(number, **changes) for number in (0, 1)]
+            with self.subTest(changes=changes):
+                self.wrong(statements=self.said(*both))
+        both = [self.sign_again(number, topology_epoch=0) for number in (0, 1)]
+        self.rewritten(statements=self.said(*both))
+        self.assertSignatures(2)
+
+    def test_a_statement_for_longer_than_any_zone_can_declare(self):
+        now = self.now // 1000
+        for seconds, counts in ((3600, True), (3601, False)):
+            both = [self.sign_again(n, iat=now, exp=now + seconds) for n in (0, 1)]
+            with self.subTest(seconds=seconds):
+                if counts:
+                    self.rewritten(statements=self.said(*both))
+                    self.assertSignatures(2)
+                else:
+                    self.wrong(statements=self.said(*both))
+
+    def test_both_signed_for_another_action(self):
+        """The record names the digest of the action that was done."""
+        for changes in (
+            {"operation_digest": "sha256:" + "0" * 64},
+            {"actor": OTHER},
+        ):
+            found = [self.sign_again(number, **changes) for number in (0, 1)]
+            with self.subTest(changes=changes):
+                self.wrong(statements=self.said(*found))
+        for digest in ("sha256:" + "0" * 64, None):
+            with self.subTest(digest=digest):
+                self.wrong(operation_digest=digest)
+
+    def test_who_agrees_is_no_supervisor(self):
+        """The enforcement point could name anybody as asked."""
+        people = [
+            self.certify("operator", "operator-1"),
+            self.certify("agent", "agent-2", identifier=OTHER),
+        ]
+        names = [person.caller().ktp_id for person in people]
+        found = [
+            self.sign_again(number, by=person, participant_id=person.caller().ktp_id)
+            for number, person in enumerate(people)
+        ]
+        statements = [
+            {"participant": name, "favorable": True, "statement": compact}
+            for name, compact in zip(names, found, strict=True)
+        ]
+        self.wrong(asked=names, statements=statements)
+
+    def test_another_agent_looks_again(self):
+        """Only the agent itself can do that."""
+        self.raise_need(METACOGNITIVE)
+        asked = self.ask_first(request_id="request-2")
+        compact = self.statement(asked, "agent")
+        self.say(asked, "agent")
+        self.assertEqual(self.send(self.again(asked)).status, 200)
+        other = self.certify("agent", "agent-2", identifier=OTHER)
+        self.compact = [compact]
+        found = self.sign_again(
+            0, by=other, participant_id=OTHER, cnf_jkt=other.caller().key_id
+        )
+        said = {"participant": OTHER, "favorable": True, "statement": found}
+        self.rewritten(name=asked.request_id, asked=[OTHER], statements=[said])
+        self.assertSignatures(3, problem="nobody can see who agreed")
+
+    def test_an_agent_looks_again_with_another_key(self):
+        """Its proof names one key, and the same one has to sign."""
+        self.raise_need(METACOGNITIVE)
+        asked = self.ask_first(request_id="request-2")
+        self.compact = [self.statement(asked, "agent")]
+        self.say(asked, "agent")
+        self.assertEqual(self.send(self.again(asked)).status, 200)
+        other = self.certify("agent", "agent-1")
+        self.assertNotEqual(other.caller().key_id, self.people["agent"].caller().key_id)
+        found = self.sign_again(0, by=other)
+        said = {"participant": AGENT, "favorable": True, "statement": found}
+        self.rewritten(name=asked.request_id, statements=[said])
+        self.assertSignatures(3, problem="nobody can see who agreed")
+
+    def test_somebody_signs_for_another(self):
+        found = self.sign_again(1, by=self.people["approver"])
+        self.wrong(statements=self.said(self.compact[0], found))
+
+    def test_the_agent_is_one_of_them(self):
+        """Its own word is no consensus, whatever name its certificate has."""
+        key = self.people["checker-1"].caller().key_id
+        found = [self.sign_again(number, cnf_jkt=key) for number in (0, 1)]
+        self.wrong(statements=self.said(*found))
+
+    def test_two_of_them_have_one_key(self):
+        one = self.people["checker-1"]
+        with patch.object(signatures, "read_statement") as read:
+            read.side_effect = lambda compact, **more: replace(
+                found := read_statement(compact, **more),
+                signer=replace(found.signer, key_id=one.caller().key_id),
+            )
+            self.wrong()
+
+    def test_a_certificate_of_another_zone(self):
+        other = Zone(self, now=datetime.fromtimestamp(self.now // 1000 - 60, UTC))
+        elsewhere = other.issue(
+            "supervisor",
+            "checker-2",
+            now=datetime.fromtimestamp(self.now // 1000 - 30, UTC),
+        )
+        found = self.sign_again(1, by=elsewhere)
+        self.wrong(statements=self.said(self.compact[0], found))
+
+    def test_the_record_names_a_lower_level(self):
+        for level in ("stable", METACOGNITIVE, "silent_veto"):
+            with self.subTest(level=level):
+                self.renew_recorder(f"recorder-{level}")
+                self.deliver(
+                    lambda record: (
+                        {**record, "supervision": level}
+                        if record["supervision"] == ASSISTED
+                        else record
+                    )
+                )
+                self.assertSignatures(1, problem="it does not permit this")
 
 
 if __name__ == "__main__":

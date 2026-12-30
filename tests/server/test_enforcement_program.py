@@ -465,6 +465,7 @@ class Observing(WatchedCase):
         self.body = self.zone.declare(version=2, records=records)
         await self.begin()
         self.assertIn(self.enforcer.bypasses.forget, self.enforcer.program.jobs)
+        self.assertIn(self.enforcer.questions.tidy, self.enforcer.program.jobs)
         self.assertEqual(self.enforcer.bypasses.kept_days, 400)
 
 
