@@ -178,8 +178,8 @@ class BrokenRules:
         return found[0] if found else _NORMAL
 
     def _is_back(self, db):
-        """Whether the zone went back to rules that a tier has broken, and is still not
-        in the normal one."""
+        """Whether the zone went back to rules that a tier has broken, and has not been
+        in the normal one since."""
         query = f"""SELECT 1 FROM seen_tier JOIN breaches AS r USING (breach_id)
                     WHERE {_DEFINITION} = ?"""
         found = db.execute(query, (self._rules.definition,)).fetchone()
@@ -188,7 +188,7 @@ class BrokenRules:
     def _is_new(self, db, tier):
         if tier is None:
             return False
-        return tier != self._seen(db) or tier != _NORMAL and self._is_back(db)
+        return tier != self._seen(db) or self._is_back(db)
 
     def _change_tier(self, db, tier):
         """Remember another tier. A higher one breaks the rules, if a tier has not broken

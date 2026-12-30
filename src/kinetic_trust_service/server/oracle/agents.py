@@ -192,14 +192,14 @@ class Agents:
     @staticmethod
     def during(db, start, end):
         """Return the name, the owner and the lineage of each agent that was registered
-        at some moment from ``start`` to before ``end``, and one such moment."""
+        at some moment from ``start`` to before ``end``, and when that began."""
         members = """agent_id, json_extract(body, '$.metadata.owner'),
                      json_extract(body, '$.lineage_id')"""
         return db.execute(
-            f"""SELECT {members}, max(coalesce(since, registered_at), :start) FROM agents
+            f"""SELECT {members}, coalesce(since, registered_at) FROM agents
                 WHERE coalesce(since, registered_at) < :end
                 UNION ALL
-                SELECT {members}, max(registered_at, :start) FROM former_agents
+                SELECT {members}, registered_at FROM former_agents
                 WHERE registered_at < :end AND until > :start
                 ORDER BY 1, 4""",
             {"start": start, "end": end},

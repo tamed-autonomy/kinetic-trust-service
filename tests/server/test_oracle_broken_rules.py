@@ -182,9 +182,14 @@ class Recurring(RuleCase):
         def withdraw(name):
             self.knowledge.breaches.withdraw(name, "A mistake", by=OPERATOR)
 
-        # As long as there is the pattern, the rules stay broken.
+        # As long as there is the pattern, the rules stay broken. One that came later
+        # belongs to it as well.
         self.refused(409, "Withdraw .* first", withdraw, found["breach_id"])
+        withdraw(self.enter())
+        later = self.enter()
         withdraw(last)
+        self.refused(409, "Withdraw .* first", withdraw, found["breach_id"])
+        withdraw(later)
         withdraw(found["breach_id"])
         self.assertIsNone(self.records()[-1]["agent_id"])
         self.assertEqual(self.look(), [])
@@ -423,7 +428,8 @@ class Tiers(RuleCase):
         self.amend()
         self.tier("normal")
         self.open()
-        self.tier("normal")
+        with patch.object(self.store, "write", side_effect=AssertionError):
+            self.tier("normal")
         self.tier("reserve-gone")
         self.assertEqual(len(self.open_rules()), 1)
         self.assertEqual(self.changes()[-1], ("normal", "reserve-gone"))
@@ -457,6 +463,47 @@ class Tiers(RuleCase):
         ) as judged:
             self.amend()
         self.assertTrue(judged.call_args.kwargs["tier_record_required"])
+
+    def test_a_tier_that_goes_on_is_written_down_once(self):
+        self.enter_tier()
+        self.look()
+        self.tier("crisis")
+        with patch.object(self.store, "write", side_effect=AssertionError):
+            self.tier("crisis")
+        self.assertEqual(
+            self.changes(), [("normal", "reserve-gone"), ("reserve-gone", "crisis")]
+        )
+
+    def test_a_breach_during_a_tier_belongs_to_it(self):
+        self.enter_tier()
+        (found,) = self.look()
+        before = self.led_to(found["breach_id"])
+        late = self.enter(entry_class=AWAY)
+        self.assertEqual(self.led_to(found["breach_id"]), [*before, late])
+
+    def test_what_led_to_a_tier_can_still_be_a_pattern_of_its_own(self):
+        """Two breaches were no pattern under the old rules. A third one makes it one."""
+        self.enter_tier()
+        self.look()
+        self.change()
+        self.enter()
+        found = [each["rule"] for each in self.open_rules()]
+        self.assertIn(
+            {"pattern": ENTRY, "definition": self.rules.definition, "needed": 3}, found
+        )
+
+    def test_rules_that_a_tier_has_broken_repair_no_other_ones(self):
+        self.enter_tier()
+        self.amend()
+        self.tier("crisis")
+        (found,) = self.open_rules()
+        self.breach = found["breach_id"]
+        self.confirm()
+        self.open()
+        # Nobody has looked yet whether this tier goes on.
+        self.refused(409, "broken in the same way", self.order_other)
+        self.open(changed("margins/allow", 0.35))
+        self.order_other()
 
     def test_a_lower_tier_breaks_nothing(self):
         self.enter_tier()
@@ -535,8 +582,8 @@ class Amending(RuleCase):
         """KTP-REPAIR: those are the lineages. Who came only after the change is none,
         and nobody gets out of it by leaving before."""
         self.close(self.names[0])
-        numbers = range(1, 5)
-        early, short, twin, late = (
+        numbers = range(1, 6)
+        early, short, twin, late, brief = (
             f"agent:guarantor:7gen:optimized:{number:08x}" for number in numbers
         )
 
@@ -553,6 +600,8 @@ class Amending(RuleCase):
         self.now += 5000
         self.knowledge.agents.remove(AGENT, by=OPERATOR)
         register(late, "team-late", "lineage-4")
+        register(brief, "team-brief", "lineage-5")
+        self.knowledge.agents.remove(brief, by=OPERATOR)
         self.assertEqual(
             self.order_other()["affected"],
             # One agent stands for its lineage.
@@ -708,6 +757,19 @@ class Amending(RuleCase):
                     (found["lineage_id"], found["terminator"]), ("lineage-2", THEIRS)
                 )
 
+    def test_who_gave_an_agent_away_is_absent_only_for_their_own_time(self):
+        """Then the rules bound two people for it, and each of them takes part."""
+        self.now += 5000
+        self.knowledge.agents.remove(OTHER, by=OPERATOR)
+        more = {"name": "x", "purpose": "x", "owner": OWNER}
+        self.register(agent_id=OTHER, lineage_id="lineage-3", metadata=more)
+        self.ready()
+        order = self.order_other()
+        self.assertEqual(order["affected"], {OWNER: [AGENT, OTHER], THEIRS: [OTHER]})
+        self.speak(order, people=(OWNER,))
+        (name,) = self.verify(route_followed=True)
+        self.assertEqual(self.listed(name)["lineage_id"], "lineage-2")
+
     def test_who_is_not_bound_after_all_is_not_absent(self):
         """The breach that they answered for never happened, and their agent was gone."""
         self.knowledge.breaches.withdraw(self.names[0], "A mistake", by=OPERATOR)
@@ -735,11 +797,13 @@ class Amending(RuleCase):
         self.assertIsNotNone(self.listed()["closed"])
 
     def test_breaches_under_the_other_rules_count_anew(self):
+        before = self.now
         self.amend()
         self.assertEqual(len(self.look()), 1)
         self.now += 5000
         self.recur(2)
-        # This one happened under the rules that are repaired.
+        # These happened under the rules that are repaired, or even before those.
+        self.enter(late=self.now - before)
         self.enter(late=DAY)
         self.assertEqual(self.open_rules(), [])
         self.enter()
@@ -751,6 +815,14 @@ class Amending(RuleCase):
         self.assertEqual(len(self.open_rules()), 1)
 
     def test_another_start_does_not_date_the_rules(self):
+        def dates():
+            with self.store.read() as db:
+                return db.execute("SELECT since FROM definitions").fetchall()
+
+        before = dates()
+        self.now += 5000
+        self.open()
+        self.assertEqual(dates(), before)
         self.ready()
         self.now += 5000
         self.recur(2)
@@ -797,6 +869,22 @@ class Amending(RuleCase):
         self.verify()
         self.confirm()
         self.assertEqual(self.open_rules(), [])
+
+    def test_a_breach_after_the_repair_does_not_belong_to_what_was_repaired(self):
+        self.amend()
+        self.now += 5000
+        self.open()
+        (found,) = self.open_rules()
+        new = self.enter()
+        self.assertNotIn(new, self.led_to(self.breach))
+        self.assertIn(new, self.led_to(found["breach_id"]))
+
+    def test_a_repair_without_its_record_leaves_the_rules_broken(self):
+        self.amend(confirmed=False)
+        self.now += 5000
+        self.open()
+        (found,) = self.open_rules()
+        self.assertEqual(found["breach_id"], self.breach)
 
     def test_the_broken_rules_repair_no_other_ones(self):
         self.amend()
@@ -882,24 +970,32 @@ class Amending(RuleCase):
     def test_a_clock_that_was_ahead_during_the_repair_does_not_date_the_rules(self):
         """Without time servers, nobody else notices it."""
         right = self.now
-        self.close(self.names[0])
-        self.now = right + 300 * DAY
-        self.change()
-        self.speak(self.order_other())
-        self.verify()
-        self.confirm()
-        self.now = right + 5000
-        self.open(changed("margins/allow", 0.3))
-        self.look()
+        for confirmed in (True, False):
+            with self.subTest(confirmed=confirmed):
+                self.setUp()
+                self.close(self.names[0])
+                self.now = right + 300 * DAY
+                self.change()
+                self.speak(self.order_other())
+                self.verify()
+                if confirmed:
+                    self.confirm()
+                self.now = right + 5000
+                self.confirm()
+                self.look()
+                self.check_dates()
+                self.now += 5000
+                self.recur()
+                self.assertEqual(len(self.open_rules()), 1)
+
+    def check_dates(self):
+        """Nothing about the rules is dated later than now."""
         with self.store.read() as db:
             facts = db.execute("SELECT facts FROM reconciled").fetchall()
             dates = db.execute("SELECT max(since) FROM definitions").fetchone()
         for (raw,) in facts:
             self.assertLessEqual(json.loads(raw).get("since", 0), self.now)
         self.assertLessEqual(dates[0], self.now)
-        self.now += 5000
-        self.recur()
-        self.assertEqual(len(self.open_rules()), 1)
 
     def test_a_change_counts_only_with_its_record(self):
         self.confirm()
