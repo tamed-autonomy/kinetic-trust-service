@@ -717,8 +717,11 @@ them has to show:
 | `raised` | Fewer repairs than this were amended in it, because harm remained | 1 |
 | `away` | Fewer breaches than this were a `seeking-without-attendance` | 1 |
 
-There may also be no excess left. So a tier begins at once, and ends at the end of a
-window. New rules end none.
+There may also be no excess left: only repairs make it smaller, and not that no more
+breaches come. So a tier begins at once, and ends at the end of a window. The zone is then
+in the next lower tier, unless the same windows end that too.
+
+New rules end none. The windows from before them do not count for it, and the excess stays.
 
 A zone that has repaired nothing yet has a capacity of 0. **With the draft, open breaches
 of two lineages are then enough for `reserve-gone`**, and those of three for
