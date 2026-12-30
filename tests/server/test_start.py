@@ -72,17 +72,23 @@ class Commands(unittest.TestCase):
         return process
 
     def wait_for(self, process):
-        """Ask for the program's health until it answers."""
+        """Ask for the program's health until it is well. It answers before that, for
+        example while it does not have its witness yet."""
         identity = self.zone.issue("auditor", "somebody")
         address = f"https://localhost:{self.body['programs']['recorder']['port']}"
         with httpx.Client(verify=identity.context(server=False), http2=True) as client:
+            reply = None
             for _ in range(200):
                 self.assertIsNone(process.poll())
                 try:
-                    return client.get(address + "/v1/health")
+                    reply = client.get(address + "/v1/health")
                 except httpx.ConnectError:
-                    time.sleep(0.05)
-        self.fail("the program does not answer")
+                    pass
+                if reply is not None and reply.status_code == 200:
+                    return reply
+                time.sleep(0.05)
+        self.assertIsNotNone(reply, "the program does not answer")
+        return reply
 
 
 class Making(Commands):
