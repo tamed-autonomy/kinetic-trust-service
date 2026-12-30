@@ -133,9 +133,10 @@ class Restored:
         self._store = store
         self._now = now
         self._record = record
-        self._read()
+        self.read()
 
-    def _read(self):
+    def read(self):
+        """Look again, because a standby gets this from the program in charge."""
         with self._store.read() as db:
             self._copies = _read_copies(db)
 
@@ -229,4 +230,4 @@ class Restored:
                 raise Refusal(409, "CONFLICT", "There is nothing to confirm")
             content = {"event": "restore_confirmed", "by": by, "reason": reason}
             self._record(db, {**content, "copies": self.event()})
-        self._read()
+        self.read()

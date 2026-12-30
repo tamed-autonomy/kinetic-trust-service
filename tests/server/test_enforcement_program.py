@@ -292,7 +292,8 @@ class Acting(ActingCase):
     async def test_the_connection_to_the_oracle_ends_with_the_program(self):
         await self.begin()
         await self.act(await self.issue())
-        client = self.enforcer.oracle._client
+        (link,) = self.enforcer.oracle._links.values()
+        client = link._client
         _, stop, task = self.pep
         stop.set()
         await task

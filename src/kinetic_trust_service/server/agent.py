@@ -279,7 +279,8 @@ class Agent(Participant):
         if ends - now >= _SPARE_SECONDS:
             return proof
         wish = {"agent_id": self.ktp_id, "action": operation}
-        reply = await self._oracle.ask("POST", "/v1/trust-proofs", wish)
+        # Two proofs instead of one change nothing.
+        reply = await self._oracle.ask("POST", "/v1/trust-proofs", wish, again=True)
         if reply.status != 201:
             raise Refused("the Oracle", reply)
         match proof := reply.json():

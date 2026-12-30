@@ -229,12 +229,13 @@ class Zone:
         )
         return body
 
-    def program(self, kind, *, name=None, upgrades=()):
+    def program(self, kind, *, name=None, upgrades=(), **more):
         """Make the files of a new program, with its certificate. Return where."""
         self._count += 1
         home = self.home / f"{kind}-{self._count}"
         name = name or f"{kind}-1"
-        create_program(home, self.directory, kind=kind, name=name, upgrades=upgrades)
+        about = {"kind": kind, "name": name, "upgrades": upgrades}
+        create_program(home, self.directory, **about, **more)
         raw = self.authority.issue(
             (home / "tls.csr").read_bytes(), kind=kind, name=name, hosts=("localhost",)
         )

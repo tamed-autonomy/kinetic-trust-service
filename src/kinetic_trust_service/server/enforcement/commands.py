@@ -1,11 +1,12 @@
 """What ``ktp-admin`` can tell the enforcement point."""
 
 from ..common.asking import ask_program
-from ..common.command import plain
+from ..common.command import plain, printable
 
-__all__ = ["add_bypass_commands"]
+__all__ = ["add_bypass_commands", "add_charge_commands"]
 
 _PAGE = "/v1/bypasses"
+_CHARGE = "/v1/charge"
 _KINDS = {
     "undecided": "nobody has decided about this report",
     "refused": "{agent} did this after {decision} had refused it",
@@ -61,3 +62,57 @@ def add_bypass_commands(subject, asking):
     close = asking(found, "close", _close, "Say what one of them was")
     close.add_argument("number", type=int, help="as the list shows it")
     close.add_argument("--reason", required=True, help="who did it, and why")
+
+
+def _show_charge(options):
+    found = _ask(options, "GET", _CHARGE)
+    if found["why"] is not None:
+        print(printable(f"Look at this: {found['why']}"))
+    leader, declared = found["in_charge"], found["declared"]
+    for each in sorted(declared, key=lambda each: each != leader):
+        name = each.rpartition(":")[2]
+        if each == leader:
+            print(f"{name} is in charge.")
+            if len(declared) > 1:
+                print(f"  It said so {found['silent_seconds']} seconds ago.")
+        elif each == found["complete"]:
+            if (trouble := found["trouble"]) is None:
+                print(f"{name} has everything, and can take over.")
+            else:
+                print(f"{name} has everything, but could not take over now: {trouble}")
+        elif leader is not None:
+            print(f"{name} misses changes, and cannot take over.")
+        else:
+            print(f"{name} is not in charge.")
+            if (newest := found["newest"]) is not None and len(declared) > 1:
+                knows = "has everything" if each in newest else "can miss something"
+                print(f"  It {knows} that the other one has.")
+    if len(declared) == 1:
+        print("The zone declares no other Oracle, so nobody can take over.")
+
+
+def _give_charge(options):
+    body = {"oracle": options.name, "reason": options.reason, "loses": options.loses}
+    _ask(options, "POST", f"{_CHARGE}/give", body)
+    print(f"{options.name} is in charge now. It begins its work within a few seconds.")
+    if options.loses:
+        print(
+            "What it did not know is lost. The other one can still answer for up to 10 "
+            "seconds, but the enforcement point does not ask it any more."
+        )
+
+
+def add_charge_commands(subject, asking):
+    """Add them with the functions that ``ktp-admin`` has for that."""
+    found = subject("oracle", "Which of two Oracles is in charge")
+    asking(found, "show", _show_charge, "Show who is in charge, and who can take over")
+    text = "Let another Oracle be in charge"
+    found = asking(found, "give", _give_charge, text)
+    found.add_argument("name", help="its name in the declaration, like oracle-2")
+    found.add_argument("--reason", required=True)
+    found.add_argument(
+        "--lose-changes",
+        dest="loses",
+        action="store_true",
+        help="accept that it does not know the latest changes. They are lost",
+    )

@@ -259,6 +259,7 @@ class _Use:
     """What the holder of one certificate uses at the moment."""
 
     def __init__(self, limits):
+        self.limits = limits
         self.connections = 0
         self.running = 0
         self.requests = Allowance(limits.requests)
@@ -271,7 +272,8 @@ class Server:
 
     Every reply has ``headers`` besides its own. A handler always runs to its end,
     even if the caller hangs up. ``now`` tells when a certificate has expired.
-    ``check`` takes the caller and the headers, and raises a Refusal.
+    ``check`` takes the caller and the headers, and raises a Refusal. ``limits_for`` has
+    the limits of those kinds of callers that do not have the usual ``limits``.
     """
 
     def __init__(
@@ -281,6 +283,7 @@ class Server:
         identity,
         revocations,
         limits=Limits(),
+        limits_for=None,
         headers=None,
         now=lambda: int(time.time()),
         check=lambda caller, headers: None,
@@ -291,9 +294,15 @@ class Server:
                 raise ValueError(f"two routes fit {route.method} {route.path}")
             self._routes.append(route)
         self._otherwise = next((r for r in self._routes if r.path == "*"), None)
-        if any((r.body or limits.body) > limits.data for r in self._routes):
-            raise ValueError("a route takes more than a caller may send in a second")
         self._limits = limits
+        self._limits_for = limits_for or {}
+        for route in self._routes:
+            kinds = route.callers or {None}
+            for its_own in (self._limits_for.get(kind, limits) for kind in kinds):
+                if (route.body or its_own.body) > its_own.data:
+                    raise ValueError(
+                        "a route takes more than a caller may send in a second"
+                    )
         self._zone = identity.zone
         self._context = identity.context(server=True)
         self._revocations = revocations
@@ -425,7 +434,7 @@ class Server:
             _LOG.info("%s does not speak HTTP/2", caller.ktp_id)
             return
         use = self._use(caller)
-        if use.connections >= self._limits.connections:
+        if use.connections >= use.limits.connections:
             self._warn("refused %s: it has too many connections", caller.ktp_id)
             return
         if len(self._connections) >= self._limits.all_connections:
@@ -438,7 +447,7 @@ class Server:
             reader,
             writer,
             partial(self._begin, caller, use),
-            limits=self._limits,
+            limits=use.limits,
             frames=use.frames,
             data=use.data,
         )
@@ -457,7 +466,8 @@ class Server:
         nothing from the one that replaced it.
         """
         if caller.serial not in self._uses:
-            self._uses[caller.serial] = _Use(self._limits)
+            limits = self._limits_for.get(caller.kind, self._limits)
+            self._uses[caller.serial] = _Use(limits)
         return self._uses[caller.serial]
 
     def _begin(self, caller, use, pairs):
@@ -480,7 +490,7 @@ class Server:
                 return answer
 
             return 0, refuse
-        kept = 0 if request.refusal else route.body or self._limits.body
+        kept = 0 if request.refusal else route.body or use.limits.body
         return kept, partial(self._respond, route, request, use)
 
     def _turn_away(self, refusal, request_id):
@@ -576,10 +586,10 @@ class Server:
         try:
             # The body can have taken seconds.
             self._look_at(request.caller)
-            if body.refused or use.running >= self._limits.running:
+            if body.refused or use.running >= use.limits.running:
                 raise too_much()
             if request.refusal is None:
-                request = self._with_body(route, request, body)
+                request = self._with_body(route, request, body, use.limits)
         except Refusal as refusal:
             return self._turn_away(refusal, request.request_id)
         use.running += 1
@@ -589,16 +599,16 @@ class Server:
         # A lost connection cancels this method, but not what the handler does.
         return await asyncio.shield(handler)
 
-    def _with_body(self, route, request, body):
+    def _with_body(self, route, request, body, limits):
         try:
-            self._check_body(route, request, body)
+            self._check_body(route, request, body, limits)
         except Refusal as refusal:
             if not route.malformed:
                 raise
             return replace(request, query={}, refusal=refusal)
         return replace(request, body=body.raw)
 
-    def _check_body(self, route, request, body):
+    def _check_body(self, route, request, body, limits):
         if body.late:
             raise Refusal(408, "REQUEST_TIMEOUT", "The body did not arrive in time")
         if len(body.raw) != body.size:
@@ -606,7 +616,7 @@ class Server:
                 413,
                 "PAYLOAD_TOO_LARGE",
                 "The body is too large",
-                {"limit": route.body or self._limits.body},
+                {"limit": route.body or limits.body},
             )
         size = str(body.size)
         if request.headers.get("content-length", size) != size:

@@ -12,10 +12,13 @@ from .sealed import load_secret
 
 __all__ = [
     "ask_as",
+    "ask_each",
     "ask_program",
+    "ask_status",
     "asking_options",
     "current_declaration",
     "day",
+    "declared_names",
     "join_as",
     "join_zone",
 ]
@@ -112,35 +115,96 @@ def ask_as(options, participant, question, *, code=1):
         raise Mistake(str(error)) from None
 
 
-def ask_program(options, method, path, body=None):
-    """Return the answer of ``options.program``, or None if it has no content."""
+def _ask(options, question):
+    """Return the answer to ``question``, which gets a client for every program that does
+    the job of ``options.program``, the main one first."""
     # Only these commands need the server's extra packages.
     from .client import CallFailed, Client
 
     declaration, identity = join_as(options)
-    address = declaration.program(options.program)
-    server = component_id(options.program, declaration.zone, address["name"])
 
     async def ask():
-        client = Client(
-            identity,
-            (address["host"], address["port"]),
-            server,
-            revocations=Revocations(identity.revoked, identity.authority),
-        )
+        clients = [
+            Client(
+                identity,
+                (address["host"], address["port"]),
+                component_id(options.program, declaration.zone, address["name"]),
+                revocations=Revocations(identity.revoked, identity.authority),
+            )
+            for address in declaration.programs(options.program)
+        ]
         try:
-            reply = await client.ask(method, path, body)
-            if reply.headers.get("x-ktp-stop") == "unconfirmed":
-                print(_NOT_CONFIRMED, file=sys.stderr)
-            return reply.status, reply.json() if reply.body else None
+            return await question(clients)
         finally:
-            await client.close()
+            for client in clients:
+                await client.close()
 
     try:
-        status, answer = asyncio.run(ask())
+        return asyncio.run(ask())
     except CallFailed as error:
         raise Mistake(str(error)) from None
-    if status not in (200, 201, 202, 204):
+
+
+def _name(client):
+    return client.server.rpartition(":")[2]
+
+
+def _read(server, reply):
+    """Return the content of an answer, or None if it has none."""
+    if reply.headers.get("x-ktp-stop") == "unconfirmed":
+        print(_NOT_CONFIRMED, file=sys.stderr)
+    answer = reply.json() if reply.body else None
+    if reply.status not in (200, 201, 202, 204):
         error = answer["error"]
         raise Mistake(f"{server} refuses: {error['code']}: {error['message']}")
     return answer
+
+
+def ask_program(options, method, path, body=None, *, at=None):
+    """Return the answer of ``options.program``, or None if it has no content. If two
+    programs do its job, that is the answer of the one in charge, or of the one whose name
+    is ``at``."""
+
+    async def question(clients):
+        from .either import either
+
+        asked = either([each for each in clients if at in (None, _name(each))])
+        reply = await asked.ask(method, path, body)
+        return _read(asked.server, reply)
+
+    return _ask(options, question)
+
+
+def declared_names(options):
+    """Return the names of the programs that do the job of ``options.program``."""
+    declaration, _ = join_as(options)
+    return [address["name"] for address in declaration.programs(options.program)]
+
+
+def ask_each(options, path):
+    """Return what every program that does the job of ``options.program`` says there, for
+    its name, and the trouble with each that says nothing."""
+
+    async def question(clients):
+        from .client import CallFailed
+
+        answers, troubles = {}, []
+        for client in clients:
+            try:
+                found = _read(client.server, await client.ask("GET", path))
+                answers[_name(client)] = found
+            except (CallFailed, Mistake) as error:
+                troubles.append(str(error))
+        return answers, troubles
+
+    return _ask(options, question)
+
+
+def ask_status(options):
+    """Return the state of ``options.program``, or of the one in charge if there are
+    two."""
+    answers, troubles = ask_each(options, "/v1/status")
+    for found in answers.values():
+        if found.get("charge") is None or found["charge"]["in_charge"]:
+            return found
+    raise Mistake("; ".join(troubles) or "nobody is in charge")

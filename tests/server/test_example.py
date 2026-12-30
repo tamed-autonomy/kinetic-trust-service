@@ -123,6 +123,24 @@ class Example(unittest.TestCase):
             r"Everything is stopped",
         )
 
+    def test_from_a_killed_oracle_to_the_next_report(self):
+        self.says(
+            "one_standby.py",
+            r"oracle-1 is in charge\.",
+            r"oracle-2 has everything, and can take over",
+            r"request-[0-9a-f-]+ was done, by the decision dr-",
+            r"The Oracle in charge is killed",
+            r"oracle:zone:example:oracle-2: not in charge",
+            r"oracle-2 is in charge\.",
+            r"oracle-1 misses changes, and cannot take over",
+            r"request-[0-9a-f-]+ was done, by the decision dr-",
+            r"oracle-1 has everything, and can take over",
+            r"It follows oracle:zone:example:oracle-2, and can take over",
+            r"signatures_checked: 2\n",
+            r"verified: True",
+            r"Everything is stopped",
+        )
+
     def act(self, *results):
         """Act while the commands have these results. Return how often it asked."""
         module = load_example()

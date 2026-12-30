@@ -9,8 +9,9 @@ from pathlib import Path
 from threading import Lock
 
 from .files import check_private, write_private
+from .refusal import Refusal
 
-__all__ = ["Store", "StoreRefused"]
+__all__ = ["NotShared", "Store", "StoreRefused"]
 
 _LOG = logging.getLogger("kinetic_trust_service.server")
 # How long to wait for a reader. Meanwhile nobody can write.
@@ -37,6 +38,13 @@ _SETTINGS = (
 
 class StoreRefused(Exception):
     """The database is damaged, in use, or not the one this program needs."""
+
+
+class NotShared(Refusal):
+    """A change is not done, because it would be in one place only and nobody knows."""
+
+    def __init__(self):
+        super().__init__(503, "UNAVAILABLE", "This cannot be stored now")
 
 
 def _run(db, statements):
@@ -127,6 +135,7 @@ class Store:
         check_private(self._path)
         self._held = _hold(self._path)
         self._db = None
+        self._follower = None
         # The last program may have ended before it could overwrite everything.
         self.untidy = True
         try:
@@ -218,22 +227,45 @@ class Store:
         return _form(db, tables) != self._forms[tables]
 
     @contextmanager
-    def write(self, *, wait=True):
+    def write(self, *, wait=True, follow=True):
         """Lend the only connection that can write. All of it counts, or nothing.
 
         Without ``wait``, this returns before the disk has it. Every reader sees it,
         and it survives the end of the program. If the power fails before the next
         change that waits, it can be gone.
+
+        Without ``follow``, no row goes because another one does, and none is refused
+        because it needs another one. Whoever does that brings all of them.
         """
+        unusual = []
+        if not wait:
+            unusual.append(("synchronous", "NORMAL", "FULL"))
+        if not follow:
+            unusual.append(("foreign_keys", "OFF", "ON"))
         with self._lock:
-            if not wait:
-                self._db.execute("PRAGMA synchronous = NORMAL")
+            for name, value, _ in unusual:
+                self._db.execute(f"PRAGMA {name} = {value}")
             try:
                 with _transaction(self._db, "BEGIN IMMEDIATE") as db:
+                    if self._follower is not None:
+                        self._follower.begin()
                     yield db
+                    if self._follower is not None:
+                        self._follower.end(db, wait=wait)
             finally:
-                if not wait:
-                    self._db.execute("PRAGMA synchronous = FULL")
+                for name, _, value in unusual:
+                    self._db.execute(f"PRAGMA {name} = {value}")
+
+    def share(self, follower):
+        """Let somebody hear of each change from now on, before it counts.
+
+        ``attach`` gets the connection that writes. ``begin`` is called in each
+        transaction, and ``end`` when everything is written. If that raises, nothing of
+        the transaction counts.
+        """
+        with self._lock:
+            follower.attach(self._db)
+            self._follower = follower
 
     @contextmanager
     def read(self):

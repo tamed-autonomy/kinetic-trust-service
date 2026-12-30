@@ -727,7 +727,9 @@ class Limited(WebCase):
         self.assertEqual((await self.put(client, 1000)).json()["size"], 1000)
         for size in (1001, 50_000, 100_000):
             with self.subTest(size=size):
-                self.assertError(await self.put(client, size), 413, "PAYLOAD_TOO_LARGE")
+                reply = await self.put(client, size)
+                self.assertError(reply, 413, "PAYLOAD_TOO_LARGE")
+                self.assertEqual(reply.json()["error"]["details"], {"limit": 1000})
         self.assertEqual((await self.put(client, 1000)).status_code, 200)
 
     async def test_a_revoked_caller_always_gets_the_same_answer(self):
@@ -754,6 +756,58 @@ class Limited(WebCase):
         await frames.ask(7, "GET", "/who")
         await frames.receive(0.1)
         self.assertEqual(frames.status(7), "401")
+
+    async def test_one_kind_of_caller_can_have_limits_of_its_own(self):
+        """A standby takes every change of the other one, and hardly anything else."""
+        great = Limits(requests=200, data=2**22, body=2**21)
+        own = Route("PUT", "/changes", echo, callers=frozenset({"oracle"}), body=2**21)
+        await self.serve([own], limits_for={"oracle": great})
+        for identity, size, status in (
+            (self.agent, 1001, 413),
+            (self.oracle, 1001, 200),
+            (self.oracle, 2**21, 200),
+        ):
+            with self.subTest(kind=identity.caller().kind, size=size):
+                reply = await self.put(await self.client(identity), size)
+                self.assertEqual(reply.status_code, status)
+        reply = await self.put(await self.client(self.oracle), 2**21 + 1)
+        self.assertError(reply, 413, "PAYLOAD_TOO_LARGE")
+        self.assertEqual(reply.json()["error"]["details"], {"limit": 2**21})
+        for identity, refused in ((self.agent, True), (self.oracle, False)):
+            with self.subTest(kind=identity.caller().kind):
+                client = await self.client(identity)
+                found = [await client.get(self.url + "/who") for _ in range(70)]
+                self.assertEqual(429 in {r.status_code for r in found}, refused)
+
+    async def test_one_route_can_have_a_limit_of_its_own(self):
+        own = Route("PUT", "/changes", echo, callers=frozenset({"oracle"}), body=2000)
+        await self.serve([own])
+        client = await self.client(self.oracle)
+        for size, status in ((2000, 200), (2001, 413)):
+            with self.subTest(size=size):
+                reply = await client.put(
+                    self.url + "/changes",
+                    content=b"x" * size,
+                    headers={"content-type": "application/json"},
+                )
+                self.assertEqual(reply.status_code, status)
+        self.assertEqual(reply.json()["error"]["details"], {"limit": 2000})
+
+    async def test_a_route_that_nobody_could_use(self):
+        """Its largest body has to arrive within the limit of a second."""
+        great = {"oracle": Limits(data=2**22)}
+        for callers, served in (
+            (None, False),
+            (frozenset({"oracle", "agent"}), False),
+            (frozenset({"oracle"}), True),
+        ):
+            route = Route("PUT", "/changes", echo, callers=callers, body=2**21)
+            with self.subTest(callers=callers):
+                if served:
+                    await self.serve([route], limits_for=great)
+                else:
+                    with self.assertRaisesRegex(ValueError, "in a second"):
+                        await self.serve([route], limits_for=great)
 
     async def test_an_endless_body_is_answered_before_its_end(self):
         await self.serve()

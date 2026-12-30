@@ -1,5 +1,7 @@
 """The commands for copies, and what is left if one of them is killed."""
 
+import argparse
+import io
 import json
 import shutil
 import sqlite3
@@ -7,12 +9,16 @@ import subprocess
 import sys
 import time
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stdout
+from functools import partial
 from unittest.mock import patch
 
+from kinetic_trust_service.server import backup
 from kinetic_trust_service.server.common import copies
-from kinetic_trust_service.server.enforcement.app import UPGRADES
+from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.common.sealed import SealRefused, load_secret
+from kinetic_trust_service.server.common.store import Store
+from kinetic_trust_service.server.enforcement.app import UPGRADES
 from kinetic_trust_service.server.oracle import app as oracle
 from kinetic_trust_service.server.recorder import app as recorder
 
@@ -22,6 +28,7 @@ from .test_copies import SMALL
 from .zone import PASSPHRASE, Zone
 
 DAY = 86_400
+ORACLE = "oracle:zone:test:oracle-1"
 
 
 class BackupCase(Commands, unittest.TestCase):
@@ -205,6 +212,51 @@ class Restoring(BackupCase):
         self.assertNotIn("key rotate", printed)
         self.do("certificate", "revoke", self.zone.directory, self.new / "former.pem")
 
+    def test_one_of_two_oracles(self):
+        """An empty one gets everything from the other one, and a copy knows less."""
+        programs = self.zone.declare(version=2)["programs"]
+        there = {**programs["oracle"], "name": "oracle-2", "port": 9444}
+        programs["oracle"]["standby"] = there
+        self.zone.declare(version=3, programs=programs)
+        self.assertNotIn("two Oracles", self.restore())
+        shutil.rmtree(self.new)
+        self.program = self.zone.program("oracle", upgrades=oracle.UPGRADES)
+        (first,) = self.copies()
+        first.unlink()
+        self.make()
+        printed = " ".join(self.restore(name="oracle-3").split())
+        self.assertIn(
+            "the zone declares two Oracles. If the other one is in charge, it has "
+            "everything. Then make an empty one instead of this, with ktp-oracle "
+            "create, because this one knows less and cannot follow.",
+            printed,
+        )
+
+    def test_a_standby_that_misses_something(self):
+        """It says itself until when it had everything."""
+        self.program = self.zone.program("oracle", upgrades=oracle.UPGRADES)
+        (first,) = self.copies()
+        first.unlink()
+
+        def change(statement, *values):
+            path = self.program / "state.db"
+            with closing(sqlite3.connect(path, isolation_level=None)) as db:
+                db.execute(statement, values)
+
+        change("UPDATE mirror SET place = 'second'")
+        self.refused("never had everything", *self.words("make"))
+        self.assertEqual(self.copies(), [])
+        now = int(time.time())
+        with closing(
+            Store(self.program / "state.db", owner=ORACLE, upgrades=oracle.UPGRADES)
+        ) as store:
+            store.raise_floor("clock", now + 30)
+        change("INSERT INTO up_to_date VALUES (?)", now + 10)
+        until = write_time((now + 10) * 1000)
+        later = partial(backup.make_copy, now=lambda: (now + 20) * 1000)
+        with patch.object(backup, "make_copy", later):
+            self.assertIn(f" as it was at {until}.\n", self.make())
+
     def test_only_the_enforcement_point_needs_a_new_domain(self):
         self.program = self.zone.program("oracle", upgrades=oracle.UPGRADES)
         (first,) = self.copies()
@@ -212,6 +264,7 @@ class Restoring(BackupCase):
         self.make()
         printed = self.restore(name="oracle-2")
         self.assertIn("Declare the name oracle-2, and start every", printed)
+        self.assertNotIn("two Oracles", printed)
 
     def test_what_is_wrong(self):
         self.assertNotRestored("passphrase", answers=("another one",))
@@ -360,6 +413,245 @@ class Killed(BackupCase):
             {path.name for path in self.new.iterdir()},
             {"former.pem", "secret", "state.db", "tls.csr", "tls.key"},
         )
+
+
+class Knowing(unittest.TestCase):
+    """Whoever got what is in a copy has all that came after that, too."""
+
+    def look(self, *records, program="one", later=()):
+        """Ask a Flight Recorder that has two records on each page. Each record has the
+        time of its place, or another one."""
+        times = [f"T{number:02}" for number in range(len(records))]
+        records = [(*each, at)[:3] for each, at in zip(records, times, strict=True)]
+
+        def ask(recorder, method, path):
+            place = int(path.partition("&cursor=")[2] or 0)
+            more = place + 2 < len(records)
+            page = [
+                {
+                    "sequence_number": number,
+                    "sender": sender,
+                    "record": {"timestamp": at, "content": content},
+                }
+                for number, (sender, content, at) in enumerate(records)
+                if place <= number < place + 2
+            ]
+            return {"records": page, "cursor": str(place + 2) if more else None}
+
+        with patch.object(backup, "ask_program", ask):
+            return backup._look_who_has_it(None, "", "sha256:a", program, later)
+
+    @staticmethod
+    def start(*digests):
+        restored = [{"copy": digest} for digest in digests]
+        return {"event": "program_started", "restored": restored or None}
+
+    @staticmethod
+    def charge(name, **more):
+        about = {"in_charge": name, "former": "another", "why": "silence"}
+        return {"event": "oracle_in_charge", **about, **more}
+
+    def test_each_one_after_the_other(self):
+        start, charge = self.start, self.charge
+        found = self.look(
+            # That was before anybody had the copy.
+            ("pep", charge("two")),
+            ("one", {"event": "program_started"}),
+            ("one", start()),
+            ("one", start("sha256:b")),
+            ("one", {"event": "something", "restored": [{"copy": "sha256:a"}]}),
+            ("one", start("sha256:b", "sha256:a")),
+            ("pep", charge("two")),
+            ("one", start("sha256:a")),
+            ("pep", charge("one")),
+            ("two", start("sha256:a")),
+            ("pep", charge("two", loses=False)),
+        )
+        self.assertEqual(found, {"one": "", "two": "T06"})
+        # One that nobody has heard of has at least what it did itself.
+        self.assertEqual(self.look(("pep", charge("two"))), {"one": ""})
+        self.assertEqual(self.look(program="three"), {"three": ""})
+
+    def test_the_same_copy_comes_back_twice(self):
+        """What the first one did after that is in no copy."""
+        records = ("one", self.start("sha256:a")), ("two", self.start("sha256:a"))
+        self.assertEqual(self.look(*records, program="two"), {"two": ""})
+        # Whoever asks the first one, which somebody has kept, hears about that one.
+        self.assertEqual(self.look(*records), {"one": ""})
+
+    def test_what_a_newer_copy_says(self):
+        records = ("one", self.start("sha256:a")), ("pep", self.charge("two"))
+        self.assertEqual(self.look(*records), {"one": "", "two": "T01"})
+        self.assertEqual(self.look(*records, later={1}), {"one": ""})
+
+    def test_a_loss_that_the_operator_has_accepted(self):
+        """Nobody knows what the one in charge had by then, also of its own changes."""
+        start, charge = self.start("sha256:a"), self.charge
+        first, second = ("one", start), ("pep", charge("two"))
+        loses = ("pep", charge("one", loses=True))
+        self.assertEqual(self.look(first, second, loses), {"one": "T02"})
+        self.assertEqual(
+            self.look(first, second, loses, second), {"one": "T02", "two": "T03"}
+        )
+        # The other one was never in charge before that.
+        records = first, ("pep", charge("two", loses=True)), ("two", start)
+        self.assertEqual(self.look(*records, program="two"), {"two": "T01"})
+        # The former one gets what the new one has, and loses what it did itself.
+        self.assertEqual(
+            self.look(first, ("pep", charge("two", loses=True))), {"two": "T01"}
+        )
+        # Before anybody had the copy, it says nothing.
+        self.assertEqual(self.look(loses, first), {"one": ""})
+
+    def test_nobody_was_in_charge(self):
+        """The enforcement point does not know who had what before. The new one can even be
+        another one from the same copy."""
+        start, charge = self.start("sha256:a"), self.charge
+        records = (
+            ("one", start),
+            ("pep", charge("two")),
+            ("pep", charge("three", former=None, why="first")),
+            ("three", start),
+        )
+        self.assertEqual(self.look(*records, program="three"), {"three": "T02"})
+        # But one that was alone has all that it did.
+        records = ("one", start), ("pep", charge("one", former=None, why="first"))
+        self.assertEqual(self.look(*records), {"one": ""})
+
+    def test_the_operator_says_who_was_in_charge(self):
+        """The enforcement point has compared it with the other one, if that was there."""
+        both = ("one", self.start("sha256:a")), ("pep", self.charge("two"))
+        for compared, expected in (
+            (["one"], {"one": "", "two": "T01"}),
+            (["three"], {"two": "T01"}),
+            ([], {"two": "T01"}),
+        ):
+            with self.subTest(compared=compared):
+                given = self.charge("two", former=None, compared_with=compared)
+                found = self.look(*both, ("pep", given), program="two")
+                self.assertEqual(found, expected)
+
+    def test_a_start_that_comes_too_late(self):
+        """One that does not know yet that the operator has given the charge away starts
+        again, and says that it came from the copy."""
+        start, charge = self.start("sha256:a"), self.charge
+        records = [
+            ("one", start),
+            ("pep", charge("two")),
+            ("two", start),
+            ("pep", charge("one", loses=True)),
+            ("two", start),
+        ]
+        self.assertEqual(self.look(*records), {"one": "T03"})
+        records.append(("pep", charge("two")))
+        found = self.look(*records, program="two")
+        self.assertEqual(found, {"one": "T03", "two": "T05"})
+
+    def test_records_that_come_later_than_others(self):
+        """Each program sends its own ones, so only their times say what was first."""
+        records = (
+            ("one", self.start("sha256:a"), "T1"),
+            ("two", self.start("sha256:a"), "T3"),
+            ("pep", self.charge("two"), "T2"),
+        )
+        found = self.look(*records, program="two")
+        self.assertEqual(found, {"one": "", "two": "T2"})
+
+    ORACLES = [f"oracle:zone:test:oracle-{number}" for number in range(1, 6)]
+
+    def find_missing(self, names, copies, *records, deleted=()):
+        """Return the numbers of the records that name something that is missing. Each one
+        is a change, or the event that is given."""
+        base = dict.fromkeys(("agent_id", "action", "reason", "resource"))
+        at = "2026-12-30T10:{:02}:00.000Z".format
+        rows = [
+            {
+                "sequence_number": number,
+                "sender": sender,
+                "record": {
+                    **base,
+                    "record_id": number,
+                    "record_type": "system_event",
+                    "timestamp": at(number),
+                    "content": content[0] if content else {"event": "agent_removed"},
+                },
+            }
+            for number, (sender, *content) in enumerate(records)
+        ]
+
+        def ask(recorder, method, path):
+            begin = path.partition("&start=")[2]
+            here = "record_type=system_event&" in path
+            found = [
+                row for row in rows if here and row["record"]["timestamp"] >= begin
+            ]
+            answer = {"restored": None, "records": found, "cursor": None}
+            return {**answer, "deleted_records": dict(deleted) if here else {}}
+
+        copies = [
+            {"copy": digest, "copied_at": at(minute), "from": former, "receipts": []}
+            for digest, minute, former in copies
+        ]
+        printed = io.StringIO()
+        with (
+            patch.object(backup, "_EARLIER", 0),
+            patch.object(backup, "ask_program", ask),
+            redirect_stdout(printed),
+        ):
+            options = argparse.Namespace(program="oracle")
+            found = backup._look_further(options, {"names": names, "copies": copies})
+        self.printed = printed.getvalue()
+        return sorted({each["record_id"] for each in found})
+
+    def test_what_it_did_before_that_is_missing(self):
+        """The other one of the two was still there when a copy of the lost one came back.
+        What it had done alone is not in that copy."""
+        one, two, three, *_ = self.ORACLES
+        pep = "pep:zone:test:pep-1"
+        found = self.find_missing(
+            [one, three],
+            [("sha256:a", 0, one)],
+            (two,),
+            (pep, self.charge(two)),
+            (three, self.start("sha256:a")),
+            (three,),
+            (pep, self.charge(two)),
+            (two, self.start("sha256:a")),
+            (two,),
+            (one,),
+            (pep,),
+        )
+        self.assertEqual(found, [0, 7])
+
+    def test_a_copy_of_one_that_came_from_a_copy(self):
+        """What the first one of them did after its copy is in the second copy, and also
+        what another one has done that was in charge in the meantime."""
+        one, two, three, four, _ = self.ORACLES
+        pep = "pep:zone:test:pep-1"
+        records = [
+            (one,),
+            (two, self.start("sha256:a")),
+            (two,),
+            (pep, self.charge(three)),
+            (three,),
+            # Here the second copy is made.
+            (three,),
+            (two,),
+            (four, self.start("sha256:a", "sha256:b")),
+            (four,),
+        ]
+        copies = [("sha256:a", 0, one), ("sha256:b", 5, two)]
+        found = self.find_missing([one, two, four], copies, *records)
+        self.assertEqual(found, [0, 5, 6])
+
+    def test_what_was_deleted(self):
+        """Its own changes are in no doubt then."""
+        one, two, three, *_ = self.ORACLES
+        about = [one, three], [("sha256:a", 0, one)], (three, self.start("sha256:a"))
+        self.find_missing(*about, deleted=[(three, 5), ("pep:zone:test:pep-1", 5)])
+        self.assertNotIn("has deleted", self.printed)
+        self.find_missing(*about, deleted=[(one, 1), (two, 3), (three, 5)])
+        self.assertIn("has deleted 4 records", self.printed)
 
 
 if __name__ == "__main__":

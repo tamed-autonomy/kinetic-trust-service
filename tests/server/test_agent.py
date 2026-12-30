@@ -189,7 +189,7 @@ class Acting(AgentCase):
             {"jws": "a.b.c", "valid_for_seconds": "8"},
         ):
 
-            async def ask(*question, _raw=json.dumps(body).encode()):
+            async def ask(*question, _raw=json.dumps(body).encode(), **more):
                 return Reply(201, {}, _raw)
 
             with self.subTest(body=body), patch.object(self.agent._oracle, "ask", ask):
@@ -212,7 +212,7 @@ class Acting(AgentCase):
     async def test_each_action_has_its_own_proof(self):
         await self.begin()
 
-        async def ask(method, path, wish):
+        async def ask(method, path, wish, **more):
             proof = {"jws": wish["action"], "valid_for_seconds": 8}
             return Reply(201, {}, json.dumps(proof).encode())
 

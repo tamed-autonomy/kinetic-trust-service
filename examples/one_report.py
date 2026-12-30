@@ -22,6 +22,7 @@ from pathlib import Path
 from kinetic_trust_service.server.common.asking import join_zone
 from kinetic_trust_service.server.common.certificates import Revocations, component_id
 from kinetic_trust_service.server.common.client import CallFailed, Client
+from kinetic_trust_service.server.common.either import either
 
 PACKAGE = "kinetic_trust_service.server"
 ADMIN, ACT = f"{PACKAGE}.admin", f"{PACKAGE}.agent_command"
@@ -57,9 +58,17 @@ def now():
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def free_port():
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        return free.getsockname()[1]
+
+
 class Example:
     # How sure the operator is about who the agent is.
     assurance = 1
+    # The directory of each program, and the module that runs it.
+    programs = PROGRAMS
 
     def __init__(self, home):
         self.home = home
@@ -101,12 +110,17 @@ class Example:
     def client(self, who, program):
         """Return a connection to one program, with the certificate of ``who``."""
         declaration, identity = join_zone(self.zone, self.home / who, None)
-        address = declaration.program(program)
-        return Client(
-            identity,
-            (address["host"], address["port"]),
-            component_id(program, declaration.zone, address["name"]),
-            revocations=Revocations(identity.revoked, identity.authority),
+        # A zone can have two Oracles, and then the one in charge has to answer.
+        return either(
+            [
+                Client(
+                    identity,
+                    (address["host"], address["port"]),
+                    component_id(program, declaration.zone, address["name"]),
+                    revocations=Revocations(identity.revoked, identity.authority),
+                )
+                for address in declaration.programs(program)
+            ]
         )
 
     # The steps
@@ -115,13 +129,12 @@ class Example:
         await self.admin("zone", "create", self.zone, "--zone", ZONE)
         draft = json.loads(await self.admin("declaration", "draft", self.zone))
         for kind, address in draft["programs"].items():
-            with socket.socket() as free:
-                free.bind(("127.0.0.1", 0))
-                address["port"] = free.getsockname()[1]
+            address["port"] = free_port()
             if (place := self.second_place(kind)) is not None:
                 address["witness"] = str(place)
         draft["records"] |= {"owner": "Audit", "authority": "The data policy"}
         draft["contests"]["escalation"] = "The board"
+        self.change_programs(draft["programs"])
         rules = draft["rules"]
         rules["soul_veto"]["frameworks"] = ["example-council"]
         rules["external_root"]["adjudicator"] = "example-adjudicator"
@@ -147,6 +160,9 @@ class Example:
 
     def change(self, rules):
         """Change what the zone declares. This example leaves it as it is."""
+
+    def change_programs(self, programs):
+        """Change which programs there are. This example leaves them as they are."""
 
     def second_place(self, kind):
         """Return where a program notes how far it has come. Here none does."""
@@ -221,7 +237,7 @@ class Example:
         await self.launch(kind)
 
     async def launch(self, kind):
-        module, home = PROGRAMS[kind], self.home / kind
+        module, home = self.programs[kind], self.home / kind
         with (self.home / f"{kind}.log").open("ab") as log:
             self.running.append(
                 await asyncio.create_subprocess_exec(
@@ -248,7 +264,7 @@ class Example:
 
     def logged(self):
         """Return what the programs have logged, because it is deleted at the end."""
-        logs = {kind: self.home / f"{kind}.log" for kind in PROGRAMS}
+        logs = {kind: self.home / f"{kind}.log" for kind in self.programs}
         return "".join(
             f"\n== {kind}\n{log.read_text()}"
             for kind, log in logs.items()

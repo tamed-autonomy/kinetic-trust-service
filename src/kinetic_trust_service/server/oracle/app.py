@@ -5,9 +5,11 @@ agents, and gives the enforcement point what it needs for each request.
 """
 
 import asyncio
+import sqlite3
 import sys
+from contextlib import suppress
 from dataclasses import replace
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
@@ -15,17 +17,29 @@ from kinetic_trust_library.v3._jws_keys import public_key
 
 from ..common.client import CallFailed, Link
 from ..common.daily import DAILY_TABLES, Daily
+from ..common.declaration import load_declaration, read_operator_key
 from ..common.entries import bad, checked, unknown, unknown_agent
+from ..common.files import read_public
 from ..common.forms import check_number, check_object
 from ..common.keys import KeyRefused
-from ..common.program import SIGNING_FORGET, SIGNING_TABLES, Program, after_in
+from ..common.leading import Leading
+from ..common.mirror import MIRROR_TABLES, UP_TO_DATE, leave, position
+from ..common.program import (
+    SIGNING_FORGET,
+    SIGNING_TABLES,
+    Program,
+    ProgramRefused,
+    after_in,
+)
 from ..common.proof_check import DECISION, PROOF
 from ..common.records import write_time
 from ..common.restored import RESTORED_TABLES
 from ..common.start import start
+from ..common.store import NotShared, Store
 from ..common.turns import Turns
+from ..common.waiting import Waiting
 from ..common.web import Refusal, Response, Route, json_response
-from ..common.witness import WITNESS_TABLES
+from ..common.witness import WITNESS_TABLES, note_change
 from ..repair.review import LARGEST_STATEMENT
 from .acts import ACT, ACT_TABLES
 from .bypassed import BYPASSED_TABLES
@@ -43,9 +57,18 @@ from .proofs import LONGEST_PROOF, PROOF_TABLES, Proofs
 from .publishing import Publishing
 from .repairs import REPAIR_TABLES
 from .silence import SILENCE_TABLES
+from .standby import OWN, Other, Standby, referee
 from .stops import Stops
 
-__all__ = ["FORGET", "UPGRADES", "Oracle", "main"]
+__all__ = [
+    "ALONE",
+    "FORGET",
+    "UPGRADES",
+    "UP_TO_DATE",
+    "Oracle",
+    "main",
+    "open_oracle",
+]
 
 UPGRADES = (
     *SIGNING_TABLES,
@@ -61,7 +84,12 @@ UPGRADES = (
     WITNESS_TABLES,
     RESTORED_TABLES,
     (*SILENCE_TABLES, *CONTEST_TABLES),
+    MIRROR_TABLES,
 )
+
+_PURPOSES = (PROOF, DECISION, ACT)
+# So often the Oracle in charge looks whether it still is, in seconds.
+_PAUSE = 1
 
 # What must not count in a restored Oracle without being entered again. Every agent
 # sleeps, because nobody knows whether it had to since the copy. No framework has answered,
@@ -79,6 +107,10 @@ FORGET = (
     """UPDATE assessments
        SET epoch = epoch + 1000000, ordered = NULL, attestation = NULL""",
 )
+
+# What happens before that. It says whether another one could have been in
+# charge when the copy was made.
+ALONE = leave
 
 # An agent can have a history of 500 acts.
 _LARGEST_AGENT = 2**18
@@ -112,18 +144,128 @@ _PUBLISHED = {
 }
 
 
-class Oracle:
-    """The program and its ``routes``."""
+def _place_of(directory):
+    """Return whether the Oracle there ever had another one at its side, and what it was
+    then. One from an older program was always alone, and any other trouble shows when it
+    starts."""
+    with suppress(sqlite3.Error), Store.look(Path(directory) / "state.db") as db:
+        return position(db)["place"]
+    return "none"
 
-    def __init__(self, directory, zone_directory, *, ask):
+
+def open_oracle(directory, zone_directory, *, ask):
+    """Return the program that an Oracle starts with.
+
+    If there could be another one, nobody knows at first which of them is in charge. So
+    both start as a standby.
+    """
+    # It can open its files several times. Nobody types a passphrase for each.
+    where, ask = (directory, zone_directory), cache(ask)
+
+    def wait():
+        return Standby(
+            *where, ask=ask, upgrades=UPGRADES, purposes=_PURPOSES, lead=lead
+        )
+
+    def lead(reply):
+        try:
+            return Oracle(*where, ask=ask, reply=reply, after=wait)
+        except NotShared:
+            # It lost touch with the enforcement point just now.
+            return wait()
+
+    key, _ = read_operator_key(zone_directory)
+    declaration = load_declaration(
+        read_public(Path(zone_directory) / "declaration.json"), key
+    )
+    if declaration.standby is None and _place_of(directory) == "none":
+        return Oracle(*where, ask=ask)
+    return wait()
+
+
+class Oracle:
+    """The program and its ``routes``.
+
+    With another Oracle in the zone, ``reply`` is what the enforcement point has said
+    about who is in charge, and ``after`` returns the program that follows when that is
+    this one no more.
+    """
+
+    def __init__(self, directory, zone_directory, *, ask, reply=None, after=None):
         self.program = Program(
             directory,
             zone_directory,
             kind="oracle",
             upgrades=UPGRADES,
             ask=ask,
-            purposes=(PROOF, DECISION, ACT),
+            purposes=_PURPOSES,
         )
+        self._after = after
+        try:
+            # What follows already writes, so the standby has to hear of it.
+            self.leading = self._lead(reply)
+            self._make(directory, zone_directory)
+        except BaseException:
+            self.program.close()
+            raise
+
+    def _lead(self, reply):
+        """Share every change from now on. Return None if there is no other Oracle."""
+        program = self.program
+        if reply is None:
+            with program.store.write(wait=False) as db:
+                if program.other is not None or position(db)["place"] != "none":
+                    raise ProgramRefused("another Oracle could be in charge")
+                # Another one can have been declared for a while.
+                leave(db, 0)
+            return None
+        self._well = False
+        waiting = Waiting()
+        program.ends.append(waiting.close)
+
+        def link(kind, **more):
+            return waiting.link(Link(partial(program.client, kind, **more)))
+
+        standby = None
+        if program.other is not None:
+            (address,) = (
+                each
+                for each in program.declaration.programs("oracle")
+                if program.component("oracle", each) == program.other
+            )
+            standby = Other(program.other, link("oracle", address=address))
+        leading = Leading(
+            *(program.store, OWN),
+            name=program.ktp_id,
+            standby=standby,
+            referee=referee(link("pep")),
+            note=note_change,
+            reply=reply,
+            well=lambda: self._well,
+        )
+        program.charge = leading.shown
+        program.checks.append(leading.problem)
+        program.advice.append(leading.warnings)
+        program.tasks.append(self._stay)
+        return leading
+
+    async def _stay(self):
+        """Say that this Oracle is there, until another one is in charge."""
+        while not self.leading.lost:
+            await asyncio.to_thread(self._turn)
+            await asyncio.sleep(_PAUSE)
+
+    def _turn(self):
+        self._well = not self.program.problems(besides=self.leading.problem)
+        self.leading.turn()
+
+    def follow_up(self):
+        """Return the program that comes next, or None."""
+        if self.leading is None or not self.leading.lost:
+            return None
+        return self._after()
+
+    def _make(self, directory, zone_directory):
         program, rules = self.program, self.program.declaration.rules
         kept = program.declaration.body["records"]["kept"]
         tools = {"put": program.outbox.put, "now": program.clock.milliseconds}
@@ -340,7 +482,7 @@ class Oracle:
             "ktp_release": "v3.0.0",
             "transport_profiles": ["ktp-json-jws-v1"],
             "trust_oracle": {
-                "url": program.declaration.url("oracle"),
+                "url": program.url,
                 "public_key": pem.decode("ascii"),
                 "quorum": "1-of-1",
             },
@@ -732,7 +874,7 @@ class Oracle:
 
 
 def main(arguments=None):
-    return start("ktp-oracle", "oracle", Oracle, UPGRADES, arguments)
+    return start("ktp-oracle", "oracle", open_oracle, UPGRADES, arguments)
 
 
 if __name__ == "__main__":

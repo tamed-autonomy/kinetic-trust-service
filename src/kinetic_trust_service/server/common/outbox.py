@@ -11,6 +11,7 @@ import re
 
 from .client import CallFailed
 from .records import new_record, pack_record
+from .store import NotShared
 
 __all__ = ["OUTBOX_TABLES", "Outbox"]
 
@@ -55,6 +56,9 @@ class Outbox:
         self._now = now
         self._again = again
         self.watchers = []
+        # Tells, in a transaction, whether nothing may be sent yet, because somebody has to
+        # hear of the receipts and is not there.
+        self.holds = None
         # Hears of each new record, with its number, in the transaction that puts it.
         self.named = None
         self._start = None
@@ -74,10 +78,14 @@ class Outbox:
         """Record the start of the program, if this has not happened yet."""
         if self._start is None:
             record = new_record("system_event", at=self._now(), content=content)
-            with self._store.write() as db:
-                self.put(db, record)
-                # The recorder can confirm it as soon as it is stored.
-                self._start = record["record_id"]
+            try:
+                with self._store.write() as db:
+                    self.put(db, record)
+                    # The recorder can confirm it as soon as it is stored.
+                    self._start = record["record_id"]
+            except BaseException:
+                self._start = None
+                raise
 
     def problem(self):
         """Say why nothing more may happen in this program, or return None."""
@@ -109,6 +117,8 @@ class Outbox:
     def _next(self):
         """Return the oldest record with its number, and the newest receipt."""
         with self._store.read() as db:
+            if self.holds is not None and self.holds(db):
+                return None
             found = db.execute(
                 "SELECT number, raw FROM outbox ORDER BY number LIMIT 1"
             ).fetchone()
@@ -147,7 +157,11 @@ class Outbox:
         ):
             return self._failed("its receipt cannot be read")
         receipt = position, record_hash
-        await asyncio.to_thread(self._confirm, number, record["record_id"], *receipt)
+        name = record["record_id"]
+        try:
+            await asyncio.to_thread(self._confirm, number, name, *receipt)
+        except NotShared:
+            return self._failed("its receipt cannot be stored now")
         self._failure = self._final = None
         if record["record_id"] == self._start:
             self._started = True
@@ -164,10 +178,12 @@ class Outbox:
             for watcher in self.watchers:
                 watcher(db, name, record_hash)
             db.execute("DELETE FROM outbox WHERE number = ?", (number,))
+            # A record that comes there twice gets the receipt from then again.
             db.execute(
                 """INSERT INTO receipts VALUES (?, ?, ?)
                    ON CONFLICT (recorder) DO UPDATE
-                   SET position = excluded.position, record_hash = excluded.record_hash""",
+                   SET position = excluded.position, record_hash = excluded.record_hash
+                   WHERE excluded.position > position""",
                 (self._recorder, position, record_hash),
             )
         self._store.untidy = True

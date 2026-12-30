@@ -44,7 +44,7 @@ places for answers that only you have. `sign` names the next one that is missing
 | Member | Content |
 |---|---|
 | `zone`, `version`, `authority` | The zone, a number that must rise, and the digest of the authority's key |
-| `programs` | For each program its name, the address it listens on, its host name and its port. `witness` is a directory in [a second place](#a-second-place), and can be left out. |
+| `programs` | For each program its name, the address it listens on, its host name and its port. `witness` is a directory in [a second place](#a-second-place), and can be left out. The Oracle can have a [`standby`](#a-second-oracle). |
 | `time_servers` | Host and port of each time server. The list can be empty. |
 | `limits` | Connections, and requests in a second, that one caller may use. `daily_requests` is [how much of one agent is recorded in a day](#what-one-agent-can-have-recorded). Without it, that is 20,000. |
 | `records` | How long the Flight Recorder keeps what, and why. See [below](#how-long-records-are-kept). |
@@ -496,8 +496,8 @@ that you trust. If you restore the Flight Recorder, replace the signing keys of 
 programs before you confirm, with the commands that the restore prints: it may have lost the
 records that show such a key, or when one was revoked. A decision from between the loss and
 the new key can stay without anybody who can check its signature, if the record with its key
-is among the lost ones. Only one computer is supported: there is no second program that takes
-over by itself.
+is among the lost ones. Only one computer is supported. A [second Oracle](#a-second-oracle)
+can take over by itself, but there is only one enforcement point and one Flight Recorder.
 
 A record type for a gap exists in KTP-RECOVERY, but not in KTP-AUDIT. So `chain_gap` is an
 event in a `system_event` here. KTP-RECOVERY wants it signed by the Oracle and kept for good.
@@ -531,6 +531,10 @@ ktp-admin key list /srv/ktp/zone --as ~/ktp-operator oracle
 ktp-admin key rotate /srv/ktp/zone --as ~/ktp-operator oracle trust-proof
 ktp-admin key revoke /srv/ktp/zone --as ~/ktp-operator oracle KEY --reason key_compromise
 ```
+
+If the zone has [two Oracles](#a-second-oracle), each has keys of its own. `list` shows both,
+`rotate` needs the name of one of them, like `--at oracle-2`, and `revoke` finds the one that
+has the key, also if that one is not in charge.
 
 - **Rotate** at least 7 days before a key's year ends. The status page warns 30 days
   before. The new key signs at once. The former one stays valid for 7 days, but not
@@ -1694,6 +1698,150 @@ Flight Recorder has not confirmed its start, it writes nothing, and the old file
 goes on with its work if it cannot write the files. `ktp-admin program status` warns then, and also if
 there were no new ones for three minutes. The form of the files, the signature, the hour
 and the minute are this package's choice.
+
+### A second Oracle
+
+Without an Oracle, no agent can do anything. So KTP-CORE wants a second one that takes over.
+The standby has everything that the one in charge has, and does no other work. If the one in
+charge is lost, the standby is in charge after half a minute, and nobody has to enter or test
+anything again. You need not declare one.
+
+**Set it up.** Add the second Oracle to the declaration, with a name and a port of its own,
+and sign that:
+
+```json
+"oracle": {
+  "name": "oracle-1", "listen": "127.0.0.1", "host": "localhost", "port": 8443,
+  "standby": {
+    "name": "oracle-2", "listen": "127.0.0.1", "host": "localhost", "port": 8444
+  }
+}
+```
+
+Make it like the first one, with `--standby`. It needs its own directory and certificate, and
+should have its own system user and disk. Then restart every program:
+
+```bash
+ktp-oracle create /srv/ktp/oracle-2 --zone /srv/ktp/zone --standby
+ktp-oracle run /srv/ktp/oracle-2 --zone /srv/ktp/zone
+```
+
+**See who is in charge.** The enforcement point knows it:
+
+```bash
+ktp-admin oracle show /srv/ktp/zone --as ~/ktp-operator
+ktp-admin program status /srv/ktp/zone --as ~/ktp-operator oracle
+```
+
+Agents, sensors and all commands ask both of them until the one in charge answers. The other
+one refuses with 503 and `NOT_IN_CHARGE`. What may have arrived at one of them is never sent
+to the other one, because it could be done twice. So after a loss, one request of each agent
+or sensor can fail without an answer.
+
+**How it works.** The enforcement point says who is in charge, and only one is at any time.
+
+- The one in charge sends each change to the standby, and calls it done once the standby has
+  stored it. If the standby does not answer, the one in charge first tells the enforcement
+  point that the standby misses something, and then goes on alone. A standby that misses
+  something never takes over by itself. It gets everything again as soon as it is back.
+- To tell the enforcement point the facts for a decision is a change, too, and facts count
+  for 100 milliseconds. So if the standby needs more than 50 milliseconds for each of three
+  changes, one after the other, the one in charge goes on alone for five minutes, and warns.
+  Until then, some actions can be refused with 503.
+- The one in charge reports to the enforcement point every ten seconds. After 25 seconds
+  without an answer it stops its work by itself. After 30 seconds without a report, the
+  enforcement point gives the charge to the standby, if that has everything and can work.
+- The standby has its own keys, and its own name in the chain. No proof of the former one
+  counts any more, so agents ask for new ones. The sensors have to report again. Each of the
+  two lists only its own keys and its own revoked keys, also in what it publishes. So keep
+  the former lists if you want to check something older.
+- Records that the Flight Recorder had not confirmed come from the new one. The chain has each
+  of them once. An Oracle that starts sends none before it knows who is in charge, because
+  some things only count once the one in charge has heard that their record arrived.
+- The former one follows when it comes back. It does not get the charge back by itself.
+- One that starts again while it has the charge waits up to ten seconds for the other one,
+  because its database could be an old copy, as described below. If the other one knows more,
+  and has everything, that one gets the charge at once.
+
+**When you have to decide.** Nobody takes over by itself if the standby misses changes, or if
+the enforcement point no longer knows who was in charge, for example after a
+[restore](#copies-and-the-way-back). `oracle show` says so. If both Oracles run, it also says
+which of them has everything that the other one has. Give the charge to that one:
+
+```bash
+ktp-admin oracle give /srv/ktp/zone --as ~/ktp-operator oracle-2 --reason "The disk failed"
+```
+
+If it can miss changes, the command refuses that. With `--lose-changes` you accept it. Think
+of what may be missing: a breach, a veto, or an agent that was removed. The Flight Recorder
+keeps who has said this and why. The former one can then still answer for up to ten seconds,
+or for 25 if it cannot reach the enforcement point, which does not ask it any more. In the
+first second after a start, the command can refuse also what is right, because the Oracle has
+not said yet what it has. Then use it once more.
+
+**An old copy.** Somebody can put an old database under one of the two, or make an empty one
+with the same name. Each of them says from which changes it goes on, and how many it has, and
+the enforcement point keeps this of the one in charge. So one that misses something stores
+nothing, never overwrites the other one, and does not take over.
+
+- If the other one has everything, that one is in charge from then on.
+- If the other one is away, or misses something, too, nobody works. `oracle show` says what is
+  wrong. Start the right one, or put the right database back. If there is none, use `oracle
+  give` with `--lose-changes` for the one that has more. The other one gets what that one has,
+  and what it alone had is gone.
+- One whose database was set back never sends a record again, because the Flight Recorder has
+  newer ones with this name, and refuses it with `SENDER_IS_BEHIND`. Replace it by a new empty
+  one, as below, also if it follows the other one by now.
+
+A copy that misses only the very last change looks like an Oracle that has just failed. If the
+standby is not there, misses something or cannot work, the one in charge goes on after ten
+seconds, and nobody notices that this change is gone.
+
+**Replace one that is lost for good.** Make a new empty one with a name that was never used,
+declare it in the place of the lost one, revoke the certificate of the former one, and restart
+every program. If the lost one was the first, declare the other one as the first and the new
+one as its `standby`. The new one gets everything from the other one. Do not restore a copy
+for that, because it knows less.
+
+If both are lost, [restore](#copies-and-the-way-back) the newest copy, declare it as the first
+with a new empty standby, and use `oracle give` with `--lose-changes`. After that, enter what
+is missing as for any restored program. As long as you have not confirmed that, neither of the
+two does any work.
+
+Make copies of both. A copy of the one that was in charge says best what is missing after it.
+One of a standby is from the last time when that had everything, which is a few seconds ago, or
+longer if it misses something just then. The same counts for one that was in charge, if the
+enforcement point has not confirmed that for half a minute. One that never had everything
+cannot be copied. The witness of such a one is of no use, because it does not know what the
+other one did. In the first half minute after `oracle give`, a copy of the former one can
+still say that it has everything. So make new copies once `oracle show` says that the other
+one has everything.
+
+After the restore of a copy, `restored show` can also name what is still there: changes from
+the last two minutes before the copy of a standby, and everything from before `oracle give`
+with `--lose-changes`. Look before you enter something again. It does not name once more what
+you have given up with `--lose-changes` before the copy was made.
+
+**What it cannot do.**
+
+- On one computer, it helps if one of the programs or its disk fails, and not if the computer
+  does. Only one computer is supported.
+- Everything still depends on the enforcement point and the Flight Recorder. There is one of
+  each. If the enforcement point is away as well, nobody can take over.
+- A standby that answers slowly slows down each change, by two seconds at most. Then the
+  other one goes on alone. If the enforcement point does not answer either, nothing can be
+  stored, and a program can need some seconds more to end.
+- If the declaration has [`published`](#what-people-outside-can-read), both Oracles need the
+  same system user, because only one user can write in that directory. Otherwise the new one
+  in charge warns that it cannot write there, and the files stay as they were until you give
+  it the directory.
+- An answer of 503 with "This cannot be stored now" can mean that the standby has stored it
+  all the same. Look before you enter it again.
+
+KTP-CORE names no protocol for this, so the protocol, all times and the commands are this
+package's choice. `oracle-consensus.md` is for several Oracles that decide together. This is
+none of that: one of them decides at any time. `examples/one_standby.py` kills the Oracle in
+charge and shows what happens then.
 
 ## The enforcement point
 

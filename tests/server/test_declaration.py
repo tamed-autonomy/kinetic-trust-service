@@ -81,6 +81,30 @@ class Content(unittest.TestCase):
         for host in ("127.0.0.1", "x" * 63 + ".a-b.example", ".".join(["ab"] * 84)):
             check_declaration(changed("programs.pep.host", host))
 
+    def test_a_standby_is_a_program_of_its_own(self):
+        """It has a name, an address and a witness that no other program has."""
+        there = {**BODY["programs"]["oracle"], "name": "oracle-2", "port": 8444}
+        check_declaration(changed("programs.oracle.standby", there))
+        for change, why in (
+            ({"name": "oracle-1"}, "one name"),
+            ({"port": 8443}, "one address"),
+            ({"port": 8447}, "one address"),
+            ({"witness": "/mnt/one"}, "one witness"),
+            ({"standby": there}, "standby"),
+            ({"port": None}, "standby.port"),
+        ):
+            body = changed("programs.oracle.standby", {**there, **change})
+            body["programs"]["oracle"]["witness"] = "/mnt/one"
+            with self.subTest(change=change):
+                with self.assertRaisesRegex(DeclarationRefused, why):
+                    check_declaration(body)
+        body = changed("programs.oracle.standby", {**there, "witness": "/mnt/two"})
+        with self.assertRaisesRegex(DeclarationRefused, "read a witness"):
+            check_declaration({**body, "published": "/mnt"})
+        # Only an Oracle has one.
+        with self.assertRaisesRegex(DeclarationRefused, "pep"):
+            check_declaration(changed("programs.pep.standby", there))
+
     def test_every_member_is_checked(self):
         for path, value in (
             ("zone", None),
@@ -269,6 +293,20 @@ class Signed(unittest.TestCase):
         self.assertEqual(found.program("pep")["port"], 8445)
         self.assertEqual(found.tag, f"3 {found.digest}")
         self.assertEqual(list(found.rules.actions), [REPORT])
+
+    def test_who_can_be_in_charge(self):
+        self.assertIsNone(self.load().standby)
+        self.assertEqual(
+            [p["name"] for p in self.load().programs("oracle")], ["oracle-1"]
+        )
+        there = {**BODY["programs"]["oracle"], "name": "oracle-2", "port": 8444}
+        body = changed("programs.oracle.standby", there)
+        found = self.load(sign_declaration(body, self.key))
+        self.assertEqual(found.standby, there)
+        self.assertEqual(found.programs("oracle"), [BODY["programs"]["oracle"], there])
+        # It is one Trust Oracle for everybody who reads a proof.
+        self.assertEqual(found.rules.issuer, self.load().rules.issuer)
+        self.assertEqual(found.rules.digest, self.load().rules.digest)
 
     def test_a_day_has_a_limit_in_any_case(self):
         """Those from before it had a place for it stay valid."""

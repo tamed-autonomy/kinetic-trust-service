@@ -49,6 +49,9 @@ class OracleCase(ProgramCase):
         self.clients = {}
 
     async def begin(self):
+        await self.begin_oracle()
+
+    async def begin_oracle(self):
         self.oracle = Oracle(self.home, self.zone.directory, ask=self.fail)
         self.addCleanup(self.oracle.program.close)
         self.stopping = await self.start(self.oracle.program, self.oracle.routes)
