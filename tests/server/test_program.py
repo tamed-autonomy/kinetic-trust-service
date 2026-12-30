@@ -41,7 +41,7 @@ from kinetic_trust_service.server.common.witness import (
 
 from .test_records import NOW
 from .test_web import client_for
-from .zone import PASSPHRASE, Zone, free_ports, no_more_threads, zone_rules
+from .zone import PASSPHRASE, Zone, another_port, no_more_threads, zone_rules
 
 MODULE = "kinetic_trust_service.server.common.program"
 NOTES = (("CREATE TABLE note (text TEXT)",), WITNESS_TABLES, RESTORED_TABLES)
@@ -1155,7 +1155,7 @@ class TwoOracles(SigningCase):
     def setUp(self):
         super().setUp()
         there = {**self.body["programs"]["oracle"], "name": "oracle-2"}
-        (there["port"],) = free_ports(1)
+        there["port"] = another_port(self.body["programs"])
         self.body["programs"]["oracle"]["standby"] = there
         more = {name: value for name, value in self.body.items() if name != "zone"}
         self.zone.declare(**{**more, "version": 2})
