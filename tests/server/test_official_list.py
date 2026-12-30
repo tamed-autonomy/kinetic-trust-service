@@ -4,9 +4,10 @@ import re
 import unittest
 from pathlib import Path
 
-from . import test_official_cases, test_official_repairs
+from . import test_official_cases, test_official_repairs, test_official_roots
 from .official import SUITES
 
+MODULES = test_official_cases, test_official_repairs, test_official_roots
 GUIDE = Path(__file__).parents[2] / "docs" / "official-cases.md"
 
 
@@ -26,7 +27,7 @@ class Listed(unittest.TestCase):
     """The document and the tests name the same cases."""
 
     def test_every_case_is_run_or_has_a_reason(self):
-        found = run_by(test_official_cases) | run_by(test_official_repairs)
+        found = set().union(*map(run_by, MODULES))
         text = GUIDE.read_text(encoding="utf-8")
         total = sum(len(suite.cases) for suite in SUITES.values())
         said = re.search(r"Of their (\d+) cases, (\d+) are run", text)

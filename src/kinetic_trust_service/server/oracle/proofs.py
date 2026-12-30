@@ -21,8 +21,8 @@ from ..common.keys import KeyRefused
 from ..common.proof_check import PROOF, SIGNED_WITH
 from ..common.records import new_record, write_time
 from ..common.refusal import Refusal
-from ..common.rules import ALGORITHM
-from ..common.sources import claims_of, digest_of
+from ..common.rules import ALGORITHM, digest
+from ..common.sources import Roots, claims_of, digest_of, root_ends, root_outcomes
 from .entries import bad, unknown, unknown_agent
 from .registry import Registry
 from .tiers import required_tier
@@ -57,6 +57,28 @@ _SOUL_STOPS = {
 }
 # Library names an open breach by this code. Its other texts are no reasons.
 _UNRECONCILED = "REPAIR_UNRECONCILED"
+
+
+def _rests_on(measured):
+    """Return for a record what was known, and what became of each attestation."""
+    evidence = measured.evidence.shortened(ALGORITHM)
+    if measured.standing is None:
+        # Library did not come that far.
+        return {"evidence": evidence}
+    outcomes = root_outcomes(measured.standing.roots)
+    known = zip(evidence["roots"], measured.evidence.roots, outcomes, strict=True)
+    return {
+        "evidence": evidence,
+        "attestations": [
+            {
+                "digest": whole,
+                # Without the statements. Library decides between equal ones by this.
+                "attestation_digest": digest(root["attestation"]),
+                **outcome,
+            }
+            for whole, root, outcome in known
+        ],
+    }
 
 
 @dataclass(frozen=True)
@@ -146,7 +168,8 @@ class Proofs:
                 "This action needs a readiness test that is valid now",
             )
         until = min(measured.at + min(seconds, LONGEST_PROOF), ready.expires_at)
-        return self._sign(measured, until)
+        root = root_ends(measured.standing)
+        return self._sign(measured, until if root is None else min(until, root))
 
     def _stop(self, measured, state):
         """Refuse if this measurement allows nobody to act. Soul comes first."""
@@ -224,7 +247,7 @@ class Proofs:
             **details,
             **({} if why is None else {"why": why}),
             **({"undefined_inputs": unknown} if unknown else {}),
-            "evidence": measured.evidence.shortened(ALGORITHM),
+            **_rests_on(measured),
         }
         with self._store.write() as db:
             self._record(db, measured, content, reason=reason, kind=kind)
@@ -266,6 +289,7 @@ class Proofs:
             },
         }
         computed = measured.core, measured.context, measured.standing
+        roots = Roots.of(rules.policy, measured.agent, measured.evidence)
         key = self._keys.current(PROOF)
         if key is None:
             raise self._unavailable(measured, "SIGNING_KEY_UNAVAILABLE")
@@ -274,7 +298,9 @@ class Proofs:
                 claims_of(computed, basis["metadata"], basis["previous_measurement"]),
                 self._keys.signer(PROOF),
                 # Nobody can have revoked a proof that does not exist yet.
-                self._registry.verifier(measured.agent, revoked=lambda _: False),
+                self._registry.verifier(
+                    measured.agent, revoked=lambda _: False, roots=lambda: roots
+                ),
                 SIGNED_WITH,
                 key.kid,
             ).issue(now=at, clock_healthy=True)
@@ -316,7 +342,7 @@ class Proofs:
                 "proof_digest": found,
                 "key_id": kid,
                 "claims": claims,
-                "evidence": measured.evidence.shortened(ALGORITHM),
+                **_rests_on(measured),
             }
             self._record(db, measured, content)
         return {

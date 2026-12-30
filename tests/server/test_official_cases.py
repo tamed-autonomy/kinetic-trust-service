@@ -35,9 +35,10 @@ from .test_enforcement_program import ActingCase
 from .test_oracle import AGENTS, SOUL
 from .test_oracle_issuing import PROOFS
 from .test_rules import body as declaration
+from .vouching import ENTRIES, EXPOSURE, JUDGE, attested
 from .zone import AGENT, REPORT, ZONE, zone_rules
 
-TRANSPORT, REQUEST, OUTAGE, CAPACITY, LEVELS, _ = SUITES
+TRANSPORT, REQUEST, OUTAGE, CAPACITY, LEVELS, *_ = SUITES
 LISTING = "urn:ktp:operation:write-listing"
 LARGE = "urn:ktp:operation:write-much"
 # What the official request asks for. The zone of these tests declares exactly that.
@@ -54,6 +55,8 @@ QUIET = {
     "controller": "reachable",
 }
 WHOLE_TRUST = 36.533090129384
+# An action that is not for an Observer.
+APPEND = {"class": "Write (append)"}
 # What each sensor says when everything is as wrong as can be.
 ALARM = {
     "actions": 10,
@@ -66,6 +69,7 @@ INVALID = 401, "INVALID_TRUST_PROOF"
 POLICY = 403, "POLICY_VIOLATION"
 SOVEREIGNTY = 403, "SOVEREIGNTY_CONSTRAINT"
 TRUST = 403, "TRUST_INSUFFICIENT"
+TIER = 403, "TIER_RESTRICTION"
 
 
 def official_rules():
@@ -89,6 +93,22 @@ def decoded(segment):
 
 def claims_in(jws):
     return json.loads(decoded(jws.split(".")[1]))
+
+
+def sign_again(proof, keys, change=None):
+    """Return a proof again, signed by the Oracle's own key.
+
+    ``change`` gets the claims, and may return bytes that take their place. The
+    signature has a random number in it, so the same claims make another proof.
+    """
+    head, body, _ = proof["jws"].split(".")
+    claims = json.loads(decoded(body))
+    raw = (change and change(claims)) or rfc8785.dumps(claims)
+    signed = f"{head}.{encoded(raw)}"
+    _, private = keys._usable("trust-proof")
+    r, s = decode_dss_signature(private.sign(signed.encode(), ECDSA(SHA256())))
+    signature = r.to_bytes(32, "big") + min(s, _ORDER - s).to_bytes(32, "big")
+    return {**proof, "jws": f"{signed}.{encoded(signature)}"}
 
 
 class OfficialCase(ActingCase):
@@ -129,19 +149,7 @@ class OfficialCase(ActingCase):
         return cases_of(self)
 
     def sign(self, proof, change=None):
-        """Return the proof again, signed by the Oracle's own key.
-
-        ``change`` gets the claims, and may return bytes that take their place. The
-        signature has a random number in it, so the same claims make another proof.
-        """
-        head, body, _ = proof["jws"].split(".")
-        claims = json.loads(decoded(body))
-        raw = (change and change(claims)) or rfc8785.dumps(claims)
-        signed = f"{head}.{encoded(raw)}"
-        _, private = self.oracle.program.keys._usable("trust-proof")
-        r, s = decode_dss_signature(private.sign(signed.encode(), ECDSA(SHA256())))
-        signature = r.to_bytes(32, "big") + min(s, _ORDER - s).to_bytes(32, "big")
-        return {**proof, "jws": f"{signed}.{encoded(signature)}"}
+        return sign_again(proof, self.oracle.program.keys, change)
 
     @contextmanager
     def at_time(self, seconds, *, healthy=True):
@@ -776,10 +784,10 @@ class Exact(OfficialCase):
     async def report(self, **changes):
         await super().report(**{**QUIET, **changes})
 
-    def redeclare(self, change):
+    def redeclare(self, change, **more):
         rules = official_rules()
         change(rules)
-        self.body = self.zone.declare(version=3, rules=rules)
+        self.body = self.zone.declare(version=3, rules=rules, **more)
 
     @official(CAPACITY, "C04-at-equality-default")
     @official(LEVELS, "C04-at-equality-default")
@@ -793,14 +801,51 @@ class Exact(OfficialCase):
         self.assertEqual(found["margin"], 0)
         self.assertEqual(self.last["supervision"], "silent_veto")
 
-    def limit(self, standing):
+    def limit(self, standing, **action):
         """Let nobody in the zone be trusted with more than this."""
 
         def change(rules):
+            rules["external_root"]["adjudicator"] = JUDGE
             rules["mass_ceiling"] = standing
-            rules["actions"][REPORT]["demand"] = 10
+            rules["actions"][REPORT] |= {"demand": 10, **action}
 
-        self.redeclare(change)
+        self.redeclare(change, people=ENTRIES)
+
+    async def stand_behind(self):
+        """Let a person outside add as much to the trust of the agent as KTP allows."""
+        path, now = "/v1/attestations", int(time.time())
+        draft = await self.do("POST", f"{path}/draft", {"agent_id": AGENT})
+        signed = attested(
+            draft,
+            at=now,
+            end_time=now + 1000,
+            exposure={**EXPOSURE, "amount": EXPOSURE["capacity"]},
+        )
+        await self.do("POST", path, signed, status=201)
+
+    @official(LEVELS, "tier-58")
+    async def test_the_lowest_trust_of_an_analyst(self):
+        """An Analyst may append something, and an Observer may not."""
+        (case,) = self.cases()
+        self.limit(case["given"]["effective_standing"], **APPEND)
+        await self.begin()
+        await self.refused(TIER, await self.issue())
+        await self.stand_behind()
+        await self.done(await self.issue())
+
+    @official(LEVELS, "tier-57.999")
+    async def test_just_too_little_for_an_analyst(self):
+        (case,) = self.cases()
+        standing = case["given"]["effective_standing"]
+        self.limit(standing, **APPEND)
+        await self.begin()
+        await self.stand_behind()
+        reply = await self.send(await self.issue())
+        self.assertEqual((reply.status_code, reply.json()["error"]), TIER)
+        found = reply.json()["details"]
+        tier = case["expect_by_level"]["Basic"]["tier"].lower()
+        self.assertEqual((found["e_trust"], found["tier"]), (standing, tier))
+        self.assertEqual(self.written(), 0)
 
     @official(LEVELS, "tier-22")
     async def test_the_lowest_trust_of_an_observer(self):

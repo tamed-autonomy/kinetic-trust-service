@@ -14,7 +14,7 @@ from kinetic_trust_library.v3.api import (
 )
 
 from kinetic_trust_service.server.common.records import write_time
-from kinetic_trust_service.server.common.sources import Evidence, claims_again
+from kinetic_trust_service.server.common.sources import Evidence, Roots, claims_again
 from kinetic_trust_service.server.common.web import Refusal
 
 from kinetic_trust_service.server.oracle.registry import Registry
@@ -294,7 +294,9 @@ class Deciding(FactsCase):
                     rfc8785.dumps(keys),
                 )
 
-        proofs = Registry(rules, self.keys).verifier(AGENT, revoked=lambda _: False)
+        proofs = Registry(rules, self.keys).verifier(
+            AGENT, revoked=lambda _: False, roots=lambda: Roots(AGENT, "sha256")
+        )
         claims = claims_again(
             rules.policy,
             rules.operation(REPORT, agent=AGENT, request_id=request_id),

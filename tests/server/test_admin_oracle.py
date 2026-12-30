@@ -270,6 +270,12 @@ class RepairingABreach(AskingTheOracle, RepairingCase):
         self.assertIn(self.name, printed)
         self.assertRegex(printed, "closed at .*: the standing is at most [0-9.]+")
         self.assertIn("readiness test", printed)
+        self.assertIn("It said that it had asked", printed)
+        with self.oracle.program.store.write() as db:
+            db.execute("UPDATE breaches SET body = json_set(body, '$.reason', null)")
+        printed = await self.command(self.do, "breach", "list", "--all")
+        self.assertIn("misattestation, ", printed)
+        self.assertRegex(printed, r"Z: forgotten\n")
 
     def closed(self):
         return self.oracle.knowledge.repairs.listed()[0]["closed"]

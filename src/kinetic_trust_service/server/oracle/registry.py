@@ -45,10 +45,11 @@ class Registry:
             },
         )
 
-    def verifier(self, agent, *, revoked):
+    def verifier(self, agent, *, revoked, roots):
         """Return Library's check of this agent's proofs, as this Oracle signs them.
 
-        ``revoked`` tells whether the proof with a given name is revoked.
+        ``revoked`` tells whether the proof with a given name is revoked, and ``roots``
+        returns the attestations behind the agent.
         """
 
         def signs():
@@ -56,5 +57,10 @@ class Registry:
             return None if current is None else current.kid
 
         return proof_check(
-            self._rules, agent, keys=self.proof_keys, revoked=revoked, signs=signs
+            self._rules,
+            agent,
+            keys=self.proof_keys,
+            revoked=revoked,
+            roots=roots,
+            signs=signs,
         )

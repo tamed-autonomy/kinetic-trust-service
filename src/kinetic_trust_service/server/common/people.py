@@ -1,6 +1,7 @@
 """Public keys of people, as the operator writes them into the declaration."""
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from kinetic_trust_library.v3._jws_keys import public_key
@@ -9,11 +10,32 @@ from kinetic_trust_library.v3.api import KTPError
 from .forms import WORDS, DeclarationRefused, check_object, check_text
 from .records import read_time
 
-__all__ = ["LITERAL", "People", "PublicKey", "read_people", "read_public_keys"]
+__all__ = [
+    *("LITERAL", "People", "PublicKey", "alike", "read_people", "read_public_keys"),
+]
 
 # KTP compares these names letter by letter, and has no wildcards.
 LITERAL = re.compile(r"[^\s*?\[\]{}]{1,200}")
+# Nobody sees these characters either. In Unicode, they are the rest of those with the
+# property Default_Ignorable_Code_Point.
+_UNSEEN = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u3164\ufe00-\ufe0f\uffa0"
+    "\ufff0-\ufff8\U000e0000-\U000e0fff]"
+)
 _KEYS = {"EdDSA": ("OKP", "Ed25519", ("x",)), "ES256": ("EC", "P-256", ("x", "y"))}
+
+
+def alike(name):
+    """Return the same text for names that somebody could take for each other.
+
+    Letters of other alphabets can look the same as well, and stay different here.
+    """
+    text = unicodedata.normalize("NFKC", name)
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    # Without them, other letters can belong together.
+    text = unicodedata.normalize("NFKC", _UNSEEN.sub("", text)).casefold()
+    text = " ".join(unicodedata.normalize("NFKC", text).split())
+    return text.removeprefix("person:").lstrip()
 
 
 @dataclass(frozen=True)

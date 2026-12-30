@@ -18,6 +18,8 @@ from kinetic_trust_library.v3.api import (
 from kinetic_trust_library.v3.sensor_config import installed_signal_slots
 
 from .forms import DeclarationRefused
+from .people import read_people
+from .roots import Attestations
 from .rules import ALGORITHM, LEVEL, digest, read_rules
 from .sources import Action, Policy, Pressure, Sources, digest_of, sensor_configuration
 
@@ -56,6 +58,12 @@ class ZoneRules:
         said = {name: rules.body[name] for name in rules.body.keys() - _NUMBERS}
         self.definition = digest(said)
         self.repair = rules.body["repair"]
+        self.external_root = rules.body["external_root"]
+        self.attestations = Attestations(
+            self.zone,
+            read_people(declaration.get("people", {})),
+            self.external_root["adjudicator"],
+        )
         self.software = rules.body["software"]
         self.issuer = _address(declaration["programs"]["oracle"])
         self.audience = _address(declaration["programs"]["pep"])
@@ -132,6 +140,7 @@ class ZoneRules:
             topology_epoch=self.version,
             mass=InstalledZoneMassCeiling(self.zone, rules["mass_ceiling"]),
             action=self._classify,
+            attested=self.attestations.read,
         )
         self.geometry = self._geometry(rules["margins"], ambient)
 

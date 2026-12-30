@@ -14,6 +14,7 @@ from ..common.records import read_time
 from ..common.signing_key import create_signing_key, open_signing_key
 from .agents import draft
 from .assessor import check_order, sign_order
+from .attestation_commands import add_attestation_commands
 from .soul import CONSTRAINTS
 
 __all__ = ["add_commands"]
@@ -214,7 +215,7 @@ def _breach_list(options):
         rules = "the rules of " if breach["rule"] else ""
         print(f"{breach['breach_id']}  {rules}{breach['agent_id']}")
         # Who took part, and what happened, is forgotten after a while.
-        reason = breach["reason"] or "forgotten"
+        reason = plain(breach["reason"] or "forgotten")
         print(f"  {breach['entry_class']}, {breach['breached_at']}: {reason}")
         if closed is None:
             _print_repair(breach)
@@ -502,3 +503,4 @@ def add_commands(subject, command, asking):
     _add_answers(subject, asking)
     _add_breaches(subject, asking)
     _add_assessments(subject, command, asking)
+    add_attestation_commands(subject, asking)

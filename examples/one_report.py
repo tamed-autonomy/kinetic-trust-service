@@ -58,6 +58,9 @@ def now():
 
 
 class Example:
+    # How sure the operator is about who the agent is.
+    assurance = 1
+
     def __init__(self, home):
         self.home = home
         self.zone = home / "zone"
@@ -133,13 +136,46 @@ class Example:
         rules["assessors"] = json.loads(printed.partition("\n")[2])
         rules["actions"][WRITE]["affected_outside"] = []
         rules["actions"][WRITE]["assessment"]["specification"] = DIGEST
+        self.change(rules)
         draft["people"] = await self.people()
         file = self.write("declaration.json", draft)
         await self.admin("declaration", "sign", self.zone, file)
 
+    def change(self, rules):
+        """Change what the zone declares. This example leaves it as it is."""
+
     async def people(self):
-        """Return the keys of those who repair breaches. This example has none."""
+        """Return the keys of those who sign something about agents. Here nobody does."""
         return {}
+
+    async def key(self, command, person, **more):
+        """Let a person make a key, and return the public half."""
+        secret, public = self.of(person, "key"), self.of(person, "public")
+        words = ("--person", person, "--out", public)
+        await self.do(command, "key", secret, *words, *self.secretly())
+        return {
+            kid: entry | more for kid, entry in json.loads(public.read_text()).items()
+        }
+
+    def of(self, person, what):
+        """Return where a person has a file."""
+        name = person.lower().replace(" ", "-").replace(":", "-")
+        return self.home / f"{name}-{what}.json"
+
+    def secretly(self):
+        return "--passphrase-file", self.passphrase
+
+    async def sign(self, module, person, command, file, *words):
+        """Let a person sign something, and return the signed file."""
+        signed = self.of(person, command)
+        print(
+            await self.do(
+                *(module, command, file, "--key", self.of(person, "key")),
+                *("--out", signed, *self.secretly(), *words),
+            ),
+            end="",
+        )
+        return signed
 
     def write(self, name, value):
         path = self.home / name
@@ -220,6 +256,7 @@ class Example:
         text = await self.admin("agent", "draft", AGENT)
         body = json.loads(text) | {
             "lineage_id": "example-lineage",
+            "assurance_level": self.assurance,
             "transaction_count": 20000,
             "resilience_history": [
                 {

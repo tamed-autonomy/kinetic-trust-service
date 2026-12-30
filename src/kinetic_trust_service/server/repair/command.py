@@ -11,19 +11,12 @@ import time
 from pathlib import Path
 
 from ..common.asking import day
-from ..common.command import (
-    Mistake,
-    ask_passphrase,
-    passphrase_option,
-    plain,
-    read_file,
-    run_command,
-)
+from ..common.command import Mistake, passphrase_option, plain, read_file, run_command
 from ..common.documents import moment
 from ..common.files import check_new, write_public
 from ..common.forms import WORDS, DeclarationRefused, check_text
+from ..common.person_key import add_key_command, open_person_key
 from ..common.records import read_time
-from ..common.signing_key import create_signing_key, open_signing_key
 from .review import LARGEST_REVIEW, check_review, silent_in, verification
 from .statements import (
     RELATIONS,
@@ -35,21 +28,6 @@ from .statements import (
 )
 
 __all__ = ["main"]
-
-_KEY = "repair-key"
-
-
-def _make_key(options):
-    check_text(options.person, WORDS, "--person")
-    # Before the passphrase, and before there is a key without its public half.
-    check_new(options.file, options.out)
-    passphrase = ask_passphrase(options, "New passphrase for this key", twice=True)
-    kid, public = create_signing_key(
-        options.file, passphrase, purpose=_KEY, holder=options.person, prefix="key"
-    )
-    entry = {"person": options.person, **public, "verifies": False}
-    write_public(options.out, json.dumps({kid: entry}, indent=2).encode())
-    print(f"Keep {options.file}. {options.out} is for the operator.")
 
 
 def _show(order):
@@ -97,8 +75,7 @@ def _sign(options, order, kind, said, *, show=_show, about=None, **more):
     """Sign one statement, after showing what it is about and what it means."""
     show(about or order)
     print(said)
-    passphrase = ask_passphrase(options, "Passphrase of this key")
-    key, kid, person = open_signing_key(options.key, passphrase, purpose=_KEY)
+    key, kid, person = open_person_key(options)
     signed = make_statement(
         order, kind, person=person, key=key, kid=kid, now=int(time.time()), **more
     )
@@ -258,14 +235,7 @@ def main(arguments=None):
         prog="ktp-repair", description="Take part in the repair of a breach."
     )
     commands = parser.add_subparsers(title="commands", required=True, metavar="COMMAND")
-    text = "Make your key. Only you should do this, on your own computer"
-    found = commands.add_parser(
-        "key", help=text, description=text, parents=[passphrase_option()]
-    )
-    found.set_defaults(run=_make_key)
-    found.add_argument("file", type=Path, help="the new key file")
-    found.add_argument("--person", required=True, help="your name in the zone")
-    found.add_argument("--out", type=Path, required=True, help="for the operator")
+    add_key_command(commands)
     found = _add_statement(
         commands, "seek", _seek, "Ask for the repair, as who answers for the agent"
     )

@@ -90,6 +90,7 @@ def modeled_evidence(inputs, observation, algorithm, now, *, evaluated_at):
         breaches=audit.breaches,
         ledger=audit.ledger,
         obligations=list(owed) if type(owed) is tuple else None,
+        roots=[],
     )
 
 

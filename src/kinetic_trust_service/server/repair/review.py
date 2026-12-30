@@ -4,12 +4,8 @@ The operator sends it as one file. The verifier can check every signature in it 
 and signs its digest. So the Oracle sees if anybody said something else since.
 """
 
-import re
-
-from kinetic_trust_library.v3.api import KTPError
-
-from ..common.forms import DeclarationRefused, check_object, check_text
-from ..common.jws import check_over
+from ..common.forms import DeclarationRefused, check_object
+from ..common.key_beside import check_with
 from ..common.rules import digest
 from .statements import (
     RELATIONS,
@@ -35,8 +31,6 @@ LARGEST_REVIEW = 2**22
 LARGEST_STATEMENT = 2**18
 
 _ENTRY = ("signed", "key", "entered_for_this_breach")
-_KEY = {"alg": "EdDSA", "crv": "Ed25519", "kty": "OKP"}
-_VALUE = re.compile("[A-Za-z0-9_-]{43}")
 # First what the one who answers for the agent said, then everybody else.
 _FIRST = ("seek", "acknowledge")
 
@@ -61,7 +55,7 @@ def make_review(order, entries):
 
 def _check_entry(entry, order):
     check_object(entry, "a statement", *_ENTRY)
-    signed, key = entry["signed"], entry["key"]
+    signed = entry["signed"]
     if type(signed) is not dict:
         raise DeclarationRefused("signed: needs an object")
     if type(entry["entered_for_this_breach"]) is not bool:
@@ -69,18 +63,7 @@ def _check_entry(entry, order):
     check_statement(signed, order)
     if signed["kind"] == "verify":
         raise DeclarationRefused("kind: verify is not for a review")
-    check_object(key, "key", *_KEY, "x")
-    check_text(key["x"], _VALUE, "key.x")
-    if any(key[name] != value for name, value in _KEY.items()):
-        raise DeclarationRefused("key: is one for EdDSA with Ed25519")
-    try:
-        right = check_over(signed, key, kid=signed["key_id"], kind=STATEMENT)
-    except KTPError as error:
-        raise DeclarationRefused(f"key: {error}") from None
-    if not right:
-        raise DeclarationRefused(
-            f"signature: this is none of {signed['person']} with the key beside it"
-        )
+    check_with(signed, entry["key"], kind=STATEMENT)
 
 
 def check_review(review):

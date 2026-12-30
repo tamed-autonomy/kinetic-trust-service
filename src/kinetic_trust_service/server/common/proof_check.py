@@ -27,12 +27,12 @@ SIGNED_WITH = "ES256"
 FULLY_VERIFIED = 8
 
 
-def proof_check(rules, agent, *, keys, revoked, signs=lambda: None):
+def proof_check(rules, agent, *, keys, revoked, roots, signs=lambda: None):
     """Return the check for the proofs of one agent.
 
     ``keys`` returns the Oracle's keys for proofs by name, as they are now, and
     ``signs`` the name of the one that signs. ``revoked`` tells whether the proof
-    with a given name is revoked.
+    with a given name is revoked. ``roots`` returns the attestations behind the agent.
     """
 
     def current_keys(*, issuer, zone, evaluated_at):
@@ -53,4 +53,5 @@ def proof_check(rules, agent, *, keys, revoked, signs=lambda: None):
         ceilings={"zone_mass": wire_number(rules.policy.mass.ceiling)},
         keys=current_keys,
         status=status,
+        roots=roots,
     )

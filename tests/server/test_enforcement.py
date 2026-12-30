@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import rfc8785
 from kinetic_trust_library.v3.api import InstalledGeometryCarrierVerifier
 
+from kinetic_trust_service.server.common.certificates import KINDS
 from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.common.clock import _STEADY
 from kinetic_trust_service.server.common.refusal import Refusal
@@ -254,7 +255,7 @@ class Asking(EnforcingCase):
         self.denied("PROOF_MISSING", 401, "MISSING_TRUST_PROOF", request)
 
     def test_only_an_agent_can_act(self):
-        for kind in ("operator", "auditor", "sensor", "oracle", "recorder", "pep"):
+        for kind in sorted(KINDS - {"agent"}):
             with self.subTest(kind=kind):
                 name = f"{kind}:zone:test:somebody"
                 caller = SimpleNamespace(kind=kind, ktp_id=name)

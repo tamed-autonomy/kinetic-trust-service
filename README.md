@@ -18,7 +18,7 @@ not an official KTP SDK and is not certified, maintained, or endorsed by NMCITRA
 |---|---|
 | `kinetic_trust_service` | `Invocation`, `evaluate_invocation` and `revalidate_invocation`: evaluate one v3 request with your installed Library policy. See the [native wiring guide](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/native-v3.md). |
 | `kinetic_trust_service.v3.local` | Offline adapters for integration tests, used by the separate `kinetic-trust-reference` project. Evidence and credentials are simulated. The clock is real unless a test installs its own. Do not use them in production. |
-| `kinetic_trust_service.server` | The first real server, in progress. It has the Oracle, the enforcement point and the Flight Recorder. So far they protect a small store of reports. `examples/one_report.py` sets up a whole zone and shows them at work, and `examples/one_repair.py` what happens after a breach. See the [server guide](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/server.md). |
+| `kinetic_trust_service.server` | The first real server, in progress. It has the Oracle, the enforcement point and the Flight Recorder. So far they protect a small store of reports. `examples/one_report.py` sets up a whole zone and shows them at work, `examples/one_repair.py` what happens after a breach, and `examples/one_attestation.py` how a person outside the zone stands behind an agent. See the [server guide](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/docs/server.md). |
 
 The version 2.1 modules `evidence` and `issuance` are gone, because Library 3.0.0
 has no version 2.1 code to compose. For KTP v2.1.0, stay on the published 2.1
