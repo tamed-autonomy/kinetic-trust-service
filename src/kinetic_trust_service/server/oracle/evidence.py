@@ -14,7 +14,7 @@ from ..common.calendar import Calendar
 from ..common.documents import read_object
 from ..common.records import new_record
 from ..common.sources import Evidence, Sources
-from .account import ACCOUNT_TABLES, Account
+from .account import ACCOUNT_TABLES, PROFILE_CHANGES, Account
 from .agents import AGENT_ENDS, AGENT_TABLES, Agents
 from .assessments import ASSESSMENT_TABLES, Assessments
 from .breaches import BREACH_SHARES, BREACH_TABLES, Breaches
@@ -36,7 +36,7 @@ _REMEMBERED = 1000
 
 KNOWLEDGE_TABLES = AGENT_TABLES + SOUL_TABLES + BREACH_TABLES + ASSESSMENT_TABLES
 RECONCILING_TABLES = BREACH_SHARES + CLOSING_TABLES + ACCOUNT_TABLES
-AMENDING_TABLES = RULE_TABLES + AGENT_ENDS + RAISE_TABLES
+AMENDING_TABLES = RULE_TABLES + AGENT_ENDS + RAISE_TABLES + PROFILE_CHANGES
 
 
 def _history(agent):

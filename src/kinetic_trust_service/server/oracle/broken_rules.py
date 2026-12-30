@@ -52,6 +52,11 @@ RULE_TABLES = (
         tier TEXT NOT NULL,
         breach_id TEXT REFERENCES breaches (breach_id) ON DELETE CASCADE
     )""",
+    # When the Oracle knew the last time in which tier the zone is. Before this version it
+    # never did, and the last time that it stored anything comes closest.
+    "CREATE TABLE last_look (seen_at INTEGER NOT NULL)",
+    """INSERT INTO last_look
+       SELECT 1000 * ifnull(max(value), 0) FROM floors WHERE name = 'clock'""",
 )
 
 # The pattern that a tier is. Every other pattern has the name of a class of breaches.
@@ -88,9 +93,6 @@ class BrokenRules:
         self._now = clock.milliseconds
         self._agent_of = agent_of
         self._tier = tier
-        # When it saw the tier of the zone the last time. That can have been before this
-        # program started.
-        self._seen_at = store.floor("clock")[0] * 1000
         breaches.added.append(self._came_later)
         breaches.leaving.append(self._check_withdrawal)
 
@@ -112,10 +114,13 @@ class BrokenRules:
         tier = self._tier()
         with self._store.read() as db:
             due = self._recurring(db) or self._is_new(db, tier)
+            # Only the window in which that was matters, so one write for each is enough.
+            is_late = self._start(self._seen_at(db)) != self._start()
         if due:
             self._enter_due(tier)
-        if tier is not None:
-            self._seen_at = self._now()
+        if tier is not None and is_late:
+            with self._store.write() as db:
+                db.execute("UPDATE last_look SET seen_at = ?", (self._now(),))
 
     def _enter_due(self, tier):
         with self._store.write() as db:
@@ -203,6 +208,10 @@ class BrokenRules:
             return False
         return tier != self._seen(db) or self._is_back(db)
 
+    @staticmethod
+    def _seen_at(db):
+        return db.execute("SELECT seen_at FROM last_look").fetchone()[0]
+
     def _change_tier(self, db, tier):
         """Remember another tier. A higher one breaks the rules, if a tier has not broken
         them already."""
@@ -232,7 +241,7 @@ class BrokenRules:
                        SELECT breach_id FROM led_to
                        WHERE rules_id IN (SELECT breach_id FROM seen_tier))
                    ORDER BY number"""
-        start = self._start(min(self._seen_at, self._now()))
+        start = self._start(min(self._seen_at(db), self._now()))
         return [name for (name,) in db.execute(query, (start,))]
 
     @staticmethod

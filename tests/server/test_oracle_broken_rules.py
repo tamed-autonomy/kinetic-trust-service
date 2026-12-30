@@ -2,14 +2,17 @@
 
 import json
 import unittest
+from contextlib import closing
 from unittest.mock import patch
 
 import rfc8785
+from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.server.oracle import broken_rules
 from kinetic_trust_service.server.oracle.broken_rules import BrokenRules
+from kinetic_trust_service.server.oracle.evidence import AMENDING_TABLES
 from kinetic_trust_service.server.repair.review import LARGEST_STATEMENT
 
-from .oracle import AGENT, OPERATOR, OTHER
+from .oracle import AGENT, NOW, OPERATOR, OTHER
 from .repairing import AUTHORITY, OWNER, VERIFIER, verified
 from .test_oracle_breaches import AWAY, DAY, ENTRY
 from .test_oracle_closing import OTHERS, THEIR_KEY, UNREPAIRED, ClosingCase
@@ -628,14 +631,50 @@ class Tiers(RuleCase):
         self.assertEqual(seen(), before)
 
     def test_nor_does_a_start_after_a_long_time(self):
-        """The program has stored when it ran the last time."""
-        names = [self.enter(), self.enter(OTHER)]
-        self.store.raise_floor("clock", self.now // 1000)
+        """It can have stopped before anybody looked, more than once. It has stored the
+        time of its clock then, but nobody saw the tier."""
+        before = self.enter()
+        self.close(before)
         self.now += 30 * DAY
-        self.open()
+        self.look()
+        names = [self.enter(), self.enter(OTHER)]
+        self.now += 30 * DAY
+        for _ in range(2):
+            self.open()
+            self.store.raise_floor("clock", self.now // 1000)
         names.append(self.enter())
         (found,) = self.open_rules()
         self.assertEqual(self.led_to(found["breach_id"]), names)
+
+    def test_a_look_is_stored_once_for_each_window(self):
+        """The Oracle looks every few seconds."""
+        look = self.knowledge.broken.look
+        look()
+        self.now += 5000
+        with patch.object(self.store, "write", side_effect=AssertionError):
+            look()
+        self.now += DAY
+        before = self.last_look()
+        look()
+        self.assertEqual((before, self.last_look()), (NOW * 1000, self.now))
+
+    def last_look(self):
+        with self.store.read() as db:
+            return db.execute("SELECT seen_at FROM last_look").fetchone()[0]
+
+    def test_an_upgrade_knows_when_the_program_ran_the_last_time(self):
+        """There were no tiers before that, so only that can tell."""
+        older = self.UPGRADES[: self.UPGRADES.index(AMENDING_TABLES)]
+        for clock, seen in ((None, 0), (NOW, NOW * 1000)):
+            path = self.path.with_name(f"older-{clock}.db")
+            Store.create(path, owner=self.owner, upgrades=older)
+            with closing(Store(path, owner=self.owner, upgrades=older)) as store:
+                if clock is not None:
+                    store.raise_floor("clock", clock)
+            store = Store(path, owner=self.owner, upgrades=self.UPGRADES)
+            with closing(store), store.read() as db:
+                found = db.execute("SELECT seen_at FROM last_look").fetchall()
+            self.assertEqual(found, [(seen,)])
 
     def tier(self, name):
         """Let Library say in which tier the zone is."""

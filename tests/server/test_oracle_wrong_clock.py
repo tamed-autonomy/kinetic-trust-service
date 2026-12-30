@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from kinetic_trust_service.server.common.records import write_time
+from kinetic_trust_service.server.oracle import dates
 
 from .oracle import DAY, OPERATOR, OTHER
 from .repairing import AUTHORITY, CUSTOMER, OWNER
@@ -188,10 +189,46 @@ class Storing(WrongClockCase):
         self.open()
         content = self.records()[-1]["content"]
         self.assertEqual(
-            content, {"event": "times_corrected", "breaches": [late], "agents": []}
+            content,
+            {
+                "event": "times_corrected",
+                "breaches": [late],
+                "agents": [],
+                "count": {"breaches": 1, "agents": 0},
+            },
         )
         self.assertNotIn(near, content["breaches"])
         self.assertLess(max(self.times()), right)
+
+    def test_the_record_names_no_more_than_fit(self):
+        """Otherwise the program could not start any more."""
+        right = self.now
+        self.now += YEAR
+        names = [self.enter() for _ in range(3)]
+        self.now = right + 5000
+        with patch.object(dates, "MOST_NAMED", 2):
+            self.open()
+        content = self.records()[-1]["content"]
+        self.assertEqual(content["breaches"], sorted(names)[:2])
+        self.assertEqual(content["count"], {"breaches": 3, "agents": 0})
+        self.assertLess(max(self.times()), self.now)
+
+    def test_who_asks_in_that_moment_changes_no_account(self):
+        """Somebody can still read what was there before, and store it afterwards."""
+        self.declare(("key-5", OTHERS[1]))
+        self.knowledge.breaches.withdraw(self.breach, "Another one", by=OPERATOR)
+        first, second = self.enter(), self.enter(OTHER)
+        self.close(first)
+        self.others_repair(second, harmed=AUTHORITY)
+        self.now += 2 * DAY
+        self.wrong(5000)
+        self.open(changed("repair/criticality", 1.01))
+        account = self.knowledge._account
+        with self.store.read() as db:
+            before = account.ledger(db, now=self.now, owners=())
+            self.set_right()
+            self.assertEqual(account.ledger(db, now=self.now, owners=()), before)
+        self.assertEqual(self.ambient().metrics.banked_excess, 1)
 
     def test_that_is_done_once(self):
         self.open()

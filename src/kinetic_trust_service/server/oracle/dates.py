@@ -10,6 +10,9 @@ from ..common.records import new_record
 
 __all__ = ["DATED", "Dates"]
 
+# So many names of each kind fit into one record.
+MOST_NAMED = 500
+
 _SINCE = "json_extract(facts, '$.since')"
 # Every date in milliseconds that counts for a breach or its repair: the table, what names
 # the row, what the record calls it, the date, and how to write that.
@@ -95,6 +98,7 @@ class Dates:
             )
             if kind is not None:
                 late[kind] |= {name for old, name in rows if old > now}
-        content = {name: sorted(names) for name, names in late.items()}
+        content = {kind: sorted(names)[:MOST_NAMED] for kind, names in late.items()}
         content["event"] = "times_corrected"
+        content["count"] = {kind: len(names) for kind, names in late.items()}
         self._put(db, new_record("system_event", at=now, content=content))

@@ -218,8 +218,14 @@ Do this only after such a mistake. The stored time is what keeps expired rights 
 becoming valid again. If the program has made a signing key in the meantime, replace
 it. When the Oracle starts again and trusts its clock, it brings back to now every date
 in the future that it has stored for a breach, a repair, an agent or the rules. They keep
-their order. So each breach still belongs to the rules and to the owner of its time. The
-Flight Recorder hears which breaches and which agents have another date now.
+their order. So each breach still belongs to the rules and to the owner of its time. For
+that, a date from just before now can move by some milliseconds too. The Flight Recorder
+hears which breaches and which agents had a date in the future: how many, and the names of
+500 of each.
+
+What somebody has signed keeps its date, and so does the order of a repair. If a repair was
+ordered and closed while the clock was ahead, nobody can say that harm remains before that
+date.
 
 To see what a program needs, ask it. `--as` names your own directory with `secret`,
 `tls.key` and `tls.pem`:

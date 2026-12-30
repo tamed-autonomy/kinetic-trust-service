@@ -18,7 +18,7 @@ from kinetic_trust_library.v3.ambient_ledger import (
 from ..common.documents import read_object
 from ..common.rules import digest
 
-__all__ = ["ACCOUNT_TABLES", "AWAY", "Account", "counted"]
+__all__ = ["ACCOUNT_TABLES", "AWAY", "PROFILE_CHANGES", "Account", "counted"]
 
 AWAY = "seeking-without-attendance"
 # This package's choice. With fewer breaches, a single one that came from a repair says
@@ -36,7 +36,7 @@ def counted(table):
 
 
 ACCOUNT_TABLES = (
-    # Goes up with every change of a breach or of a repair.
+    # Goes up with every change that the account follows from.
     "CREATE TABLE breach_changes (number INTEGER NOT NULL)",
     "INSERT INTO breach_changes VALUES (0)",
     *counted("breaches"),
@@ -48,6 +48,10 @@ ACCOUNT_TABLES = (
         body BLOB NOT NULL
     )""",
 )
+
+
+# Other rules change the account as well.
+PROFILE_CHANGES = counted("ambient_profiles")
 
 
 def _essence(raw):
@@ -106,7 +110,7 @@ class Account:
 
         An excess counts by the rules of its time. New ones must not clear it.
         """
-        now, raw, self._composed = now // 1000, self._rules.policy.ambient, None
+        now, raw = now // 1000, self._rules.policy.ambient
         query = """SELECT number, since, body FROM ambient_profiles
                    ORDER BY number DESC LIMIT 1"""
         # Such a time came from a wrong clock, so those rules never counted.
