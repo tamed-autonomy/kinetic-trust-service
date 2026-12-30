@@ -45,19 +45,19 @@ class Answering(FactsCase):
         self.assertEqual(found["taken_at"], write_time(self.now))
         self.assertEqual(found["request_id"], "request-1")
 
-    def test_a_history_is_sent_only_if_it_is_not_that_of_the_proof(self):
-        """It can have hundreds of acts, and the enforcement point has it already."""
+    def test_a_history_is_one_total(self):
+        """It can have thousands of acts, and nobody has to read them again."""
         self.pass_time(1)
-        found = self.about()
-        self.assertEqual(found["evidence"].keys(), Evidence.__dataclass_fields__.keys())
-        self.assertIsNone(found["evidence"]["agent"])
-        of_proof = self.proofs.behind(self.proof["proof_id"])["basis"]["evidence"]
+        found = self.about()["evidence"]
+        self.assertEqual(found.keys(), Evidence.__dataclass_fields__.keys())
+        total = {"acts": 500, "score": "4500", "maximum_friction": "0.95"}
+        self.assertEqual(found["agent"]["resilience_total"], total)
+        self.assertEqual(found["agent"]["trajectory_length"], 20000)
+        self.assertNotIn("resilience_history", found["agent"])
         count = {"transaction_count": 999}
         self.knowledge.agents.change(AGENT, count, by=OPERATOR)
         found = self.about()
-        self.assertEqual(
-            found["evidence"]["agent"], {**of_proof["agent"], "trajectory_length": 999}
-        )
+        self.assertEqual(found["evidence"]["agent"]["trajectory_length"], 999)
         # A proof from before the change does not count any more.
         self.assertTrue(found["proof"]["revoked"])
 

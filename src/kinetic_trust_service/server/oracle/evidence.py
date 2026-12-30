@@ -4,6 +4,7 @@ import hashlib
 import logging
 from decimal import ROUND_DOWN, Decimal
 from fractions import Fraction
+from functools import partial
 
 import rfc8785
 from kinetic_trust_library import ValidationError
@@ -16,14 +17,18 @@ from ..common.entries import checked
 from ..common.records import new_record
 from ..common.sources import Evidence, Roots, Sources, chosen_root
 from .account import ACCOUNT_TABLES, PROFILE_CHANGES, Account
+from .acts import Acts
 from .agents import AGENT_ENDS, AGENT_TABLES, Agents
 from .assessments import ASSESSMENT_TABLES, Assessments
 from .breaches import BREACH_SHARES, BREACH_TABLES, Breaches
 from .broken_rules import RULE_TABLES, BrokenRules
 from .bypassed import Bypassed
 from .closing import CLOSING_TABLES, RAISE_TABLES, Closings
+from .corrections import Corrections
 from .costs import wire_share, wire_standing
 from .dates import Dates
+from .histories import told
+from .lifts import Lifts
 from .readings import Readings
 from .repairs import Repairs
 from .soul import SOUL_TABLES, Soul
@@ -34,6 +39,7 @@ __all__ = [
     "AMENDING_TABLES",
     "KNOWLEDGE_TABLES",
     "RECONCILING_TABLES",
+    "REPAIRED",
     "VOUCHER_TABLES",
     "Knowledge",
 ]
@@ -41,22 +47,28 @@ __all__ = [
 _LOG = logging.getLogger("kinetic_trust_service.server")
 # So many standings are kept. Then all of them are calculated again.
 _REMEMBERED = 1000
+# What the evidence calls the ceiling after a repair, as ``Lifts`` finds it. Library has
+# its own, which is as high or higher.
+REPAIRED = "repaired_breaches"
+# Library counts no further.
+_MOST = 2**53 - 1
 
 KNOWLEDGE_TABLES = AGENT_TABLES + SOUL_TABLES + BREACH_TABLES + ASSESSMENT_TABLES
 RECONCILING_TABLES = BREACH_SHARES + CLOSING_TABLES + ACCOUNT_TABLES
 AMENDING_TABLES = RULE_TABLES + AGENT_ENDS + RAISE_TABLES + PROFILE_CHANGES
 
 
-def _history(agent):
-    """Return what Library needs to know about an agent for its standing."""
+def _history(agent, done):
+    """Return what Library needs to know about an agent for its standing. It has
+    ``done`` something here since the operator said what it did before."""
     return {
         "generation": agent["lineage"]["generation"],
         "identity_assurance_level": agent["assurance_level"],
-        "trajectory_length": agent["transaction_count"],
+        "trajectory_length": min(_MOST, agent["transaction_count"] + done.transactions),
         # The rules give the word of other agents no weight.
         "peer_score": 0,
         "additional_ceilings": {},
-        "resilience_history": agent["resilience_history"],
+        "resilience_total": told(agent).plus(done.total).record(),
     }
 
 
@@ -80,6 +92,7 @@ class Knowledge:
         self.agents = Agents(
             store, **shared, ended=Assessments.end_all, entitled=rules.entitled
         )
+        self.acts = Acts(store, put=put, clock=clock)
         self.readings = Readings(rules, now=now)
         self.soul = Soul(rules, store, **shared)
         self.breaches = Breaches(
@@ -88,6 +101,14 @@ class Knowledge:
             **shared,
             agent_of=self.agents.find_then,
             standing_then=self._standing_then,
+            lifts=partial(Lifts, rules),
+        )
+        self.corrections = Corrections(
+            store,
+            **shared,
+            agents=self.agents,
+            acts=self.acts,
+            breaches=self.breaches,
         )
         self.calendar = Calendar(store, now=now, sure=clock.confirmed)
         self.broken = BrokenRules(
@@ -142,11 +163,14 @@ class Knowledge:
         )
         self.settle = self._dates.settle
         self.settle()
-        self.hears = (self.breaches.confirmed, self.closings.confirmed)
+        self.hears = (
+            *(self.breaches.confirmed, self.closings.confirmed),
+            self.acts.confirmed,
+        )
         self.jobs = (
             *(self.settle, self.broken.look),
             *(self.closings.forget, self.soul.forget),
-            *(self.vouchers.look, self.vouchers.forget),
+            *(self.vouchers.look, self.vouchers.forget, self.acts.forget),
         )
         self.assessments = Assessments(
             rules, store, **shared, agent_of=self.agents.find
@@ -156,20 +180,22 @@ class Knowledge:
 
     def _standing_of(self, db, raw):
         """Return the standing for a registration as it is stored. The same one with the
-        same person behind it gets the same standing, so this calculates it once."""
+        same acts and the same person behind it gets the same standing, so this
+        calculates it once."""
         agent, now = read_object(raw.encode()), self._now()
         name = agent["agent_id"]
         roots = self.vouchers.known(db, name)
-        known = self._known(now=now, agent=_history(agent), roots=roots)
+        history = _history(agent, self.acts.now(db, name))
+        known = self._known(now=now, agent=history, roots=roots)
         choice = Roots.of(self._rules.policy, name, known).select(
             evaluated_at=now // 1000
         )
-        behind = rfc8785.dumps(chosen_root(choice))
-        key = hashlib.sha256(raw.encode() + behind).digest()
+        behind = rfc8785.dumps([name, history, chosen_root(choice)])
+        key = hashlib.sha256(behind).digest()
         if key not in self._standings:
             if len(self._standings) >= _REMEMBERED:
                 self._standings.clear()
-            self._standings[key] = self._standing(agent, roots, now)
+            self._standings[key] = self._standing(name, history, roots, now)
         return self._standings[key]
 
     @staticmethod
@@ -197,24 +223,27 @@ class Knowledge:
         evidence = self._known(now=now, **known)
         return operation, Sources(self._rules.policy, operation, lambda _: evidence)
 
-    def _standing(self, agent, roots, at):
+    def _standing(self, name, history, roots, at):
         """Return the standing that an agent would have at a moment without any breach,
-        with those who stood behind it."""
-        _, sources = self._sources(
-            agent["agent_id"], now=at, agent=_history(agent), roots=roots
-        )
+        with its history and those who stood behind it."""
+        _, sources = self._sources(name, now=at, agent=history, roots=roots)
         return sources.standing(evaluated_at=at // 1000).base.base_trust
 
     def _standing_then(self, db, agent, at):
-        roots = self.vouchers.known_then(db, agent["agent_id"], at)
-        return self._standing(agent, roots, at)
+        name = agent["agent_id"]
+        roots = self.vouchers.known_then(db, name, at)
+        history = _history(agent, self.acts.then(db, name, at))
+        return self._standing(name, history, roots, at)
 
     def standing(self, agent):
         """Return it by the name of the agent, or None if nobody knows that one."""
         with self._store.read() as db:
             found = self.agents.find(db, agent)
+            if found is None:
+                return None
             roots = self.vouchers.known(db, agent)
-        return found and self._standing(found, roots, self._now())
+            history = _history(found, self.acts.now(db, agent))
+        return self._standing(agent, history, roots, self._now())
 
     def shown(self, agent):
         """Return a registered agent with its standing. That is None as long as a breach
@@ -235,10 +264,10 @@ class Knowledge:
         barred, ceiling = self.breaches.limit(db, agent, lineage)
         return barred, self._under(db, raw, ceiling)
 
-    def _under(self, db, raw, *ceilings):
-        """Return the standing for a registration, under each ceiling that is not None."""
-        found = [Decimal(str(ceiling)) for ceiling in ceilings if ceiling is not None]
-        return min([self._standing_of(db, raw), *found])
+    def _under(self, db, raw, ceiling):
+        """Return the standing for a registration, under a ceiling if there is one."""
+        standing = self._standing_of(db, raw)
+        return standing if ceiling is None else min(standing, Decimal(str(ceiling)))
 
     def confirm(self, date, *, by):
         """Forget again what is due after a long pause: ``by`` says what date it is."""
@@ -345,15 +374,16 @@ class Knowledge:
         found += self.vouchers.warnings()
         found += self.calendar.warnings()
         with self._store.read() as db:
-            agents, ceilings = self.agents.raw(db), self.breaches.ceilings(db)
+            agents = self.agents.raw(db)
+            ceilings = self.breaches.ceilings(
+                db,
+                {
+                    agent: read_object(raw.encode())["lineage_id"]
+                    for agent, raw in agents.items()
+                },
+            )
             standings = [
-                self._under(
-                    db,
-                    raw,
-                    ceilings.get(("agent", agent)),
-                    ceilings.get(("lineage", read_object(raw.encode())["lineage_id"])),
-                )
-                for agent, raw in agents.items()
+                self._under(db, raw, ceilings[agent]) for agent, raw in agents.items()
             ]
         for agent in agents:
             if (why := self.agents.not_entitled(agent)) is not None:
@@ -391,16 +421,20 @@ class Knowledge:
             found = self.agents.find(db, agent)
             if found is None:
                 return None
+            history = _history(found, self.acts.now(db, agent))
+            breaches, ceiling = self.breaches.known(db, agent, found["lineage_id"])
+            if ceiling is not None:
+                history["additional_ceilings"] = {REPAIRED: ceiling}
             owners = self.agents.owners(db)
             readings = self.readings.newest()
             # After everything that it judges, so that nothing is from its future.
             now = self._now()
             return Evidence(
                 taken_at=now,
-                agent=_history(found),
+                agent=history,
                 readings=readings,
                 soul=self.soul.known(db, operation),
-                breaches=self.breaches.known(db, agent, found["lineage_id"]),
+                breaches=breaches,
                 ledger=self._account.ledger(db, now=now, owners=owners),
                 # No agent stands behind another one here.
                 obligations=[],

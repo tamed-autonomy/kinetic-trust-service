@@ -14,6 +14,7 @@ from ..common.program import SIGNING_TABLES, Program
 from ..common.refusal import Refusal
 from ..common.start import start
 from ..common.web import Response, Route, json_response
+from .acts import ACT_TABLES, Acts
 from .bypasses import BYPASS_TABLES, Bypasses
 from .gate import ENFORCEMENT_TABLES, Gate
 from .observing import OBSERVING_TABLES, Observing
@@ -24,6 +25,7 @@ UPGRADES = (
     *SIGNING_TABLES,
     ENFORCEMENT_TABLES,
     (*OBSERVING_TABLES, *BYPASS_TABLES),
+    ACT_TABLES,
 )
 
 _READERS = frozenset({"operator", "auditor"})
@@ -47,7 +49,10 @@ class Enforcer:
         program, rules = self.program, self.program.declaration.rules
         kept = program.declaration.body["records"]["kept"]["authorization_decision"]
         shared = {"put": program.outbox.put, "clock": program.clock}
-        observing = Observing(rules, program.store, boundary=program.ktp_id, **shared)
+        acts = Acts(program.store)
+        observing = Observing(
+            rules, program.store, boundary=program.ktp_id, acts=acts, **shared
+        )
         self.bypasses = Bypasses(
             *(rules, program.store),
             boundary=program.ktp_id,
@@ -65,12 +70,14 @@ class Enforcer:
             problems=partial(program.problems, besides=self.bypasses.problem),
             unexplained=self.bypasses.is_open,
         )
-        program.outbox.watchers.append(observing.confirmed)
+        program.outbox.watchers += [observing.confirmed, acts.confirmed]
         program.checks += [self.bypasses.altered, self.bypasses.problem]
+        program.advice.append(acts.warnings)
         program.jobs += [self.bypasses.look, self.bypasses.forget]
         program.tasks += [
             self.oracle.hold,
             partial(self.bypasses.tell, self.oracle.ask),
+            partial(acts.tell, self.oracle.ask),
         ]
         self.routes = (
             Route("GET", "/v1/bypasses", self._list_bypasses, callers=_READERS),

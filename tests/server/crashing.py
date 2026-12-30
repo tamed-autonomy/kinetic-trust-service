@@ -22,6 +22,7 @@ from kinetic_trust_service.server.common.records import pack_record
 from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.server.common.web import Request
 from kinetic_trust_service.server.enforcement import case, gate
+from kinetic_trust_service.server.enforcement.acts import Acts
 from kinetic_trust_service.server.enforcement.app import UPGRADES
 from kinetic_trust_service.server.enforcement.observing import Observing
 
@@ -88,7 +89,10 @@ def _main(file, wanted):
         clock=clock,
         record=put,
     )
-    observing = Observing(rules, store, boundary=given["owner"], put=put, clock=clock)
+    acts = Acts(store)
+    observing = Observing(
+        rules, store, boundary=given["owner"], put=put, clock=clock, acts=acts
+    )
     found = gate.Gate(
         rules,
         store,

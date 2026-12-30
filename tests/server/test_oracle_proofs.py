@@ -92,8 +92,8 @@ class Issuing(ProofCase):
         evidence = content["evidence"]
         self.assertEqual(set(evidence["readings"]), {*self.knowledge.readings.newest()})
         self.assertEqual(evidence["soul"]["example-registry"]["state"], "clear")
-        # The registration itself is in another record.
-        self.assertRegex(evidence["agent"], r"\Asha256:[0-9a-f]{64}\Z")
+        # What the agent has done is one total, and the acts are in other records.
+        self.assertEqual(evidence["agent"]["resilience_total"]["acts"], 500)
         # Nobody can use a proof that was read in a record.
         self.assertNotIn("jws", content)
 

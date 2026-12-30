@@ -218,11 +218,12 @@ ktp-admin clock reset /srv/ktp/oracle
 Do this only after such a mistake. The stored time is what keeps expired rights from
 becoming valid again. If the program has made a signing key in the meantime, replace
 it. When the Oracle starts again and trusts its clock, it brings back to now every date
-in the future that it has stored for a breach, a repair, an agent, the rules or somebody
-who stands behind an agent. They keep their order. So each breach still belongs to the
-rules and to the owner of its time. For that, a date from just before now can move by
-some milliseconds too. The Flight Recorder hears which breaches, agents and attestations
-had a date in the future: how many, and the names of 500 of each.
+in the future that it has stored for a breach, a repair, an agent, an act, the rules or
+somebody who stands behind an agent. They keep their order. So each breach still belongs
+to the rules and to the owner of its time. What was longer than a second becomes a second
+or two, because nobody knows how long it really was. To make room, a date from just before
+now can move a little too. The Flight Recorder hears which breaches, agents, acts and
+attestations had a date in the future: how many, and the names of 500 of each.
 
 What somebody has signed keeps its date, and so does the order of a repair. If a repair was
 ordered and closed while the clock was ahead, nobody can say that harm remains before that
@@ -577,10 +578,11 @@ Fill in the empty places of the draft first.
 | `metadata` | The `name`, the `purpose` and the `owner`. The owners are also who can answer for repairs in the zone. |
 | `assurance_level` | 1 to 3, as KTP-IDENTITY defines them. The standing is at most 40 with level 1, 80 with level 2 and 95 with level 3. |
 | `software` | The SHA-256 digests of the software, the model, the configuration, the tools and the permissions |
-| `transaction_count` | How often the agent has acted |
-| `resilience_history` | How it did under stress. This is what earns it standing. |
+| `transaction_count` | How often the agent had acted before you registered it |
+| `resilience_history` | How it did under stress before that. This is what earns it standing. |
 
-**All of this is your word.** The Oracle cannot look into an agent. `agent list`,
+**All of this is your word.** The Oracle cannot look into an agent. What it does here
+[adds to that](#what-an-agent-earns). `agent list`,
 `agent show`, `agent change` and `agent remove` do the rest. `change` takes a file
 with only the members that change. The registration of a removed agent stays in the
 database, because a breach can show later.
@@ -593,7 +595,7 @@ tier follows from each measurement, and the credential is the certificate.
 **By itself, no agent can do more here than an Observer:** read what is public, and
 write logs. This follows from the formula of KTP-CORE. Stress that an agent has
 survived gives 70 points at most, and it takes ten times as much for every 10 points
-more. The Oracle takes 500 events for one agent. If all of them are crises of the
+more. The Oracle takes 500 events from you for one agent. If all of them are crises of the
 highest risk, that gives a standing of about 37. An Analyst needs 58, and an Operator
 72. KTP gives up to 30 more points for [somebody outside the
 zone](#who-stands-behind-an-agent) who stands behind the agent. With both, an agent can be
@@ -608,6 +610,72 @@ something false.
 
 What the sensors report takes something off for each action. Below 22 an agent hibernates,
 and can send heartbeats only.
+
+#### What an agent earns
+
+Each report that an agent has written here counts as a transaction. If the zone was under
+stress, it also earns the agent something, which KTP-IDENTITY calls Proof of Resilience:
+
+1. Right before the enforcement point permits an action, the Oracle measures the stress of
+   the zone and the risk of the action. It keeps both.
+2. The enforcement point does the action, sees the report again, and records
+   [that it was done](#what-was-really-done).
+3. Once the Flight Recorder has that record, the enforcement point tells the Oracle. It
+   says nothing about the stress, because the Oracle has its own measurement.
+4. If the stress was above 0.3, the Oracle signs an attestation. The Flight Recorder gets
+   it as a record of the type `attestation`.
+5. With the receipt for that, the act counts.
+
+This takes some seconds. No stop of a program loses an act or counts one twice. If the
+Oracle does not take what it is told, the status page of the enforcement point says how
+many acts wait and why.
+
+| Stress of the zone | Above 0.3 | From 0.5 | From 0.7 | From 0.9 |
+|---|---|---|---|---|
+| What an act adds to the score | Its risk | Twice its risk | 5 times | 10 times |
+
+A score gives `10 · log10(1 + score)` points, 70 at most. So a single act means much to a
+new agent and little to an old one. Time takes nothing away. KTP-IDENTITY also wants 1,000
+transactions for a standing above 50, and 10,000 for one above 70.
+
+- **Only what was seen counts.** A refusal is no transaction. Neither is a report that was
+  gone or different when the enforcement point looked again.
+- An act without a measurement is a transaction and earns nothing. That happens if the
+  Oracle hears of it more than seven days later, or if the power failed right after the
+  measurement. If the agent was registered more than once, such an act does not count at
+  all, because nobody knows which registration it belongs to.
+- A request earns once, however often it was measured before it was permitted.
+- The Flight Recorder can have an attestation that never counted. An agent that ends its
+  own proofs at the wrong moment leaves one, and a second one follows that counts.
+- The Oracle keeps every act for as long as it has its database, about half a kilobyte
+  each. The standing at any earlier time follows from them.
+- KTP-IDENTITY also names good behavior in Adaptive Dormancy, and a recovery. Neither earns
+  anything here. An agent could ask for something dangerous only to be refused.
+- An agent that you remove and register again begins with what you say then. An act that
+  was measured before does not count for the new registration. The breaches of the agent
+  stay, because they belong to the lineage.
+
+```bash
+ktp-admin agent acts /srv/ktp/zone --as ~/ktp-operator agent:guarantor:7gen:optimized:a1b2c3d4
+```
+
+shows what you said and, apart from that, what was seen here, with the newest 100 acts. An
+agent can ask for its own at `GET /v1/agents/{agent_id}/acts`.
+
+**If an act was none,** take it back. Its name is the one in that list:
+
+```bash
+ktp-admin agent correct /srv/ktp/zone --as ~/ktp-operator DECISION --reason 'How you know that'
+```
+
+The agent then has what it would have without that act, and its proofs end. If it broke a
+rule after that act, that [breach can cost more](#what-a-repaired-breach-costs) now,
+because the standing at that time was lower. It never costs less, and no correction gives
+an agent more after a repair than its acts since then. Library also reads the greatest
+stress that the agent ever had. After a correction that is the first act of the worst kind
+that is left, so the number can be lower than it was, but it means the same. The Flight
+Recorder gets a record with your name and the reason, and the attestation stays there as it
+was. You cannot undo a correction, and **nobody can add an act**.
 
 ### Who stands behind an agent
 
@@ -1037,12 +1105,29 @@ The lineage gets back less than it had. The most that its agents can have is the
 at the time of the breach, less its `delta` in `rules.repair.classes`, a quarter in the
 draft. `unrepaired_raise` is added if somebody said that harm is not repaired. Another
 breach never costs less than the one before. For a class with a `delta` of 0.25, a
-standing of 80 becomes 60, and with another breach 45.
+standing of 80 becomes 60, and with another breach 45. KTP counts in seconds. So if
+agents of one lineage break rules twice in one second, what somebody earned in between
+gives nothing back for the second breach.
 
 - **After a repair an agent needs a new readiness test for every action.** The earlier
   ones were from before it, and so are the orders for one.
-- **This limit stays for now.** Only later acts of the agent can lift it, and these
-  programs cannot count acts yet.
+- **Only acts of the agent itself lift this limit**, those that it does after the repair is
+  in the audit chain. What counts is when the Oracle measured the act, and not when it
+  heard of it. The limit rises by as many points as [they add to its
+  resilience](#what-an-agent-earns). Neither time nor another entry of yours gives more. If
+  you register the agent again, that ends too.
+- **The acts lift it in the order in which the Oracle hears of them.** The enforcement point
+  tells them in the order in which they were done. If one from before the repair still came
+  later than others, those before it would lift nothing any more, also for a breach that
+  is entered already.
+- **The longest history counts for that,** because the same act adds much more to a short
+  one. It is the longest that the agent had until the repair, or the agent that broke the
+  rule, whichever is longer. So it does not help to say later that an agent had done less,
+  to register it again, or to go on with another agent of the lineage. If you say later that
+  it had done more, the same acts lift the limit less, for as long as you say so.
+- KTP-REPAIR says "under the ordinary rail", and names no formula. This one is Library's
+  own (`resilience-gain-v1`). With it, an agent with many acts gains little by one more,
+  and one that has the full 70 points gains nothing.
 - A new declaration with a smaller `delta` or `unrepaired_raise` lifts no limit. One
   with a larger value also counts for the breaches of before, and that stays, whatever
   you declare later.
@@ -1604,7 +1689,12 @@ program stops, it takes no new request and gives the running ones ten seconds.
   always has two members, the person and the institution. If
   `rules.external_root.hop_bound` is less than 2, nobody can stand behind an agent.
 - KTP-AUDIT has a type of record that is called `attestation`, for a transaction that went
-  well. What people outside the zone sign is a `system_event` here.
+  well. What people outside the zone sign is a `system_event` here. The record of an act has
+  the fields that KTP-IDENTITY gives an attestation. The others that KTP-AUDIT shows, such
+  as the trust of that moment, are in the record of the decision, which it names.
+- KTP-IDENTITY keeps the history of an agent as a chain that it carries and that is signed.
+  Here the history stays in the Oracle, and each attestation is signed by itself, in a form
+  of this package.
 - KTP-CORE does not say how somebody finds that an attestation is false if nobody has
   withdrawn it. Here such a decision names the attestation itself.
 - KTP-CORE records what was done without any decision against the enforcement level of the

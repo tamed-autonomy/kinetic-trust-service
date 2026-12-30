@@ -8,7 +8,7 @@ from contextlib import closing
 from unittest.mock import patch
 
 from kinetic_trust_service.server.common.client import CallFailed
-from kinetic_trust_service.server.enforcement import gate
+from kinetic_trust_service.server.enforcement import acts, gate
 from kinetic_trust_service.server.enforcement.app import UPGRADES, Enforcer
 
 from .enforcing import TEXT
@@ -256,13 +256,15 @@ class WatchedCase(ActingCase):
         with closing(sqlite3.connect(file)) as db, db:
             self.assertEqual(db.execute(statement, values).rowcount, 1)
 
-    async def events(self, event):
+    async def events(self, event, kind="system_event"):
         port = self.body["programs"]["recorder"]["port"]
         reply = await self.client("auditor").get(
             f"https://localhost:{port}/v1/flight-recorder/records",
-            params={"record_type": "system_event", "limit": 100},
+            params={"record_type": kind, "limit": 100},
         )
-        found = [entry["record"] for entry in reply.json()["records"]]
+        entries = reply.json()["records"]
+        self.hashes = {e["record"]["record_id"]: e["record_hash"] for e in entries}
+        found = [entry["record"] for entry in entries]
         return [each for each in found if each["content"]["event"] == event]
 
     async def recorded_event(self, event):
@@ -296,6 +298,41 @@ class Observing(WatchedCase):
         content = record["content"]
         self.assertEqual(content["decision_id"], done["decision_id"])
         self.assertEqual(content["evidence_state"], "effect_confirmed")
+
+    async def test_what_was_done_under_stress_earns_trust(self):
+        await self.begin()
+        proof = await self.issue()
+        await self.report(actions=100)
+        with patch.object(acts, "_PAUSE", 0.05):
+            reply = await self.act(proof)
+            self.assertEqual(reply.status_code, 200, reply.text)
+            await self.until(lambda: self.done_until_now().total.acts)
+        done = reply.json()
+        self.assertEqual(self.done_until_now().transactions, 1)
+        (seen,) = await self.events("execution_observed")
+        reference = self.hashes[seen["record_id"]]
+        (record,) = await self.events("act_attested", "attestation")
+        content = record["content"]
+        self.assertEqual(content["decision_id"], done["decision_id"])
+        self.assertEqual(content["attestation"]["friction"], 0.3134)
+        self.assertEqual(content["attestation"]["transaction_ref"], reference)
+
+    async def test_the_operator_hears_that_nothing_counts(self):
+        """That stops nobody, but the agents get nothing for what they do."""
+        await self.begin()
+        elsewhere = patch.object(acts, "_PAGE", "/v1/elsewhere")
+        with elsewhere, patch.object(acts, "_PAUSE", 0.05):
+            with self.assertLogs("kinetic_trust_service.server", "WARNING"):
+                reply = await self.act(await self.issue())
+                self.assertEqual(reply.status_code, 200, reply.text)
+                await self.until(self.enforcer.program.advice[-1])
+            shown = await self.client("operator").get(self.pep_url + "/v1/status")
+        self.assertRegex(" ".join(shown.json()["warnings"]), "not counted 1 acts")
+
+    def done_until_now(self):
+        knowledge = self.oracle.knowledge
+        with self.oracle.program.store.read() as db:
+            return knowledge.acts.now(db, AGENT)
 
     async def test_something_that_was_done_after_a_refusal(self):
         await self.begin()

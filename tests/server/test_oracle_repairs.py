@@ -101,6 +101,17 @@ class FromBefore(BreachCase):
         ):
             return super().know(put)
 
+    def register(self, **changes):
+        """That version had no more than this about an agent."""
+        body = registration(**changes)
+        row = body["agent_id"], self.now, body["metadata"]["owner"], json.dumps(body)
+        with self.store.write() as db:
+            db.execute(
+                """INSERT INTO agents (agent_id, registered_at, owner, body)
+                   VALUES (?, ?, ?, ?)""",
+                row,
+            )
+
     def test_an_older_breach_stays_open_and_can_only_be_entered_again(self):
         details = {
             "terminator": OWNER,

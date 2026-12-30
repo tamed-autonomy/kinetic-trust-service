@@ -111,14 +111,16 @@ def classify(scope, decision, *, boundary, now):
 
 
 class Observing:
-    """``boundary`` is the identifier of this program. ``put`` stores a record."""
+    """``boundary`` is the identifier of this program. ``put`` stores a record, and
+    ``acts`` keeps what the Oracle has to hear."""
 
-    def __init__(self, rules, store, *, boundary, put, clock):
+    def __init__(self, rules, store, *, boundary, put, clock, acts):
         self._rules = rules
         self._store = store
         self._boundary = boundary
         self._put = put
         self._clock = clock
+        self._acts = acts
 
     def decided(self, db, record, *, written=None):
         """Note a decision in the transaction that stores its record.
@@ -136,12 +138,15 @@ class Observing:
                 written,
             ),
         )
+        if written is not None:
+            self._acts.decided(db, record)
 
     def confirmed(self, db, name, record_hash):
         """Hear that a record is in the chain, and look what its decision has done."""
         if self._store.is_altered(db, "reports", "decisions"):
             # Nobody knows what they say. The record of that says why this one is not
             # followed by what was seen.
+            self._acts.lost(db, name)
             return
         db.execute(
             "UPDATE decisions SET record_hash = ? WHERE decision_id = ?",
@@ -176,25 +181,26 @@ class Observing:
             boundary=self._boundary,
             now=now,
         )
-        there = digests_for(db, decision["decision_id"]) == [written]
-        self._put(
-            db,
-            new_record(
-                "system_event",
-                at=now,
-                agent_id=agent,
-                content={
-                    "event": "execution_observed",
-                    "decision_id": decision["decision_id"],
-                    "decision_hash": decision["record_hash"],
-                    "request_digest": decision["request_digest"],
-                    "boundary_id": self._boundary,
-                    # Library knows only that it was done. The report shows the effect.
-                    "evidence_state": "effect_confirmed"
-                    if there
-                    else found.evidence_state,
-                    "reason": found.reason,
-                    "report_digest": written,
-                },
-            ),
+        name = decision["decision_id"]
+        there = digests_for(db, name) == [written]
+        record = new_record(
+            "system_event",
+            at=now,
+            agent_id=agent,
+            content={
+                "event": "execution_observed",
+                "decision_id": name,
+                "decision_hash": decision["record_hash"],
+                "request_digest": decision["request_digest"],
+                "boundary_id": self._boundary,
+                # Library knows only that it was done. The report shows the effect.
+                "evidence_state": "effect_confirmed" if there else found.evidence_state,
+                "reason": found.reason,
+                "report_digest": written,
+            },
         )
+        self._put(db, record)
+        if there:
+            self._acts.seen(db, name, record["record_id"])
+        else:
+            self._acts.lost(db, name)

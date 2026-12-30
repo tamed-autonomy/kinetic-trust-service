@@ -18,6 +18,7 @@ from ..common.forms import WORDS, check_number, check_object, check_text
 from ..common.records import new_record, write_time
 from ..common.refusal import Refusal
 from ..common.sources import lineage_of
+from . import histories
 
 __all__ = ["AGENT_ENDS", "AGENT_TABLES", "AGENT_VERSIONS", "Agents", "draft"]
 
@@ -45,9 +46,10 @@ AGENT_VERSIONS = ("ALTER TABLE agents ADD COLUMN since INTEGER",)
 # Until when a former registration counted. Without a value nobody knows.
 AGENT_ENDS = ("ALTER TABLE former_agents ADD COLUMN until INTEGER",)
 
-_KEEP = """INSERT OR REPLACE INTO former_agents (agent_id, registered_at, body, until)
-           SELECT agent_id, coalesce(since, registered_at), body, ? FROM agents
-           WHERE agent_id = ?"""
+_KEEP = """INSERT OR REPLACE INTO former_agents (agent_id, registered_at, body, until,
+                                                 history, told, most)
+           SELECT agent_id, coalesce(since, registered_at), body, ?, history, told, most
+           FROM agents WHERE agent_id = ?"""
 
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _NAME = re.compile(r"[A-Za-z0-9._:-]{1,200}")
@@ -306,6 +308,18 @@ class Agents:
             rows = db.execute(query).fetchall()
         return [self._shown(*row) for row in rows]
 
+    def _moment(self, db, agent):
+        """Return the date for something that happens to an agent now. If a clock goes
+        back a little, no registration ends before it began or takes the place of
+        another one."""
+        query = """SELECT max(coalesce(since, registered_at)) FROM agents
+                   WHERE agent_id = :agent
+                   UNION ALL SELECT max(max(registered_at, coalesce(until, 0)))
+                   FROM former_agents WHERE agent_id = :agent"""
+        found = db.execute(query, {"agent": agent}).fetchall()
+        now, last = self._now(), max(at or 0 for (at,) in found)
+        return now if last <= now else last + 1
+
     def _record(self, db, agent, **content):
         self._put(
             db,
@@ -328,11 +342,13 @@ class Agents:
             if self.find(db, agent) is not None:
                 raise Refusal(409, "CONFLICT", "This agent is registered already")
             db.execute(
-                """INSERT INTO agents (agent_id, registered_at, owner, body)
-                   VALUES (?, ?, ?, ?)""",
+                """INSERT INTO agents (agent_id, registered_at, owner, body, history,
+                                       told, most)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    *(agent, self._now(), body["metadata"]["owner"]),
+                    *(agent, self._moment(db, agent), body["metadata"]["owner"]),
                     rfc8785.dumps(body).decode(),
+                    *histories.begin(db, body, anew=True),
                 ),
             )
             self._record(db, agent, event="agent_registered", by=by, registration=body)
@@ -357,13 +373,15 @@ class Agents:
                 for name in changes:
                     _CHANGING[name](after[name])
             # One moment for both, so that there is no gap in between.
-            now = self._now()
+            now = self._moment(db, agent)
+            counts = histories.begin(db, after, anew=False)
             db.execute(_KEEP, (now, agent))
             db.execute(
-                "UPDATE agents SET body = ?, owner = ?, since = ? WHERE agent_id = ?",
+                """UPDATE agents SET body = ?, owner = ?, since = ?, history = ?,
+                       told = ?, most = ? WHERE agent_id = ?""",
                 (
                     rfc8785.dumps(after).decode(),
-                    *(after["metadata"]["owner"], now, agent),
+                    *(after["metadata"]["owner"], now, *counts, agent),
                 ),
             )
             if after["software"] != before["software"]:
@@ -377,7 +395,7 @@ class Agents:
         with self._store.write() as db:
             if self.find(db, agent) is None:
                 raise unknown_agent()
-            db.execute(_KEEP, (self._now(), agent))
+            db.execute(_KEEP, (self._moment(db, agent), agent))
             db.execute("DELETE FROM agents WHERE agent_id = ?", (agent,))
             self._ended(db, agent)
             self.tell(db, agent)

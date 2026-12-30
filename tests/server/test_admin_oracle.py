@@ -14,6 +14,7 @@ from unittest.mock import patch
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kinetic_trust_service.server.common.files import write_private
+from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.common.sealed import seal
 from kinetic_trust_service.server.common.signing_key import open_signing_key
 from kinetic_trust_service.server.repair.command import main as repair
@@ -90,6 +91,65 @@ class TellingAboutAgents(AskingTheOracle):
         await self.command(
             self.refused, "agent", "show", AGENT, text=("no such agent",)
         )
+
+    def done(self, number, act=None):
+        """Let the Oracle hear that the agent has done something."""
+        oracle, at = self.oracle, self.oracle.program.clock.milliseconds()
+        if act is not None:
+            with oracle.program.store.write() as db:
+                acts = oracle.knowledge.acts
+                acts.remember(db, AGENT, f"request-{number}", at, act)
+        body = {
+            "decision_id": f"decision-{number}",
+            "agent_id": AGENT,
+            "request_id": f"request-{number}",
+            "decided_at": write_time(at),
+            "facts_taken_at": write_time(at),
+            "record_hash": "sha256:" + "7" * 64,
+        }
+        oracle.knowledge.acts.enter({"acts": [body]}, keys=oracle.program.keys)
+
+    async def test_what_an_agent_has_done(self):
+        await self.register()
+        printed = await self.command(self.do, "agent", "acts", AGENT)
+        self.assertIn("20000 actions, as the operator said", printed)
+        self.assertIn("0 actions here", printed)
+        act = {
+            **{"friction": 0.6, "friction_category": "HIGH"},
+            **{"action_risk": 0.5, "outcome": "success"},
+        }
+        for number, earned in ((1, act), (2, None), (3, act)):
+            await asyncio.to_thread(self.done, number, earned)
+        printed = await self.command(self.do, "agent", "acts", AGENT)
+        self.assertEqual(printed.count("risk 0.5. Waits for the Flight Recorder"), 2)
+        self.confirm()
+        why = ("--reason", "It was a test")
+        printed = await self.command(self.do, "agent", "correct", "decision-3", *why)
+        self.assertIn(
+            f"Took back decision-3 of {AGENT}. The records of it stay.\n", printed
+        )
+        # Its proofs end, and nobody could tell the enforcement point.
+        self.assertIn("Warning: this counts, but the enforcement point", printed)
+        printed = await self.command(self.do, "agent", "acts", AGENT)
+        self.assertIn("2 actions here", printed)
+        for line in (
+            "decision-1  under HIGH stress (R 0.6), risk 0.5\n",
+            "decision-2  without stress",
+            "decision-3  under HIGH stress (R 0.6), risk 0.5. Taken back on 20",
+        ):
+            self.assertIn(line, printed)
+        self.assertLess(printed.index("decision-3"), printed.index("decision-1"))
+        await self.command(
+            *(self.refused, "agent", "correct", "decision-3", *why),
+            text=("taken back already",),
+        )
+
+    def confirm(self):
+        """Give the Oracle the receipt for each attestation."""
+        with self.oracle.program.store.write() as db:
+            rows = db.execute("SELECT record_id FROM acts WHERE act IS NOT NULL")
+            for (name,) in rows.fetchall():
+                self.oracle.knowledge.acts.confirmed(db, name, "sha256:" + "8" * 64)
 
     def test_a_draft_needs_a_whole_name(self):
         self.refused("agent", "agent", "draft", "agent:nobody")

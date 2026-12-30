@@ -5,6 +5,8 @@ import unittest
 from fractions import Fraction
 from itertools import pairwise
 
+from kinetic_trust_library.v3.api import SoftwareResilienceTotal
+
 from kinetic_trust_service.server.common.profiles import ZoneRules
 from kinetic_trust_service.server.common.sources import Evidence, Sources
 from kinetic_trust_service.server.oracle.costs import (
@@ -45,12 +47,19 @@ def breach(number, *, at=0, closed=None, raised=None, **changes):
             "standing": 60.0,
             "anchor": digest(number),
             "delta": 0.25,
+            "known_until": 0,
             "parties": 2,
             "closed_at": None if closed is None else (NOW + closed) * 1000,
             "facts": None if closed is None else facts,
             **changes,
         }
     )
+
+
+def since(cost):
+    """Return what an agent earned after a repair that has done nothing here."""
+    nothing = SoftwareResilienceTotal().record()
+    return None if cost.is_open else {"before": nothing, "now": nothing}
 
 
 def judged(rules, found, *, at=NOW + 10_000):
@@ -61,7 +70,9 @@ def judged(rules, found, *, at=NOW + 10_000):
         agent={},
         readings={},
         soul={},
-        breaches=[cost.entry for cost in found],
+        breaches=[
+            {**cost.entry, "resilience_since_record": since(cost)} for cost in found
+        ],
         ledger=None,
         obligations=[],
         roots=[],

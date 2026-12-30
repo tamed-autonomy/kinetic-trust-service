@@ -828,14 +828,24 @@ class AnotherLineage(ClosingCase):
         last = self.enter(THIRD)
         breaches = self.knowledge.breaches
         with self.store.read() as db:
-            found, ceilings = breaches.all_costs(db), breaches.ceilings(db)
+            found = breaches.all_costs(db)
             for name, cost in found.items():
                 self.assertEqual(breaches.cost(db, name), cost)
-            for number, agent in enumerate((AGENT, OTHER, THIRD, alone), 1):
-                lineage = f"lineage-{max(2, number)}" if number != 2 else "lineage-3"
+            lineages = {
+                **{AGENT: "lineage-2", OTHER: "lineage-3", THIRD: "lineage-3"},
+                alone: "lineage-4",
+            }
+            for agent, ceiling in breaches.ceilings(db, lineages).items():
                 with self.subTest(agent=agent):
-                    lowest = min(ceilings["agent", agent], ceilings["lineage", lineage])
-                    self.assertEqual(breaches.limit(db, agent, lineage)[1], lowest)
+                    lowered = [
+                        cost.ceiling
+                        for cost in found.values()
+                        if cost.breach.agent == agent
+                        or cost.breach.lineage == lineages[agent]
+                    ]
+                    self.assertEqual(ceiling, min(lowered))
+                    found_alone = breaches.limit(db, agent, lineages[agent])
+                    self.assertEqual(found_alone[1], ceiling)
         self.assertEqual(found[last].entry["previous_delta"], 0.4)
         self.assertEqual(self.evidence(alone).breaches[0]["previous_delta"], 0)
 

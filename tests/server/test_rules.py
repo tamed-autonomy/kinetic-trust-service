@@ -11,7 +11,11 @@ import rfc8785
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kinetic_trust_library.v3.ambient_ledger import compose_ambient_ledger
-from kinetic_trust_library.v3.api import InstalledParameterRange
+from kinetic_trust_library.v3.api import (
+    InstalledParameterRange,
+    SoftwareResilienceTotal,
+    add_software_resilience,
+)
 
 from kinetic_trust_service.server.common.forms import DeclarationRefused
 from kinetic_trust_service.server.common.profiles import ZoneRules
@@ -94,9 +98,10 @@ def evidence(rules, values=None):
             "trajectory_length": 20_000,
             "peer_score": 0,
             "additional_ceilings": {},
-            "resilience_history": [
-                {**act(), "attestation_id": f"act-{index}"} for index in range(100)
-            ],
+            "resilience_total": add_software_resilience(
+                SoftwareResilienceTotal(),
+                [{**act(), "attestation_id": f"act-{index}"} for index in range(100)],
+            ).record(),
         },
         readings=readings,
         soul={"example-registry": {"state": "clear", "constraint": None}},

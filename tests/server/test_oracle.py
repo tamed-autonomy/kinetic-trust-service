@@ -105,6 +105,7 @@ class Allowing(OracleCase):
         pages = {
             ("GET", AGENTS): readers,
             ("GET", f"{AGENTS}/{AGENT}"): (*readers, "agent"),
+            ("GET", f"{AGENTS}/{AGENT}/acts"): (*readers, "agent"),
             ("GET", SOUL): readers,
             ("GET", BREACHES): readers,
             ("GET", ASSESSMENTS): readers,
@@ -129,6 +130,8 @@ class Allowing(OracleCase):
             ("POST", f"{ATTESTATIONS}/statement"): ("operator", "attestor"),
             ("POST", "/v1/date"): ("operator",),
             ("POST", "/v1/bypasses"): ("pep",),
+            ("POST", "/v1/acts"): ("pep",),
+            ("POST", "/v1/acts/correct"): ("operator",),
             ("POST", f"{FEED}/readings"): ("sensor",),
             ("POST", f"{FEED}/readings/batch"): ("sensor",),
         }
@@ -200,12 +203,14 @@ class RegisteringAgents(OracleCase):
         await self.do("POST", AGENTS, body, status=201)
         found = await self.do("GET", f"{AGENTS}/{AGENT}", kind="agent")
         self.assertEqual(found["agent_id"], AGENT)
+        found = await self.do("GET", f"{AGENTS}/{AGENT}/acts", kind="agent")
+        self.assertEqual(found["agent_id"], AGENT)
         nobody = "agent:guarantor:7gen:optimized:00000000"
         messages = {
             await self.refused(
                 404, "TRUST_AGENT_UNKNOWN", "GET", f"{AGENTS}/{name}", kind="agent"
             )
-            for name in (OTHER, nobody)
+            for name in (OTHER, nobody, f"{OTHER}/acts", f"{nobody}/acts")
         }
         self.assertEqual(len(messages), 1)
 
@@ -338,7 +343,7 @@ class Entering(OracleCase):
         keys = (await self.do("GET", "/v1/keys"))["keys"]
         self.assertEqual(
             {key["key_id"].rsplit("-", 1)[0] for key in keys},
-            {"trust-proof", "readiness-decision"},
+            {"trust-proof", "readiness-decision", "act-attestation"},
         )
 
 
