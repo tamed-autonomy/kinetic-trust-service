@@ -288,6 +288,7 @@ class Checked(unittest.TestCase):
             ("repair/recovery/raised", 0),
             ("repair/recovery/away", 0),
             ("repair/recovery/margin", 0),
+            ("repair/recovery/margin", "0.1", "rules.repair.recovery.margin"),
             (
                 "repair/recovery/margin",
                 0.5,
@@ -720,7 +721,7 @@ class Operations(unittest.TestCase):
 
     def test_the_zone_declares_when_it_has_recovered(self):
         rules = zone_rules()
-        rules["repair"]["recovery"] = {"margin": 0.2, "open": 2, "raised": 3, "away": 4}
+        rules["repair"]["recovery"] = {"margin": 0.2, "open": 2, "raised": 3, "away": 6}
         ambient = json.loads(ZoneRules(body(rules)).policy.ambient)
         self.assertEqual(
             ambient["recovery"],
@@ -728,7 +729,7 @@ class Operations(unittest.TestCase):
                 "margin": 0.2,
                 "stock_target": 2,
                 "amendment_rate_limit": 3,
-                "nonattendance_rate_limit": 4,
+                "nonattendance_rate_limit": 6,
                 # No tier changes a rule here, and there are no special measures.
                 "crisis_invariants_preserved": True,
                 "contingency": None,

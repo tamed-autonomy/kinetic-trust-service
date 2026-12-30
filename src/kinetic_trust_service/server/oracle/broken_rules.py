@@ -32,7 +32,7 @@ RULE_TABLES = (
         since INTEGER NOT NULL,
         definition TEXT NOT NULL
     )""",
-    # The tier in which the zone was seen last, unless that was none of them.
+    # The tier in which the zone was seen last, with the breach that it is.
     """CREATE TABLE seen_tier (
         tier TEXT NOT NULL,
         breach_id TEXT REFERENCES breaches (breach_id) ON DELETE CASCADE
@@ -125,8 +125,7 @@ class BrokenRules:
                        SELECT max(json_extract(facts, '$.since'))
                        FROM reconciled JOIN breaches USING (breach_id)
                        WHERE json_extract(rule, '$.pattern') = :pattern
-                           AND json_extract(rule, '$.definition') <> :definition
-                           AND reconciled.anchor IS NOT NULL), 0)
+                           AND json_extract(rule, '$.definition') <> :definition), 0)
                    AND (:changed IS NULL OR breached_at < :changed
                        OR entered_at <= :at)
                ORDER BY number""",
@@ -167,8 +166,7 @@ class BrokenRules:
         if name is None and _TIERS.index(tier) > _TIERS.index(before):
             name = self._enter(db, TIER, self._breaches(db, TIER, at=self._now()), tier)
         db.execute("DELETE FROM seen_tier")
-        if tier != _NORMAL:
-            db.execute("INSERT INTO seen_tier VALUES (?, ?)", (tier, name))
+        db.execute("INSERT INTO seen_tier VALUES (?, ?)", (tier, name))
         content = {"event": "tier_changed", "before": before, "now": tier}
         content["breach_id"] = name
         self._put(db, new_record("system_event", at=self._now(), content=content))

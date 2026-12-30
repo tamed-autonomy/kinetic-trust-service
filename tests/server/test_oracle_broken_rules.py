@@ -209,6 +209,8 @@ class Recurring(RuleCase):
         self.look()
         found = self.evidence().ledger["reproduction_at_idle"]
         self.assertEqual(found, {"n": "1", "d": "10"})
+        self.now += 9 * DAY
+        self.assertEqual(self.evidence().ledger["reproduction_at_idle"], 0)
 
     def test_the_operator_is_told(self):
         self.recur()
@@ -334,8 +336,13 @@ class Amending(RuleCase):
 
     def test_rules_are_repaired_only_by_other_rules(self):
         self.close(self.names[0])
-        for rules in (None, changed("version", 2)):
-            with self.subTest(rules=rules and rules["version"]):
+        for path, value in (
+            ("version", 1),
+            ("version", 2),
+            ("software/service", "another"),
+        ):
+            rules = changed(path, value)
+            with self.subTest(path, value=value):
                 self.open(rules)
                 self.refused(409, "same rules", self.order_other)
         self.change()
@@ -352,6 +359,18 @@ class Amending(RuleCase):
         order = self.order_other()
         closed = self.listed(self.names[1])["closed"]
         self.assertEqual(order["amendment"]["cites"], [closed["anchor"]])
+
+    def test_it_cites_what_happened_under_the_broken_rules(self):
+        """Somebody can learn of a breach late. One under the new rules led to none."""
+        self.ready()
+        self.now += 5000
+        late = self.enter(late=DAY)
+        self.close(late)
+        self.close(self.enter())
+        cites = self.order_other()["amendment"]["cites"]
+        names = self.names[0], late
+        found = {self.listed(name)["closed"]["anchor"] for name in names}
+        self.assertEqual(set(cites), found)
 
     def test_the_order_says_what_changed(self):
         before = self.rules.definition
@@ -485,6 +504,32 @@ class Amending(RuleCase):
         self.enter()
         self.assertEqual(len(self.open_rules()), 1)
 
+    def test_what_happened_in_the_moment_of_the_change_counts_for_the_other_rules(self):
+        self.amend()
+        self.recur()
+        self.assertEqual(len(self.open_rules()), 1)
+
+    def test_another_start_does_not_date_the_rules(self):
+        self.ready()
+        self.now += 5000
+        self.recur(2)
+        self.now += 5000
+        self.open(changed("margins/allow", 0.3))
+        self.speak(self.order_other())
+        self.verify()
+        self.confirm()
+        self.assertEqual(self.open_rules(), [])
+        self.enter()
+        self.assertEqual(len(self.open_rules()), 1)
+
+    def test_an_amendment_repairs_only_its_own_pattern(self):
+        self.recur(2, entry_class=AWAY)
+        self.amend()
+        self.now += 5000
+        self.enter(entry_class=AWAY)
+        (found,) = self.open_rules()
+        self.assertEqual(found["rule"]["pattern"], AWAY)
+
     def test_who_goes_back_to_the_broken_rules_has_changed_nothing(self):
         self.amend()
         self.now += 5000
@@ -502,19 +547,26 @@ class Amending(RuleCase):
 
     def test_a_wrong_clock_does_not_date_the_rules(self):
         """A date in the future would make every breach one from before the change."""
-        self.close(self.names[0])
         right = self.now
-        self.clock.distrust()
-        self.now += 900 * DAY
-        self.open(changed("margins/allow", 0.3))
-        self.now = right + 5000
-        self.clock.trust()
-        self.speak(self.order_other())
-        self.verify()
-        self.confirm()
-        self.now += 5000
-        self.recur()
-        self.assertEqual(len(self.open_rules()), 1)
+        for trusted in (False, True):
+            with self.subTest(trusted=trusted):
+                self.setUp()
+                self.close(self.names[0])
+                if not trusted:
+                    self.clock.distrust()
+                self.now = right + 900 * DAY
+                self.open(changed("margins/allow", 0.3))
+                self.now = right + 5000
+                if trusted:
+                    # Nobody noticed it before the next start.
+                    self.open(changed("margins/allow", 0.3))
+                self.clock.trust()
+                self.speak(self.order_other())
+                self.verify()
+                self.confirm()
+                self.now += 5000
+                self.recur()
+                self.assertEqual(len(self.open_rules()), 1)
 
     def test_a_change_counts_only_with_its_record(self):
         self.confirm()
