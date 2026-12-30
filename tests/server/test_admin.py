@@ -228,6 +228,7 @@ class Admin(Commands, unittest.TestCase):
         self.assertEqual(load_declaration(path.read_bytes(), key).body, body)
         self.assertEqual(path.stat().st_mode & 0o777, 0o644)
         # The next draft starts from what counts now.
+        self.assertEqual(body["limits"]["daily_requests"], 20_000)
         body["limits"]["requests"] = 50
         body["version"] = 2
         draft.write_text(json.dumps(body))

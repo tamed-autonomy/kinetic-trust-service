@@ -50,6 +50,10 @@ _FORMAT = "ktp-zone-declaration-v1"
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _SIGNATURE = re.compile(r"[0-9a-f]{128}")
 _PURPOSE = "zone-operator"
+# How many requests of one agent are recorded in a day, if the operator says nothing.
+# That is enough for a proof every five seconds. With 25 KiB for each decision, it can
+# fill half a gigabyte.
+_DAILY = 20_000
 
 # What a first draft proposes. The RFC has no time that holds everywhere, so the
 # operator has to say who is responsible, and by what right all of this is kept.
@@ -152,9 +156,13 @@ def check_declaration(body):
         body["time_servers"]
     ):
         raise DeclarationRefused("time_servers: one of them is listed twice")
-    check_object(body["limits"], "limits", "connections", "requests")
-    for name, value in body["limits"].items():
-        check_number(value, 10_000, f"limits.{name}")
+    limits = body["limits"]
+    check_object(
+        limits, "limits", "connections", "requests", optional=("daily_requests",)
+    )
+    for name, value in limits.items():
+        most = 1_000_000 if name == "daily_requests" else 10_000
+        check_number(value, most, f"limits.{name}")
     _check_records(body["records"])
     check_number(body["replay_domain"], 2**53 - 1, "replay_domain")
     _people(body)
@@ -191,6 +199,11 @@ class ZoneDeclaration:
     def tag(self):
         """Name this declaration in a message. Programs with others refuse it."""
         return f"{self.version} {self.digest}"
+
+    @property
+    def daily_requests(self):
+        """Return how many requests of one agent each program records in a day."""
+        return self._body["limits"].get("daily_requests", _DAILY)
 
     def program(self, kind):
         return self.body["programs"][kind]

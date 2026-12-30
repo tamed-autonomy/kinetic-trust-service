@@ -97,14 +97,16 @@ class Proof:
 
 
 class Proofs:
-    """``put`` stores a record with a change, and ``now`` gives the milliseconds."""
+    """``put`` stores a record with a change, and ``now`` gives the milliseconds.
+    ``daily`` limits how many answers to one agent are recorded in a day."""
 
-    def __init__(self, rules, store, measuring, *, keys, put, now):
+    def __init__(self, rules, store, measuring, *, keys, daily, put, now):
         self._rules = rules
         self._store = store
         self._measuring = measuring
         self._keys = keys
         self._registry = Registry(rules, keys)
+        self._daily = daily
         self._put = put
         self._now = now
         measuring.knowledge.agents.changed.append(self._revoke_all)
@@ -153,6 +155,7 @@ class Proofs:
             raise unknown_agent()
         if type(action) is not str or action not in rules.actions:
             raise bad("action: the rules have no such action")
+        self._daily.admit(agent)
         measured = self._measuring.measure(agent, action, request_id=_NO_REQUEST)
         if measured is None:
             raise unknown_agent()
@@ -265,6 +268,7 @@ class Proofs:
             content=content,
         )
         self._put(db, record)
+        self._daily.count(db, measured.agent)
 
     def _sign(self, measured, until):
         at, rules = measured.at, self._rules

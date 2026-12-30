@@ -15,7 +15,6 @@ class Refusal(Exception):
         self.headers = headers or {}
 
 
-def too_much():
-    return Refusal(
-        429, "RATE_LIMITED", "Too many requests", headers={"Retry-After": "1"}
-    )
+def too_much(text="Too many requests", *, wait=1):
+    """``wait`` is in seconds."""
+    return Refusal(429, "RATE_LIMITED", text, headers={"Retry-After": str(wait)})

@@ -180,7 +180,10 @@ class Program:
         self.tell_revocation = None
         self._purposes = purposes
         self.port = None
-        self._limits = Limits(**body["limits"])
+        limits = body["limits"]
+        self._limits = Limits(
+            connections=limits["connections"], requests=limits["requests"]
+        )
         self._started = time.monotonic()
 
     def problems(self, *, besides=None):

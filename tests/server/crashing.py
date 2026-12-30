@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import rfc8785
 
 from kinetic_trust_service.server.common.client import Reply
+from kinetic_trust_service.server.common.daily import Daily
 from kinetic_trust_service.server.common.geometry import GEOMETRY
 from kinetic_trust_service.server.common.keys import Keys
 from kinetic_trust_service.server.common.profiles import ZoneRules
@@ -101,6 +102,7 @@ def _main(file, wanted):
         keys=keys,
         oracle=ask,
         observing=observing,
+        daily=Daily(store, 1000, put=put, clock=clock),
     )
     found._settle = _end_after("commit", wanted, found._settle)
     asked = given["request"]
