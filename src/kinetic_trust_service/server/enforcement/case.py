@@ -21,14 +21,16 @@ from kinetic_trust_library.v3.api import (
     InstalledRequestAssociationVerifier,
     NativeGeometrySource,
 )
+from kinetic_trust_library.v3.demand_operation import digest_demand_operation
 
 from ...v3 import Invocation, evaluate_invocation
 from ..common.account import Account, Accounts
 from ..common.decision import VALID, decide, decide_error, refuse_early
 from ..common.proof_check import DECISION, FULLY_VERIFIED, PROOF, proof_check
-from ..common.reservations import reserve
-from ..common.rules import ALGORITHM
+from ..common.reservations import is_used, reserve
+from ..common.rules import ALGORITHM, digest
 from ..common.sources import Evidence, LiveSources, Roots, Sources, claims_again
+from .questions import Bond
 from .signature import sign_geometry
 from .target import size_of
 
@@ -37,11 +39,21 @@ __all__ = ["Case"]
 _LOG = logging.getLogger(__name__)
 # Library compares this evidence with nothing. The request itself is at hand here.
 _RECEIVED = b"received-by-this-program"
+# The name of the request has counted before.
+_USED_UP = "RB_REPLAY", "RB_COLLISION"
 
 
 class Case:
-    def __init__(self, rules, attempt, *, decision_id):
+    """``questions`` knows the supervisors, if there are any."""
+
+    def __init__(self, rules, attempt, *, decision_id, questions):
         self._rules = rules
+        self._questions = questions
+        # What supervisors were asked before about this request, or None.
+        self.question = None
+        # What a refusal asks them now, and what they said about this request. Both
+        # are as a record has them.
+        self.asked = self.agreement = None
         self.attempt = attempt
         self.decision_id = decision_id
         # The Oracle's answer.
@@ -220,10 +232,23 @@ class Case:
         """Return the decision, and use the request up in the transaction of ``db``."""
         try:
             decision = self._decide(db, facts, now=now, clock_healthy=clock_healthy)
-            reason = self._unmet(decision) if decision.reason == VALID else None
+            reason = self._look_beyond(db, decision)
         except Exception as error:
             return self._fail(error)
         return decision if reason is None else decision.refuse(reason)
+
+    def _look_beyond(self, db, decision):
+        """Name what Library cannot know and what stands against this, or None."""
+        if decision.reason not in (VALID, "SUPERVISION_REQUIRED"):
+            return None
+        if self._questions.was_done(db, self.operation):
+            return "REPORT_EXISTS"
+        if decision.reason == VALID:
+            return self._unmet(decision)
+        if self.question is not None and self.question.forbids(self.operation):
+            # Whoever is asked for a higher level would not hear of it.
+            return "SUPERVISION_REFUSED"
+        return None
 
     def _decide(self, db, facts, *, now, clock_healthy):
         evidence = Evidence(**facts["evidence"])
@@ -236,6 +261,9 @@ class Case:
             self._invocation(facts["readiness"]),
             now=now,
             clock_healthy=clock_healthy,
+            minimum_supervision=(
+                "stable" if self.question is None else self.question.level
+            ),
         )
         account = self._account(
             claims=self._claims(result.association),
@@ -262,7 +290,50 @@ class Case:
             attestation_bytes=rfc8785.dumps(readiness["attestation"]),
             invocation_evidence=_RECEIVED,
             geometry_body_bytes=self._geometry.body_bytes,
+            supervision_statements=(
+                () if self.question is None else self.question.statements
+            ),
         )
+
+    @property
+    def bond(self):
+        """Return what the statements of supervisors are bound to here."""
+        attempt = self.attempt
+        grant = _Operator(attempt.action).digest
+        return Bond(attempt.key_id, grant, self.proof_ends)
+
+    def supervise(self, db, decision):
+        """Use up what supervisors said about this request, and ask them if they still
+        have to agree. This belongs to the transaction of the decision."""
+        name, questions, asked = self.attempt.request_id, self._questions, None
+        if self.question is not None and is_used(
+            db, replay_domain=self._rules.replay_domain, request_id=name
+        ):
+            self.agreement = {
+                **self.question.said(),
+                # Of what was decided. Everybody who agreed has signed the same one.
+                "operation_digest": digest_demand_operation(
+                    self.operation, algorithm=ALGORITHM
+                ),
+            }
+            questions.forget(db, name)
+        if decision.reason == "SUPERVISION_PENDING":
+            asked = self.question
+        elif decision.reason == "SUPERVISION_REQUIRED":
+            asked = questions.open(
+                db,
+                self.operation,
+                level=decision.level,
+                bond=self.bond,
+                decision_id=self.decision_id,
+                action_risk=decision.account.action_risk,
+                e_trust=decision.account.live_e_trust,
+            )
+        elif decision.reason in _USED_UP:
+            asked = questions.asked_before(
+                db, self.operation, self.bond, decision_id=self.decision_id
+            )
+        self.asked = asked and asked.shown()
 
     def _install(self, db, sources, live):
         rules, facts, proofs = self._rules, self.facts, self._proofs
@@ -288,6 +359,7 @@ class Case:
             zone_mass=rules.policy.mass,
             hibernation_source=dormancy.state,
             software_source=live,
+            supervision_verifier=self._questions.verifier(self.bond),
         )
 
     @staticmethod
@@ -301,7 +373,11 @@ class Case:
     def _unmet(self, decision):
         """Name what a permitted action still requires that this zone cannot do."""
         if decision.supervision != "stable":
-            return "SUPERVISION_UNAVAILABLE"
+            found = decision.supervision_evidence
+            if found is None or (found.satisfied, found.level) != (
+                *(True, decision.supervision),
+            ):
+                return "SUPERVISION_UNAVAILABLE"
         constraints = json.loads(decision.tightened_constraints_bytes)
         sizes = size_of(self.attempt.parameters)
         limits = {c["magnitude"]: c["max"] for c in constraints["ceilings"]}
@@ -318,6 +394,10 @@ class _Operator:
     def __init__(self, action):
         limits = {"state": "observed", "ceilings": action.limits}
         self._grant = {"prior": {**limits, "supervision": "stable"}, "grant": limits}
+
+    @property
+    def digest(self):
+        return digest(self._grant)
 
     def verify(self, **scope):
         return AuthenticatedGeometryAuthority(rfc8785.dumps(self._grant), b"declared")

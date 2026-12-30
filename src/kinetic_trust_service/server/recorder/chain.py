@@ -249,12 +249,14 @@ class Chain:
     """The records of the recorder ``owner``.
 
     ``now`` gives milliseconds since 1970, and ``steady`` seconds that never jump.
+    ``authority`` is the certificate of whoever issues them in the zone.
     """
 
-    def __init__(self, store, *, owner, now, steady=time.monotonic):
+    def __init__(self, store, *, owner, now, authority=None, steady=time.monotonic):
         self._store = store
         self.owner = owner
         self._now = now
+        self._authority = authority
         self._steady = steady
         self._broken = None
         self._behind = None
@@ -415,7 +417,7 @@ class Chain:
         With ``signatures``, this also checks those of the records that are right.
         """
         with self._store.read() as db:
-            found = Signatures(db) if signatures else None
+            found = Signatures(db, self._authority) if signatures else None
             report = self._examine(db, *self._part(db, first, last, most), found)
         return replace(report, signatures=found and found.report)
 

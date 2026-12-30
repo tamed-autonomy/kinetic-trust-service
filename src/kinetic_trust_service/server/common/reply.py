@@ -71,6 +71,19 @@ _UNSUPERVISED = _Kind(
     "This action needs supervision that nobody provides here",
     "Request an action with less risk, or wait until trust recovers.",
 )
+_ASKED = _Kind(
+    403,
+    "POLICY_VIOLATION",
+    "This action needs somebody who agrees to it",
+    "Once everybody has agreed who is named in supervision, send the same action again "
+    "with the request ID that stands there.",
+)
+_DISAGREED = _Kind(
+    403,
+    "POLICY_VIOLATION",
+    "Somebody who supervises this action does not agree to it",
+    "Do not send the action again before you know why.",
+)
 _BREACH = _Kind(
     403,
     "POLICY_VIOLATION",
@@ -90,6 +103,12 @@ _POLICY = _Kind(
     "The action does not meet this zone's requirements",
     "Check the request and its evidence, then request a new evaluation.",
 )
+_COUNTED = _Kind(
+    403,
+    "POLICY_VIOLATION",
+    "This request ID counted before",
+    "Ask for its result. If the action was not done, send it with a new request ID.",
+)
 _NO_ORACLE = _Kind(
     503,
     "ORACLE_UNAVAILABLE",
@@ -108,6 +127,7 @@ _KINDS = {
     "SOFTWARE_SUPERVISION_RAISED": _SUPERVISION,
     "SUPERVISION_POLICY_REQUIRED": _UNSUPERVISED,
     "SUPERVISION_UNAVAILABLE": _UNSUPERVISED,
+    "SUPERVISION_REFUSED": _DISAGREED,
     "NATIVE_EVALUATION_RESTRICTED": _TRUST,
     "REPAIR_UNRECONCILED": _BREACH,
     "REPAIR_UNAVAILABLE": _UNAVAILABLE,
@@ -115,6 +135,9 @@ _KINDS = {
     "AMBIENT_INPUT_UNAVAILABLE": _UNAVAILABLE,
     "BOUNDARY_UNAVAILABLE": _UNAVAILABLE,
     "BYPASS_OPEN": _UNAVAILABLE,
+    "RB_COLLISION": _COUNTED,
+    "RB_REPLAY": _COUNTED,
+    "REPORT_EXISTS": _COUNTED,
     "EVALUATION_ERROR": _UNAVAILABLE,
     "RECORD_UNSIGNED": _UNAVAILABLE,
     "RB_REPLAY_STATE": _UNAVAILABLE,
@@ -149,8 +172,10 @@ def _asked_for(request_bytes):
     return known(request.get("request_id")), known(request.get("operation"))
 
 
-def refusal_reply(decision, request_bytes):
+def refusal_reply(decision, request_bytes, *, asked=None):
     """Return the status, headers and body for an action that was refused.
+
+    ``asked`` says who has to agree to it, until when, and to which request ID.
 
     ``request_bytes`` is what the caller sent. The caller gets an answer to that,
     even if it is a substitute for the action that the record names.
@@ -162,6 +187,8 @@ def refusal_reply(decision, request_bytes):
         kind = _MISSING_PROOF
     elif decision.proof_is_invalid:
         kind = _INVALID_PROOF
+    elif asked is not None:
+        kind = _ASKED
     else:
         kind = _KINDS.get(decision.reason, _POLICY)
     trust = _current_trust(account, kind)
@@ -180,6 +207,8 @@ def refusal_reply(decision, request_bytes):
         "soul_clear": account.soul_clear,
         "remediation": kind.remediation,
     }
+    if asked is not None:
+        details["supervision"] = asked
     # KTP hand-back, section 4.4: numbers may be withheld where it is declared.
     if not account.hand_back:
         details |= {

@@ -11,6 +11,7 @@ from .files import read_public
 from .sealed import load_secret
 
 __all__ = [
+    "ask_as",
     "ask_program",
     "asking_options",
     "current_declaration",
@@ -76,6 +77,34 @@ def join_as(options):
         options.identity,
         lambda: ask_passphrase(options, "Your passphrase"),
     )
+
+
+def ask_as(options, participant, question, *, code=1):
+    """Return the answer to ``question``, which gets the ``participant`` of the zone that
+    the user of a command is.
+
+    ``code`` is what the command ends with if there is no answer or a refusal.
+    """
+    # Only these commands need the server's extra packages.
+    from .client import CallFailed, Refused
+
+    declaration, identity = join_as(options)
+
+    async def ask():
+        async with participant(identity, declaration) as asking:
+            return await question(asking)
+
+    try:
+        return asyncio.run(ask())
+    except Refused as error:
+        more = [] if error.remedy is None else [error.remedy]
+        if error.wait is not None:
+            more.append(f"Seconds to wait: {error.wait}")
+        raise Mistake(str(error), code, more) from None
+    except CallFailed as error:
+        raise Mistake(str(error), code) from None
+    except ValueError as error:
+        raise Mistake(str(error)) from None
 
 
 def ask_program(options, method, path, body=None):

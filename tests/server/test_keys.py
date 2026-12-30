@@ -18,7 +18,13 @@ from cryptography.hazmat.primitives.serialization import load_der_public_key
 from kinetic_trust_library.v3._jws_keys import public_key
 
 from kinetic_trust_service.server.common.geometry import GEOMETRY, geometry_keys
-from kinetic_trust_service.server.common.keys import KEY_TABLES, KeyRefused, Keys
+from kinetic_trust_service.server.common.keys import (
+    KEY_TABLES,
+    KeyRefused,
+    Keys,
+    is_es256,
+    sign_es256,
+)
 from kinetic_trust_service.server.common.records import check_record, write_time
 from kinetic_trust_service.server.common.sealed import SealRefused
 from kinetic_trust_service.server.common.store import Store
@@ -256,6 +262,20 @@ class Signing(KeysCase):
         self.assertIsNone(self.keys.problem())
         self.keys.rotate("trust-proof", by="operator")
         self.assertEqual(len(self.keys.warnings()), 1)
+
+
+class OneSignature(unittest.TestCase):
+    def test_a_shorter_spelling_of_the_same_numbers(self):
+        """Otherwise one signature in about 128 would have two texts."""
+        key = ec.generate_private_key(ec.SECP256R1())
+        for number in range(10_000):
+            message = str(number).encode()
+            signature = sign_es256(key, message)
+            if signature[32] == 0:
+                break
+        self.assertTrue(is_es256(key.public_key(), signature, message))
+        shorter = signature[:32] + signature[33:]
+        self.assertFalse(is_es256(key.public_key(), shorter, message))
 
 
 class Rotating(KeysCase):

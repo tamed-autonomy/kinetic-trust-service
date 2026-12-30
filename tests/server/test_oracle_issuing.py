@@ -7,6 +7,7 @@ enforcement point only takes stops.
 import asyncio
 import base64
 import json
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -445,20 +446,24 @@ class Stopping(WorkingCase):
         """The enforcement point waits for its facts meanwhile."""
         await self.begin()
         await self.report()
-        issue, running, most = self.oracle.proofs.issue, [], []
+        issue, measuring = self.oracle.proofs.issue, []
+        others_have_answers = threading.Event()
 
         def watch(*arguments, **more):
-            running.append(1)
-            most.append(len(running))
-            time.sleep(0.05)
-            running.pop()
+            measuring.append(1)
+            others_have_answers.wait(10)
             return issue(*arguments, **more)
 
         self.oracle.proofs.issue = watch
-        asked = (self.ask("POST", PROOFS, self.wish(), kind="agent") for _ in range(4))
+        asked = [
+            asyncio.create_task(self.ask("POST", PROOFS, self.wish(), kind="agent"))
+            for _ in range(4)
+        ]
+        await self.until(lambda: sum(task.done() for task in asked) == 3)
+        self.assertEqual(measuring, [1])
+        others_have_answers.set()
         found = [reply.status_code for reply in await asyncio.gather(*asked)]
         self.assertEqual(sorted(found), [201, 429, 429, 429])
-        self.assertEqual(most, [1])
 
     async def test_all_stops_use_one_connection(self):
         """The enforcement point allows each program only a few."""

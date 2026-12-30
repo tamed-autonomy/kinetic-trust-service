@@ -26,6 +26,7 @@ _RESULT = (
     "tightened_constraints_bytes",
     "live_reading_bytes",
     "readiness",
+    "supervision_evidence",
 )
 
 
@@ -61,6 +62,10 @@ class Decision:
     tightened_constraints_bytes: bytes | None = None
     live_reading_bytes: bytes | None = None
     readiness: object = None
+    # What Library made of the statements of supervisors, and the level that it asked
+    # for. The latter stays if the action is refused.
+    supervision_evidence: object = None
+    level: str | None = None
     # The proof that was presented fails its own checks, whatever else is wrong.
     proof_is_invalid: bool = False
 
@@ -78,6 +83,7 @@ def decide(result, account, *, proof_is_invalid):
     decision = Decision(
         account=account,
         proof_is_invalid=proof_is_invalid,
+        level=result.supervision,
         **{name: getattr(result, name) for name in _RESULT},
     )
     if decision.reason == VALID:

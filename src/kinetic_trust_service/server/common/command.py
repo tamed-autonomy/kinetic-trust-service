@@ -18,6 +18,7 @@ __all__ = [
     "ask_passphrase",
     "passphrase_option",
     "plain",
+    "printable",
     "read_file",
     "run_command",
 ]
@@ -26,12 +27,13 @@ __all__ = [
 class Mistake(Exception):
     """Somebody typed something that cannot be, or it did not work.
 
-    ``code`` is the exit code, for a command with several ways to fail.
+    ``code`` is the exit code, for a command with several ways to fail. ``more`` are
+    further lines. No text makes a new line itself, because it can quote somebody.
     """
 
-    def __init__(self, text, code=1):
+    def __init__(self, text, code=1, more=()):
         super().__init__(text)
-        self.code = code
+        self.code, self.more = code, more
 
 
 def passphrase_option():
@@ -60,6 +62,11 @@ def plain(value):
     return json.dumps(value)[1:-1] if type(value) is str else json.dumps(value)
 
 
+def printable(line):
+    """Return a line that a screen shows as one, whoever wrote a part of it."""
+    return "".join(c if c.isprintable() else plain(c) for c in line)
+
+
 def read_file(path, **limit):
     """Return the JSON object in a file that somebody else can have written."""
     try:
@@ -86,12 +93,14 @@ def run_command(parser, arguments, *errors):
         *errors,
     ) as error:
         text, code = str(error), getattr(error, "code", 1)
+        more = getattr(error, "more", ())
     except OSError as error:
         text = f"{error.filename}: {error.strerror}" if error.filename else None
-        text, code = text or error.strerror, 1
+        text, code, more = text or error.strerror, 1, ()
     else:
         return 0
-    # It can quote a file from somebody else.
-    text = "".join(c if c.isprintable() or c == "\n" else plain(c) for c in text)
-    print(f"{parser.prog}: {text}", file=sys.stderr)
+    # Each can quote what somebody else wrote. In a line of its own, that would look
+    # like something that this command says.
+    for line in (f"{parser.prog}: {text}", *more):
+        print(printable(line), file=sys.stderr)
     return code

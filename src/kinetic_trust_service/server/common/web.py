@@ -25,6 +25,7 @@ from .certificates import (
 )
 from .documents import moment, read_object
 from .http2 import Answer, Connection
+from .names import is_request_id
 from .refusal import Refusal, too_much
 from .turns import Allowance
 
@@ -42,8 +43,6 @@ _LOG = logging.getLogger("kinetic_trust_service.server")
 JSON = "application/json"
 # One spelling for each path: no encoding, no empty part, and no dots alone.
 _PART = re.compile(r"(?!\.{1,2}$)[A-Za-z0-9._~:-]+")
-# It has to fit into a path, for a question about the request.
-_REQUEST_ID = re.compile(r"(?!\.{1,2}$)[A-Za-z0-9._~:-]{1,255}")
 _QUALITY = re.compile(r"0(\.[0-9]{0,3})?|1(\.0{0,3})?")
 _HEADER = re.compile(r"[ -~]*")
 _QUIET_SECONDS = 10
@@ -251,7 +250,7 @@ def _request_id(pairs):
     """Keep the caller's own identifier, if it is harmless."""
     for name, value in pairs:
         given = value.decode("latin-1")
-        if name == b"x-ktp-request-id" and _REQUEST_ID.fullmatch(given):
+        if name == b"x-ktp-request-id" and is_request_id(given):
             return given
     return str(uuid.uuid4())
 

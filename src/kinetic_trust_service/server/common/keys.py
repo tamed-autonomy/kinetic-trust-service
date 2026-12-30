@@ -16,9 +16,13 @@ from itertools import zip_longest
 from threading import Lock
 
 import rfc8785
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+from cryptography.hazmat.primitives.asymmetric.utils import (
+    decode_dss_signature,
+    encode_dss_signature,
+)
 from cryptography.hazmat.primitives.hashes import SHA256
 from kinetic_trust_library.v3._jws_keys import public_key
 
@@ -35,6 +39,7 @@ __all__ = [
     "KeyInside",
     "KeyRefused",
     "Keys",
+    "is_es256",
     "sign_es256",
 ]
 
@@ -133,6 +138,18 @@ def sign_es256(private, message):
     method = ec.ECDSA(SHA256(), deterministic_signing=True)
     r, s = decode_dss_signature(private.sign(message, method))
     return r.to_bytes(32, "big") + min(s, _ORDER - s).to_bytes(32, "big")
+
+
+def is_es256(public, signature, message):
+    """Tell whether this is the one signature that ``sign_es256`` would make."""
+    r, s = (int.from_bytes(half, "big") for half in (signature[:32], signature[32:]))
+    if len(signature) != 64 or s > _ORDER // 2:
+        return False
+    try:
+        public.verify(encode_dss_signature(r, s), message, ec.ECDSA(SHA256()))
+    except InvalidSignature:
+        return False
+    return True
 
 
 class _Signer:

@@ -50,6 +50,7 @@ places for answers that only you have. `sign` names the next one that is missing
 | `records` | How long the Flight Recorder keeps what, and why. See [below](#how-long-records-are-kept). |
 | `replay_domain` | A number that goes into every Trust Proof. Proofs from before a change of it count no more. |
 | `people` | The public keys of those who answer for agents, who verify a repair, who [stand behind an agent](#who-stands-behind-an-agent), and who judge that. It can be empty. |
+| `supervision` | Who has to [agree to an action](#who-has-to-agree) that needs supervision. The lists can be empty. |
 | `rules` | What agents can ask for, and how trust is measured. See [below](#the-rules). |
 
 Restart the programs after signing. A program refuses a declaration that is older
@@ -166,7 +167,8 @@ ktp-admin certificate issue /srv/ktp/zone --request /srv/ktp/oracle/tls.csr \
 ```
 
 The kinds are `oracle`, `pep` (the enforcement point), `recorder`, `agent`, `sensor`,
-`operator`, `auditor` and `attestor` ([somebody outside](#who-stands-behind-an-agent)
+`operator`, `auditor`, `supervisor` ([a program that agrees](#who-has-to-agree) to what
+agents want to do) and `attestor` ([somebody outside](#who-stands-behind-an-agent)
 who hands in a withdrawal without the operator). Only the first three can be servers,
 and they need a `--host`. An agent needs its KTP identifier in `--agent-id`.
 
@@ -1283,10 +1285,11 @@ ktp-enforce create /srv/ktp/pep --zone /srv/ktp/zone
 ktp-enforce run /srv/ktp/pep --zone /srv/ktp/zone
 ```
 
-It has four pages of its own. `POST /v1/stops` is for the Oracle, `GET
-/v1/requests/{request_id}` tells an agent what came of an earlier request, and
+It has some pages of its own. `POST /v1/stops` is for the Oracle, `GET
+/v1/requests/{request_id}` tells an agent what came of an earlier request,
 `GET /v1/bypasses` and `POST /v1/bypasses/close` are about
-[what nobody permitted](#what-was-really-done). Everything
+[what nobody permitted](#what-was-really-done), and those below `/v1/questions` about
+[who has to agree](#who-has-to-agree). Everything
 else is a request for an action, whatever its method and its path. An action that the
 operator [declared](#the-rules) can be done, and any other is refused and
 [recorded](#what-a-refused-agent-hears).
@@ -1331,6 +1334,11 @@ The agent can then send the same request again with the same ID. It is done once
 most, even if the first one was only late. Such a question leaves no record. Ten seconds
 after the last try, a 404 is final, because no proof lasts longer.
 
+If [somebody had to agree](#who-has-to-agree), the request got a new ID from the question,
+or several, one after the other. Each earlier one leads to what was done as well. The answer
+then has it as `earlier_request_id`, and in `request_id` the one with which it was done. The
+program remembers these IDs for ever, as all others.
+
 ### How it decides
 
 It decides one request after the other, and takes 200 in 10 seconds from one agent.
@@ -1356,6 +1364,155 @@ A [stop](#when-something-is-taken-away) ends all facts at once. If the Oracle co
 
 The report, the end of the request ID and the record of the decision are one
 transaction. If the program is killed, all three are there, or none.
+
+### Who has to agree
+
+The less room there is between the trust in an agent and the risk of an action, the more
+it needs. `rules.margins` says how much room each level of KTP takes:
+
+| Level | What it needs |
+|---|---|
+| `stable` | Nothing more |
+| `metacognitive` | The agent looks at its own action again, and signs that it still wants it |
+| `assisted` | Every program in `supervision.assisted` agrees |
+| `regulated` | Every program in `supervision.regulated` agrees |
+| `silent_veto` | The action is refused, whoever agrees |
+
+You declare the supervisors by the names in their certificates:
+
+```json
+"supervision": {
+  "open_seconds": 300,
+  "scope": "Every report before it is written",
+  "authority": "They agree to one request, or stop it",
+  "conflicts": "No supervisor runs on behalf of an agent's owner",
+  "assisted": ["checker-1", "checker-2"],
+  "regulated": ["approver"]
+}
+```
+
+`scope`, `authority` and `conflicts` are the three things that KTP-HUMAN wants to know:
+what the supervisors look at, what they can do, and how it is made sure that they are
+independent. **Nobody checks that they are.** If a level has nobody, an action that needs it
+is refused, and without `supervision` everything above `stable` is. A supervisor is a
+program here, or a command that somebody runs. People with a role of their own, as KTP-HUMAN
+describes them, come later. A change of `supervision` ends no readiness test, but it ends
+every open question.
+
+**The way of a question:**
+
+1. The agent sends its request. The answer is 403 `POLICY_VIOLATION`, and
+   `details.supervision` says the `level`, who is `asked`, until when (`ends_at`), and a
+   new `request_id`. By KTP-CORE the first one is used up by then, also if the action is
+   refused.
+2. Whoever is asked finds the question, sees the whole request, and signs yes or no.
+3. The agent sends the same action again, with the new `request_id`. **Everything is
+   checked again**, with the facts of now. An agreement adds something that is needed. It
+   replaces no trust, no answer of a framework and no readiness test.
+
+A supervisor needs a directory with [a certificate](#give-a-component-its-certificate) of
+the kind `supervisor`, and can read the zone's directory:
+
+```bash
+ktp-supervise list /srv/ktp/zone --as ~/ktp-checker
+ktp-supervise show /srv/ktp/zone --as ~/ktp-checker request-…
+ktp-supervise agree /srv/ktp/zone --as ~/ktp-checker request-… sha256:…
+```
+
+The last word is the digest that `show` prints at its end. It is about everything that a
+signature covers. If the question is not the one that you have seen, nothing is signed.
+`disagree` is the other answer, and needs no digest. Then the next try of the agent is
+refused, whatever the others say. Nobody can take an answer back. A program does the same in
+Python:
+
+```python
+from kinetic_trust_service.server.supervise import Supervisor
+
+async with Supervisor(identity, declaration) as supervisor:
+    for waiting in await supervisor.waiting():
+        question = await supervisor.look(waiting.request_id)
+        await supervisor.answer(question, favorable=is_fine(question))
+```
+
+`look` and the commands compare what they show with the digest that they sign, and with the
+rules of the zone. So the enforcement point cannot show one request and have another one
+signed. They refuse a question that is not open for exactly `open_seconds`, that begins
+more than a minute after the time of the computer they run on, or that asks others than the
+declaration names. **The rest they only repeat:**
+
+- In what is signed: the thumbprint of the agent's key, and the digest of the limits.
+  `show` prints both.
+- Beside it: the trust in the agent, the name that the request had before, and what others
+  have answered.
+
+**What an answer is worth.** It is about one request, with its content, its new
+`request_id`, the agent, the key of its certificate, the limits of the action and the level.
+It counts until `ends_at`, and only as long as the certificate of the supervisor counts. If
+any of that changes, or if the action needs a higher level by now, the agent gets a new
+question. If it needs a lower one by now, the answers count all the same: KTP-CORE lets
+nobody lower a level that is already set.
+
+A no counts longer than a yes. If somebody does not agree, and the action needs a higher
+level by now, it is refused, and nobody else is asked. After that refusal the agent can ask
+for the same action again, and that is a new question.
+
+As long as an answer is missing, the program looks at nothing else, and only says who is
+asked. So it can be that everybody agrees, and that the next try is refused all the same, for
+example because a framework has stopped the action in the meantime.
+
+**Give each supervisor a key of its own.** The program takes no answer that is signed with
+the key which the agent uses at that moment, or with the key of another answer. It cannot
+see that somebody has two keys, or that a supervisor has a key that was the agent's before.
+
+**The names of a request.** Every question gives the request a new name. The agent can ask
+for the result with any of them, and `earlier_request_id` in the answer is the one that it
+asked with, if the action was done with another one. In one `replay_domain` the request is
+done once, whatever name comes: the answer to another one is 403, and the result is there.
+
+As long as the question is open, the agent can also send the action again with an earlier
+name. The answer is 403 once more, and names the question. If no answer to that could count
+by now, for example because the agent has a new key, it names a new question. After the end
+of a question, only its own name leads on, because nothing has used that up. The agent sends
+the action with it, or with a new one.
+
+A name belongs to its content. If the agent sends something else with a name that it got,
+that begins another request, and nothing compares that with the one before. So under the
+names of the second request, the content of the first one can be done as well, as with any
+new name.
+
+An agent has at most one open question for each action. The newest one replaces the one
+before, and whoever waits for that hears that it is over. The record of the decision has
+what each supervisor signed, in `agreement`. If a question ends before the agent came again,
+what was signed for it is in a `system_event`, `supervision_unused`.
+
+The pages, for supervisors and agents:
+
+| Page | What it does |
+|---|---|
+| `GET /v1/questions` | The open ones that wait for the caller, or about its own actions, 100 at most |
+| `GET /v1/questions/{request_id}` | All of one question, and who has answered |
+| `POST /v1/questions/{request_id}/statement` | Takes `{"statement": …}`, signed by the caller |
+
+KTP names what each level needs, but it has no form for a statement. This one is a compact
+JWS of the type `ktp-supervision-statement-v1`, with ES256 and the certificate of the signer
+in `x5c`. The `terms` of a question are its content, together with `participant_id`,
+`favorable`, `iat` and `jti`. So an auditor can check it years later with the authority of
+the zone. It has 8 KiB at most.
+
+The Flight Recorder does so in its own check. For each action that was permitted, it wants
+one statement of everybody whom `agreement` names, all about the same `operation_digest`,
+which count at the time of the decision. **What it cannot see:**
+
+- whether these were the supervisors that the declaration named, and how long it let a
+  question be open;
+- whether one of their certificates was revoked by then;
+- whether the key, the limits and the `topology_epoch` in the statements were those of the
+  agent and of the zone. It sees only that all of them name the same ones;
+- what the action was. The records keep only digests.
+
+Whoever has the content of the
+request can compare it: `operation_digest` is what Library's `digest_demand_operation` makes
+of the canonical request without its version, `demand` and `classification_profile`.
 
 ### The signature of a decision
 
@@ -1476,7 +1633,7 @@ sovereignty constraint there is also `X-KTP-Veto-Type`.
 | 403 `SOVEREIGNTY_CONSTRAINT` | A framework forbids the action or has not answered |
 | 403 `TRUST_INSUFFICIENT` | The trust of now is too low for this risk |
 | 403 `TIER_RESTRICTION` | The agent hibernates, or its tier does not permit this |
-| 403 `POLICY_VIOLATION` | Anything else, such as an action that nobody declared, a breach, no readiness test, a request ID that was used, or [something in the data that nobody permitted](#what-was-really-done) |
+| 403 `POLICY_VIOLATION` | Anything else, such as an action that nobody declared, a breach, no readiness test, a request ID that was used, [somebody who has not agreed](#who-has-to-agree), or [something in the data that nobody permitted](#what-was-really-done) |
 | 503 `ORACLE_UNAVAILABLE` | The Oracle does not answer, or its facts got too old three times before the action could begin |
 
 The agent does not hear the exact reason. The Flight Recorder has it, together with what
@@ -1502,11 +1659,13 @@ example without a trusted clock, it answers 503 and records nothing. Of too many
 ### What it cannot do yet
 
 - **Fast decisions.** KTP-ENFORCE names 15 milliseconds as a target. On one Mac, a
-  request takes about 43, of which the facts are 14. With five attestations of people
-  behind the agent it takes about 70. The measured agent has a history of 500 acts,
+  request takes about 40, of which the facts are 13. With five attestations of people
+  behind the agent it takes about 68. The measured agent has a history of 500 acts,
   which is the longest that the Oracle takes, and it asks without a pause.
 - **Stop work that has begun.** An action here is one short write.
-- **Supervision.** An action that needs a person is refused.
+- **People who supervise.** Whoever agrees is a program with a certificate, or somebody
+  who uses one. KTP-HUMAN asks more of people: their workload, their training, and that they
+  really look.
 - **Sign a refusal with the facts of now.** Library makes a geometry only of the
   evaluation behind a proof. `decision-geometry.md` wants the inputs that were
   evaluated last.
@@ -1554,6 +1713,12 @@ ktp-agent act /srv/ktp/zone --as ~/ktp-writer PUT /reports/2026 report.json
 ktp-agent result /srv/ktp/zone --as ~/ktp-writer request-…
 ```
 
+If [somebody has to agree](#who-has-to-agree) first, `act` says so and ends with 1. With
+`--wait 60` it waits up to 60 seconds for them. Without, send the same action again with the
+same `--request-id` as soon as they have answered. If the agent itself has to look again,
+`ktp-agent show` shows what it asked for, and `ktp-agent confirm` signs that it still
+wants that. It needs the digest that `show` prints.
+
 `report.json` holds the content. It has to be exactly what the [rules](#the-rules)
 declare, or inside of a declared range, or the command does not even ask. If the action is
 refused, it says who refused it, the code, and what to do about it if that is known.
@@ -1592,13 +1757,23 @@ async with Agent(identity, declaration) as agent:
   `Done` also if it was done before. If the name belongs to something else that was
   done, that is a `ValueError`. After a crash wait ten seconds before a new call, or a
   `Refused` can come before the old request arrives. After a `Refused`, take a new one,
-  because the old one can be used up.
+  because the old one can be used up. Only if `supervision` says who has to agree, the
+  same one goes on, as long as they can answer.
+- With `patience=60`, `act` waits up to 60 seconds for those who have to agree. Other
+  actions of the agent go on meanwhile. With `review`, a coroutine function of yours, the
+  agent looks at its own action again: it gets the question, and returns whether the agent
+  still wants that. **Let it really look**, or the level means nothing.
+- `Over` is a `Refused` that says that nobody can agree any more, because time is over or
+  another question took the place of this one. A call with its `request_id` asks again.
+- An action that somebody agreed to was done under a new name, which `Done` has. Each
+  earlier one finds it too.
 
 **Try it.** These set up a whole zone in a temporary directory, with the commands of
 this guide and the real programs. In the first one an agent writes a report, a framework
 forbids the next one, and an auditor checks the records. In the second one an agent has
 broken the rules, and can write again after the repair. In the third one a person outside
-the zone stands behind an agent, and withdraws that:
+the zone stands behind an agent, and withdraws that. In the fourth one a supervisor has to
+agree before the report is written:
 
 ```bash
 PYTHONPATH=src python examples/one_report.py
@@ -1610,6 +1785,10 @@ PYTHONPATH=src python examples/one_repair.py
 
 ```bash
 PYTHONPATH=src python examples/one_attestation.py
+```
+
+```bash
+PYTHONPATH=src python examples/one_agreement.py
 ```
 
 They are no example of a safe zone. One person plays every role, and the history of the

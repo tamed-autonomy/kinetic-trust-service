@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Lock
 
+import rfc8785
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -28,6 +29,7 @@ from kinetic_trust_library.agent_identity import validate_agent_uri
 from kinetic_trust_library.errors import ValidationError
 
 from .files import FileRefused, read_private, read_public, write_private, write_public
+from .jws import segment
 from .sealed import seal, unseal
 
 __all__ = [
@@ -48,7 +50,9 @@ __all__ = [
 ]
 
 SERVERS = frozenset({"oracle", "pep", "recorder"})
-KINDS = SERVERS | {"agent", "sensor", "operator", "auditor", "attestor"}
+KINDS = SERVERS | {
+    *("agent", "sensor", "operator", "auditor", "attestor", "supervisor"),
+}
 # KTP-TRANSPORT: at most one year.
 LONGEST = timedelta(days=365)
 
@@ -83,6 +87,16 @@ class Caller:
     fingerprint: str
     serial: int
     expires_at: int
+    # The digest of the public key by RFC 7638. A new certificate can have the same key.
+    key_id: str
+
+
+def _name_key(key):
+    """Return the name that RFC 7638 gives to a public key of P-256."""
+    numbers = key.public_numbers()
+    x, y = (segment(number.to_bytes(32, "big")) for number in (numbers.x, numbers.y))
+    members = {"crv": "P-256", "kty": "EC", "x": x, "y": y}
+    return segment(hashlib.sha256(rfc8785.dumps(members)).digest())
 
 
 def component_id(kind, zone, name):
@@ -105,7 +119,11 @@ def read_caller(raw, zone):
         name = subject.pop(NameOID.COMMON_NAME)
         organization = subject.pop(NameOID.ORGANIZATION_NAME)
         expires_at = int(certificate.not_valid_after_utc.timestamp())
-    except (ValueError, TypeError, KeyError, x509.ExtensionNotFound) as error:
+        key_id = _name_key(certificate.public_key())
+    except (
+        *(ValueError, TypeError, KeyError, AttributeError, OverflowError),
+        x509.ExtensionNotFound,
+    ) as error:
         raise CertificateRefused("the certificate has another form") from error
     if fields != 3 or len(names) != 1 or not names[0].startswith("ktp:"):
         raise CertificateRefused("the certificate has another form")
@@ -125,6 +143,7 @@ def read_caller(raw, zone):
         fingerprint="sha256:" + hashlib.sha256(raw).hexdigest(),
         serial=certificate.serial_number,
         expires_at=expires_at,
+        key_id=key_id,
     )
 
 
@@ -181,6 +200,20 @@ def _signed(builder, key):
     return builder.sign(key, SHA256(), ecdsa_deterministic=True)
 
 
+class Signer:
+    """The key and the certificate of a component as they were at one moment."""
+
+    def __init__(self, identity):
+        self._certificate = identity.raw_certificate()
+        self._key = identity.private_key()
+
+    def raw_certificate(self):
+        return self._certificate
+
+    def private_key(self):
+        return self._key
+
+
 @dataclass(frozen=True)
 class Identity:
     """With what one program shows who it is, and checks others."""
@@ -192,8 +225,8 @@ class Identity:
     authority: x509.Certificate
     revoked: Path
 
-    def caller(self):
-        """Return how other programs see this one."""
+    def raw_certificate(self):
+        """Return the bytes of the certificate, if the zone's authority issued it."""
         try:
             certificate = x509.load_pem_x509_certificate(read_public(self.certificate))
             certificate.verify_directly_issued_by(self.authority)
@@ -201,7 +234,24 @@ class Identity:
             raise CertificateRefused(
                 "the zone's authority did not issue this certificate"
             ) from None
-        return read_caller(certificate.public_bytes(_DER), self.zone)
+        return certificate.public_bytes(_DER)
+
+    def caller(self):
+        """Return how other programs see this one."""
+        return read_caller(self.raw_certificate(), self.zone)
+
+    def private_key(self):
+        """Return the key of the certificate, to sign something with it."""
+        try:
+            return serialization.load_pem_private_key(
+                read_private(self.key), _password(self.secret)
+            )
+        except ValueError:
+            raise CertificateRefused("the key does not open") from None
+
+    def signer(self):
+        """Return what signs with this key from now on, also if the files change."""
+        return Signer(self)
 
     def context(self, *, server):
         """Return the TLS settings: version 1.3, and a certificate on both sides."""

@@ -83,6 +83,13 @@ class TellingAboutAgents(AskingTheOracle):
         printed = await self.command(self.do, "agent", "list")
         self.assertIn(AGENT, printed)
         self.assertIn("team-reports", printed)
+        name = "\x1b[2J\r\u202eа"
+        change = self.write("change.json", {"metadata": {"name": name, "owner": name}})
+        await self.command(self.do, "agent", "change", AGENT, change)
+        printed = await self.command(self.do, "agent", "list")
+        self.assertEqual(printed.count("\n"), 1)
+        self.assertEqual(printed.count("u001b[2J"), 2)
+        self.assertNotRegex(printed, "[\x1b\r\u202eа]")
         change = self.write("change.json", {"transaction_count": 20002})
         await self.command(self.do, "agent", "change", AGENT, change)
         found = json.loads(await self.command(self.do, "agent", "show", AGENT))
@@ -189,6 +196,11 @@ class TellingWhatOthersSay(AskingTheOracle):
             self.assertIn(text, printed)
         # The last day is a whole one.
         self.assertIn(f"{self.day(5)}T23:59:59.999Z", printed)
+        others = (*when[:2], "--reason", "\x1b[2JFine\r\u202e")
+        await self.command(self.do, *words, "clear", *others)
+        printed = await self.command(self.do, "soul", "list")
+        self.assertNotRegex(printed, "[\x1b\r\u202e]")
+        self.assertIn("u001b[2JFine", printed)
         await self.command(
             self.refused, *words, "veto", *when, text=("authority is missing",)
         )

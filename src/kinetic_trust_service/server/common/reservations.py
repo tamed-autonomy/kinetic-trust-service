@@ -14,6 +14,7 @@ __all__ = [
     "PROOF_INDEX",
     "RESERVATIONS",
     "RESERVATION_TABLES",
+    "is_used",
     "reserve",
 ]
 
@@ -54,6 +55,12 @@ GUARD = f"""
 """
 
 RESERVATION_TABLES = (RESERVATIONS, PROOF_INDEX, GUARD)
+
+
+def is_used(db, *, replay_domain, request_id):
+    """Say whether a request ID has counted already."""
+    query = "SELECT 1 FROM reservations WHERE domain = ? AND request_id = ?"
+    return db.execute(query, (replay_domain, request_id)).fetchone() is not None
 
 
 def reserve(

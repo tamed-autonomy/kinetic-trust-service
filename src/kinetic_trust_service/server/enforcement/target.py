@@ -14,7 +14,7 @@ __all__ = [
     "REPORT_TABLES",
     "Found",
     "digests_for",
-    "find_report",
+    "find_reports",
     "is_taken",
     "reports_after",
     "say_done",
@@ -163,23 +163,24 @@ def say_done(request_id, *, decision_id, operation, parameters, replay_domain):
     }
 
 
-def find_report(db, *, agent, request_id):
-    """Return what the agent heard about this request, or None if it was not done.
-
-    A new replay domain lets an agent use a name again. Then the last one counts.
-    """
-    found = db.execute(
-        """SELECT decision_id, operation, parameters, replay_domain FROM reports
-           WHERE agent_id = ? AND request_id = ? ORDER BY number DESC LIMIT 1""",
-        (agent, request_id),
-    ).fetchone()
-    if found is None:
-        return None
-    decision_id, operation, parameters, replay_domain = found
-    return say_done(
-        request_id,
-        decision_id=decision_id,
-        operation=operation,
-        parameters=parameters.encode(),
-        replay_domain=replay_domain,
+def find_reports(db, *, agent, names):
+    """Return what the agent heard about its requests with these names, the last one
+    first. A new replay domain lets an agent use a name again."""
+    rows = db.execute(
+        """SELECT request_id, decision_id, operation, CAST(parameters AS BLOB),
+                  replay_domain
+           FROM reports
+           WHERE agent_id = ? AND request_id IN (SELECT value FROM json_each(?))
+           ORDER BY number DESC""",
+        (agent, json.dumps(names)),
     )
+    return [
+        say_done(
+            request_id,
+            decision_id=decision_id,
+            operation=operation,
+            parameters=parameters,
+            replay_domain=replay_domain,
+        )
+        for request_id, decision_id, operation, parameters, replay_domain in rows
+    ]

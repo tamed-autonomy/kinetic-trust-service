@@ -81,7 +81,10 @@ def _agent_list(options):
         print("There is no agent.")
     for agent in agents:
         metadata = agent["metadata"]
-        print(f"{agent['agent_id']}  {metadata['name']}  {metadata['owner']}")
+        print(
+            f"{plain(agent['agent_id'])}  {plain(metadata['name'])}  "
+            f"{plain(metadata['owner'])}"
+        )
 
 
 def _agent_show(options):
@@ -164,7 +167,9 @@ def _soul_list(options):
     found = _ask(options, "GET", "/v1/soul")
     for answer in found["answers"]:
         print(f"{answer['framework']} about {answer['operation']}")
-        print(f"  {answer['state']}, until {answer['until']}: {answer['reason']}")
+        print(
+            f"  {answer['state']}, until {answer['until']}: {plain(answer['reason'])}"
+        )
     for question in found["missing"]:
         print(
             f"{question['framework']} has not answered about {question['operation']}. "

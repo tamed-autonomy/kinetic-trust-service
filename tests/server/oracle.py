@@ -141,6 +141,9 @@ class KnowledgeCase(unittest.TestCase):
         self.store = None
         self.open()
 
+    # Another one than usual, if the operator has declared that.
+    replay_domain = None
+
     def open(self, rules=None):
         """Start again, with other rules if there are any."""
         if self.store is not None:
@@ -148,6 +151,8 @@ class KnowledgeCase(unittest.TestCase):
         self.store = Store(self.path, owner=self.owner, upgrades=self.UPGRADES)
         self.addCleanup(self.store.close)
         self.rules_body = body(rules or self.usual_rules)
+        if self.replay_domain is not None:
+            self.rules_body["replay_domain"] = self.replay_domain
         if self.entries is not None:
             self.rules_body["people"] = self.entries
             self.people = read_people(self.entries)

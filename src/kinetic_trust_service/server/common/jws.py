@@ -6,11 +6,23 @@ import rfc8785
 from cryptography.exceptions import InvalidSignature
 from kinetic_trust_library.v3._jws_keys import public_key
 
-__all__ = ["check_over", "segment", "sign_over"]
+__all__ = ["check_over", "segment", "sign_over", "unsegment"]
 
 
 def segment(raw):
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def unsegment(text):
+    """Return the bytes in one part of a compact form, or raise ValueError.
+
+    Only one spelling of the same bytes counts.
+    """
+    ends = "=" * (-len(text) % 4)
+    raw = base64.b64decode(f"{text}{ends}", altchars=b"-_", validate=True)
+    if segment(raw) != text:
+        raise ValueError("another spelling")
+    return raw
 
 
 def _message(body, algorithm, kid, kind):
@@ -36,11 +48,9 @@ def check_over(signed, key, *, kid, kind):
     message = _message(body, key["alg"], kid, kind)
     if type(compact) is not str or not compact.startswith(f"{message}."):
         return False
-    end = compact[len(message) + 1 :]
     try:
-        raw = base64.b64decode(f"{end}==", altchars=b"-_", validate=True)
+        raw = unsegment(compact[len(message) + 1 :])
         public_key(key).verify(raw, message.encode("ascii"))
     except (InvalidSignature, ValueError):
         return False
-    # Only one spelling of the same signature counts.
-    return segment(raw) == end
+    return True

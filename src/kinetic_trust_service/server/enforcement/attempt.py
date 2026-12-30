@@ -34,6 +34,8 @@ class Attempt:
     """
 
     agent: str
+    # The digest of the key in the certificate that the agent shows.
+    key_id: str
     request_id: str
     # The compact proof as it came, or an empty text.
     proof: str
@@ -120,6 +122,7 @@ def read_attempt(rules, request):
         reason = "PROOF_UNREADABLE"
     return Attempt(
         agent=request.caller.ktp_id,
+        key_id=request.caller.key_id,
         request_id=request.request_id,
         proof=proof,
         proof_id=proof_id,
