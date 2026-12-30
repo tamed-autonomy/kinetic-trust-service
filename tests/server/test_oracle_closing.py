@@ -487,7 +487,10 @@ class AnAgentWasHarmed(ClosingCase):
                 self.assertEqual(new["entry_class"], AWAY)
                 self.assertEqual(new["terminator"], "team-others")
                 self.assertEqual(new["affected"], [OWNER])
-                self.assertIn(self.breach, new["reason"])
+                # The operator finds the breach by the order. The agent cannot.
+                order = self.listed(self.breach)["repair"]["order_id"]
+                self.assertIn(f"as the order {order} wanted", new["reason"])
+                self.assertNotIn(self.breach, new["reason"])
                 self.assertIn("breach_entered", self.events())
                 self.confirm()
                 self.assertTrue(self.repair().reentry_eligible)

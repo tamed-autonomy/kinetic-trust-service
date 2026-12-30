@@ -8,6 +8,7 @@ files from the operator's directory: ``authority.pem``, ``revoked.pem``,
 
 import asyncio
 import logging
+import os
 import re
 import time
 from contextlib import closing, suppress
@@ -32,7 +33,14 @@ from .clock import TrustedClock, ask_time_server
 from .declaration import DeclarationRefused, load_declaration, read_operator_key
 from .documents import moment, read_object
 from .entries import checked
-from .files import LEAST_ROOM, FileRefused, read_private, read_public, write_public
+from .files import (
+    LEAST_ROOM,
+    FileRefused,
+    not_apart,
+    read_private,
+    read_public,
+    write_public,
+)
 from .forms import WORDS, check_number, check_object, check_text
 from .keys import KEY_TABLES, KeyRefused, Keys
 from .outbox import OUTBOX_TABLES, Outbox
@@ -49,6 +57,7 @@ __all__ = [
     "SIGNING_TABLES",
     "Program",
     "ProgramRefused",
+    "after_in",
     "create_directory",
     "create_program",
 ]
@@ -86,6 +95,25 @@ def _read_note(raw):
 
 class ProgramRefused(Exception):
     """This program is not the one that the zone declares."""
+
+
+def _check_published(place, *others):
+    """Refuse what the names tell already. The disk of ``place`` can be one that does not
+    answer, and nobody waits for it at the start. The Oracle looks before it writes."""
+    place = Path(os.path.abspath(place))
+    for other in others:
+        other = Path(os.path.abspath(other))
+        if place.is_relative_to(other) or other.is_relative_to(place):
+            raise ProgramRefused(f"published: {not_apart(place, other)}")
+
+
+def after_in(query):
+    """Return after which number a list goes on, from the query of a request."""
+    query = dict(query)
+    after = query.pop("after", "0")
+    if query or not _NUMBER.fullmatch(after):
+        raise Refusal(400, "BAD_REQUEST", "Only after can be given: a number")
+    return int(after)
 
 
 def create_program(directory, zone_directory, *, kind, name, upgrades, passphrase=None):
@@ -150,6 +178,8 @@ class Program:
         self.declaration.check_software()
         self._address = self.declaration.program(kind)
         body = self.declaration.body
+        if self.declaration.published is not None:
+            _check_published(self.declaration.published, directory, zone_directory)
         authority = read_authority(zone_directory / "authority.pem")
         if describe_authority(authority) != (body["zone"], body["authority"]):
             raise ProgramRefused("the declaration names another certificate authority")
@@ -542,11 +572,7 @@ class Program:
         )
 
     async def _show_restored(self, request):
-        query = dict(request.query)
-        after = query.pop("after", "0")
-        if query or not _NUMBER.fullmatch(after):
-            raise Refusal(400, "BAD_REQUEST", "Only after can be given: a number")
-        return json_response({"restored": self.restored.shown(int(after))})
+        return json_response({"restored": self.restored.shown(after_in(request.query))})
 
     async def _confirm_restored(self, request):
         """The clock has to be right, because this has a time, and a record."""

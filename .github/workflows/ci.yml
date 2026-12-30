@@ -163,6 +163,7 @@ jobs:
           )
           PY
           "$RUNNER_TEMP/installed/bin/ktp-admin" --help
+          "$RUNNER_TEMP/installed/bin/ktp-zone" --help
 
       - name: Verify the installed server packages
         run: |
@@ -173,6 +174,7 @@ jobs:
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/server/bin/ktp-recorder" --help
           "$RUNNER_TEMP/server/bin/ktp-repair" --help
+          "$RUNNER_TEMP/server/bin/ktp-sensor" --help
 
       - name: Check installed local integration API
         run: |

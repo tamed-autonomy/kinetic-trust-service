@@ -307,7 +307,11 @@ def main(arguments=None):
         "Stop standing behind an agent",
     )  # fmt: skip
     why = found.add_mutually_exclusive_group(required=True)
-    why.add_argument("--cause", metavar="TEXT", help="what the agent did. It ends now")
+    why.add_argument(
+        "--cause",
+        metavar="TEXT",
+        help="what the agent did, for the agent as well. It ends now",
+    )
     why.add_argument(
         "--without-cause", action="store_true", help="it counts until its end"
     )

@@ -12,9 +12,12 @@ __all__ = [
     "LEAST_ROOM",
     "sync",
     "FileRefused",
+    "check_apart",
     "check_new",
     "check_place",
     "check_private",
+    "not_apart",
+    "read_dated",
     "read_private",
     "read_public",
     "write_private",
@@ -79,6 +82,21 @@ def _read(path, limit, forbidden, *, own):
     return raw
 
 
+def read_dated(path, *, limit=_LIMIT):
+    """Return the content of a file that nobody else can write, and when it was written,
+    in nanoseconds since 1970."""
+    with _opened(path, _OTHERS_WRITE, own=False) as handle:
+        before = os.fstat(handle)
+        with open(handle, "rb", closefd=False) as stream:
+            raw = stream.read(limit + 1)
+        after = os.fstat(handle)
+    if len(raw) > limit:
+        raise FileRefused(f"{path}: too large")
+    if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
+        raise FileRefused(f"{path}: somebody is writing it")
+    return raw, after.st_mtime_ns
+
+
 def check_new(*paths):
     """Refuse, before anything is done, a place where no new file can be written."""
     for path in map(Path, paths):
@@ -112,6 +130,26 @@ def check_place(directory, *, secret=True):
         raise FileRefused(
             f"{path}: other users have access to this directory. Give it the mode 700"
         )
+
+
+def not_apart(place, other):
+    return (
+        f"{place} has other files of the zone in it, or is among them. See {other}, and "
+        "make a directory for this alone"
+    )
+
+
+def check_apart(place, *others):
+    """Refuse a ``place`` for everybody that is one of the directories ``others``, inside
+    of one or around it."""
+    place = Path(place).resolve()
+    for other in others:
+        other = Path(other).resolve()
+        for inside, around in ((place, other), (other, place)):
+            for each in (inside, *inside.parents):
+                # Two names can lead to one directory.
+                if each.exists() and around.exists() and each.samefile(around):
+                    raise FileRefused(not_apart(place, other))
 
 
 def check_private(path):

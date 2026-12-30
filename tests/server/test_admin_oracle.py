@@ -29,6 +29,7 @@ from .zone import (
     REPORT,
     SECRET,
     ranged_rules,
+    with_backup,
     zone_rules,
 )
 
@@ -251,6 +252,30 @@ class TellingWhatOthersSay(AskingTheOracle):
     async def test_list_the_sensors(self):
         printed = await self.command(self.do, "sensor", "list")
         self.assertRegex(printed, r"anomaly .*monitor .*silent")
+
+
+class LookingAtSensors(AskingTheOracle):
+    def prepare(self):
+        rules = with_backup("world.security.anomaly_score")
+        for feed in rules["sensors"]["world.security.anomaly_score"]["feeds"]:
+            feed["interval_ms"] = 60_000
+        self.body = self.zone.declare(rules=rules)
+
+    async def test_which_one_counts(self):
+        body = {"timestamp": self.at(), "value": 5}
+        path = "/v1/sensors/second/readings"
+        reply = await self.ask("POST", path, body, kind="sensor", name="second")
+        self.assertEqual(reply.status_code, 202)
+        printed = await self.command(self.do, "sensor", "list")
+        found = {line.split()[0]: line for line in printed.splitlines()}
+        first, second = "sensor:zone:test:monitor", "sensor:zone:test:second"
+        self.assertEqual(
+            found["anomaly"], f"anomaly  {first}  is silent, last never  second counts"
+        )
+        self.assertEqual(
+            found["second"], f"second  {second}  reports, last {body['timestamp']}"
+        )
+        self.assertEqual(found["drift"], f"drift  {first}  is silent, last never")
 
 
 class RepairingABreach(AskingTheOracle, RepairingCase):

@@ -34,6 +34,7 @@ class Readings:
                 self._patience[feed.name] = effective_stale_threshold(
                     {"refresh_interval_ms": feed.interval_ms}
                 )
+        self._order = {feed: place for place, feed in enumerate(self._feeds)}
 
     def newest(self):
         """Return the newest reading of each feed, in the form of ``Evidence``."""
@@ -42,8 +43,17 @@ class Readings:
                 feed: {name: reading} for feed, (name, reading) in self._newest.items()
             }
 
+    def patience(self, feed):
+        """Return after how many milliseconds without a reading a feed is silent."""
+        return self._patience[feed]
+
+    def is_before(self, feed, other):
+        """Return whether the rules prefer a feed to another one of its signal."""
+        return self._order[feed] < self._order[other]
+
     def listed(self):
-        """Return every feed: who reports it, and whether that one is silent."""
+        """Return every feed: who reports it, whether that one is silent, and which feed
+        counts for the same signal now, or None."""
         newest, now = self.newest(), self._now()
         found = []
         for feed, (name, _, sensor) in sorted(self._feeds.items()):
@@ -58,7 +68,11 @@ class Readings:
                     "silent": at is None or now - at > self._patience[feed],
                 }
             )
-        return found
+        counts = {}
+        for feed in sorted(found, key=lambda each: self._order[each["feed"]]):
+            if not feed["silent"]:
+                counts.setdefault(feed["signal"], feed["feed"])
+        return [{**feed, "counts_now": counts.get(feed["signal"])} for feed in found]
 
     def _signal(self, feed, by):
         name, signal, sensor = self._feeds.get(feed, (None, None, None))

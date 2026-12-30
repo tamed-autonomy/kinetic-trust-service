@@ -15,12 +15,14 @@ from .sealed import SealRefused
 from .store import StoreRefused
 
 __all__ = [
+    "MISTAKES",
     "Mistake",
     "ask_passphrase",
     "passphrase_option",
     "plain",
     "printable",
     "read_file",
+    "reason",
     "run_command",
     "type_passphrase",
 ]
@@ -82,30 +84,42 @@ def read_file(path, **limit):
         raise Mistake(f"{path}: {error}") from None
 
 
-def run_command(parser, arguments, *errors):
+# What a person can understand and put right.
+MISTAKES = (
+    CertificateRefused,
+    DeclarationRefused,
+    FileRefused,
+    Mistake,
+    SealRefused,
+    StoreRefused,
+    sqlite3.Error,
+)
+
+
+def reason(error):
+    """Return what to say about one of the ``MISTAKES``, or about an OSError."""
+    if isinstance(error, sqlite3.Error):
+        return f"the database: {error}"
+    if isinstance(error, OSError) and error.strerror:
+        where = f"{error.filename}: " if error.filename else ""
+        return where + error.strerror
+    return str(error)
+
+
+def run_command(parser, arguments, *errors, check=None):
     """Do what the command line says. Return the exit code.
 
-    ``errors`` are more exceptions that a person can understand and put right.
+    ``errors`` are more exceptions like the ``MISTAKES``. ``check`` gets the parser and
+    the options, and ends the command if they do not fit together.
     """
     options = parser.parse_args(arguments)
+    if check is not None:
+        check(parser, options)
     try:
         options.run(options)
-    except (
-        CertificateRefused,
-        DeclarationRefused,
-        FileRefused,
-        Mistake,
-        SealRefused,
-        StoreRefused,
-        *errors,
-    ) as error:
-        text, code = str(error), getattr(error, "code", 1)
-        more = getattr(error, "more", ())
-    except sqlite3.Error as error:
-        text, code, more = f"the database: {error}", 1, ()
-    except OSError as error:
-        text = f"{error.filename}: {error.strerror}" if error.filename else None
-        text, code, more = text or error.strerror, 1, ()
+    except (OSError, *MISTAKES, *errors) as error:
+        code, more = getattr(error, "code", 1), getattr(error, "more", ())
+        text = reason(error)
     else:
         return 0
     # Each can quote what somebody else wrote. In a line of its own, that would look

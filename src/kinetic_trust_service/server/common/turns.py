@@ -36,13 +36,14 @@ class Turns:
 
     Python calculates one thing at a time, so more at once would only make everybody
     late. Nobody can fill the queue: each caller is in it once, and may come only
-    ``amount`` times in ``seconds``.
+    ``amount`` times in ``seconds``. For work that only waits for somebody else, more
+    callers than one can have their turn ``at_once``.
     """
 
-    def __init__(self, amount, *, seconds):
+    def __init__(self, amount, *, seconds, at_once=1):
         self._amount = amount
         self._seconds = seconds
-        self._turn = asyncio.Lock()
+        self._turn = asyncio.Semaphore(at_once)
         self._present = set()
         # One for each certificate that ever came, and the operator makes those.
         self._allowances = {}

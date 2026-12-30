@@ -17,6 +17,7 @@ from kinetic_trust_library.v3.supervision_evidence import SUPERVISION_KINDS
 
 from .certificates import (
     NAME,
+    UNREADABLE,
     Caller,
     CertificateRefused,
     RevocationsUnavailable,
@@ -185,7 +186,7 @@ def _check_certificate(raw, authority, zone):
     try:
         certificate = x509.load_der_x509_certificate(raw)
         certificate.verify_directly_issued_by(authority)
-    except (ValueError, TypeError, InvalidSignature, x509.InvalidVersion):
+    except (*UNREADABLE, InvalidSignature):
         raise StatementRefused(
             "the zone's authority did not issue the certificate of the statement"
         ) from None

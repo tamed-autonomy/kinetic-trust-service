@@ -122,6 +122,15 @@ class Observing:
         self._clock = clock
         self._acts = acts
 
+    def agent_of(self, name):
+        """Return the agent that a decision is about, or None if there is none with this
+        name."""
+        with self._store.read() as db:
+            found = db.execute(
+                "SELECT agent_id FROM decisions WHERE decision_id = ?", (name,)
+            ).fetchone()
+        return found and found[0]
+
     def decided(self, db, record, *, written=None):
         """Note a decision in the transaction that stores its record.
 

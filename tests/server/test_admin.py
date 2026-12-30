@@ -243,13 +243,16 @@ class Admin(Commands, unittest.TestCase):
         supervision = body["supervision"]
         self.assertEqual(supervision["open_seconds"], 300)
         self.assertEqual((supervision["assisted"], supervision["regulated"]), ([], []))
-        # Nobody but the operator can know these two.
+        # Nobody but the operator can know these.
         words = ("declaration", "sign", self.zone, draft)
         self.refused("who is responsible", *words, answers=(PASSPHRASE,))
         body["records"]["owner"] = "The head of audit"
         draft.write_text(json.dumps(body))
         self.refused("by what right", *words, answers=(PASSPHRASE,))
         body["records"]["authority"] = "The data policy, part 4"
+        draft.write_text(json.dumps(body))
+        self.refused("to whom somebody can turn", *words, answers=(PASSPHRASE,))
+        body["contests"]["escalation"] = "The board"
         draft.write_text(json.dumps(body))
         self.refused("whom to ask", *words, answers=(PASSPHRASE,))
         body["rules"] = zone_rules()
@@ -319,6 +322,7 @@ class Admin(Commands, unittest.TestCase):
         self.do("zone", "create", self.zone, "--zone", ZONE)
         body = json.loads(self.do("declaration", "draft", self.zone, answers=()))
         body["records"].update(owner="Audit", authority="The data policy")
+        body["contests"]["escalation"] = "The board"
         body["rules"] = zone_rules()
         draft = self.home / "first.json"
         draft.write_text(json.dumps(body))

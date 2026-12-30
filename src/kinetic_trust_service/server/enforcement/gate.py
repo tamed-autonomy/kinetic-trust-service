@@ -15,6 +15,7 @@ from ..common.decision import VALID
 from ..common.documents import read_object
 from ..common.geometry import GEOMETRY
 from ..common.keys import KeyInside
+from ..common.names import DECISION_HEADER
 from ..common.records import new_name, new_record, read_time, write_time
 from ..common.refusal import Refusal
 from ..common.reply import refusal_reply
@@ -155,13 +156,15 @@ class Gate:
                 raise Refusal(503, "UNAVAILABLE", "No action can be decided now")
             await asyncio.to_thread(self._daily.admit, attempt.agent)
             decision = await self._decide(case)
+        named = {DECISION_HEADER: name}
         if case.refusal is not None:
+            case.refusal.headers = {**case.refusal.headers, **named}
             raise case.refusal
         if decision.reason != VALID:
             status, headers, body = refusal_reply(
                 decision, case.request_bytes, asked=case.asked
             )
-            return Response(status, body, headers=headers)
+            return Response(status, body, headers={**headers, **named})
         return json_response(
             say_done(
                 attempt.request_id,

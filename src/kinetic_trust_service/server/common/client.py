@@ -22,7 +22,7 @@ except ImportError as error:
 
 from .certificates import CertificateRefused, RevocationsUnavailable, read_caller
 from .documents import read_object
-from .names import is_request_id
+from .names import DECISION_HEADER, is_request_id
 
 __all__ = ["CallFailed", "Client", "Link", "Refused", "Reply"]
 
@@ -64,7 +64,8 @@ class Refused(Exception):
 
     ``remedy`` says what to do about it, and ``wait`` how many seconds to stay away.
     ``supervision`` says who has to agree first, with ``level``, ``asked``, ``ends_at``
-    and the ``request_id`` with which to send the action again. Each can be None.
+    and the ``request_id`` with which to send the action again. ``decision_id`` is the
+    name of the decision, if there was one. Each can be None.
     """
 
     def __init__(self, server, reply):
@@ -97,6 +98,8 @@ class Refused(Exception):
         self.status, self.code = reply.status, code
         wait = reply.headers.get("retry-after", "")
         self.wait = int(wait) if wait.isdecimal() else None
+        name = reply.headers.get(DECISION_HEADER.lower())
+        self.decision_id = name if name and is_request_id(name) else None
 
 
 class _Stream(httpcore.AsyncNetworkStream):

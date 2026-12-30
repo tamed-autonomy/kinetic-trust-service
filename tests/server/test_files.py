@@ -14,7 +14,9 @@ from unittest.mock import patch
 from kinetic_trust_service.server.common.files import (
     FileRefused,
     sync,
+    read_dated,
     read_private,
+    check_apart,
     check_new,
     check_place,
     read_public,
@@ -144,6 +146,21 @@ class Files(unittest.TestCase):
             with self.assertRaisesRegex(FileRefused, "belongs to another user"):
                 check_place(self.home)
 
+    def test_a_place_that_has_to_be_apart(self):
+        place, zone = self.home / "public", self.home / "zone"
+        place.mkdir()
+        check_apart(place)
+        # Neither of them has to be there yet.
+        check_apart(place, zone)
+        check_apart(zone, place)
+        zone.mkdir()
+        check_apart(place, zone)
+        other = self.home / "other"
+        other.symlink_to(zone)
+        for wrong in (zone, zone / "inside", self.home, other):
+            with self.subTest(wrong), self.assertRaisesRegex(FileRefused, "this alone"):
+                check_apart(wrong, place, zone)
+
     def test_a_place_for_files_that_others_can_read(self):
         """A sticky directory is no place, because anybody can make a file there."""
         other = self.home / "other"
@@ -215,6 +232,41 @@ class Files(unittest.TestCase):
         with self.assertRaisesRegex(FileRefused, "too large"):
             read_private(self.path, limit=100)
         self.assertEqual(len(read_private(self.path, limit=101)), 101)
+
+    def test_when_a_file_was_written(self):
+        write_public(self.path, b"5")
+        os.utime(self.path, ns=(0, 7 * 10**9))
+        self.assertEqual(read_dated(self.path), (b"5", 7 * 10**9))
+        self.assertEqual(read_dated(self.path, limit=1)[0], b"5")
+        with self.assertRaisesRegex(FileRefused, "too large"):
+            read_dated(self.path, limit=0)
+        self.path.chmod(0o666)
+        with self.assertRaisesRegex(FileRefused, "other users"):
+            read_dated(self.path)
+
+    def test_a_file_that_changes_while_it_is_read(self):
+        """It can be half of a number, or have the time of the next one."""
+        write_public(self.path, b"5")
+        look = os.fstat
+
+        for change in (
+            lambda: os.utime(self.path, ns=(0, 0)),
+            lambda: os.truncate(self.path, 0),
+        ):
+            seen = []
+
+            def changing(handle, change=change, seen=seen):
+                seen.append(handle)
+                if len(seen) == 3:
+                    at = look(handle).st_mtime_ns
+                    change()
+                    if at and look(handle).st_size == 0:
+                        os.utime(self.path, ns=(at, at))
+                return look(handle)
+
+            with patch("os.fstat", changing):
+                with self.assertRaisesRegex(FileRefused, "somebody is writing it"):
+                    read_dated(self.path)
 
     def test_an_existing_file_is_replaced_only_when_asked(self):
         write_private(self.path, b"old")

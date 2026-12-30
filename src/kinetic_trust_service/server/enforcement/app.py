@@ -10,6 +10,7 @@ from functools import partial
 
 from ..common.client import Link
 from ..common.daily import DAILY_TABLES, Daily
+from ..common.entries import unknown
 from ..common.geometry import GEOMETRY
 from ..common.program import SIGNING_FORGET, SIGNING_TABLES, Program
 from ..common.refusal import Refusal
@@ -71,7 +72,7 @@ class Enforcer:
         kept = program.declaration.body["records"]["kept"]["authorization_decision"]
         shared = {"put": program.outbox.put, "clock": program.clock}
         acts = Acts(program.store)
-        observing = Observing(
+        self.observing = observing = Observing(
             rules, program.store, boundary=program.ktp_id, acts=acts, **shared
         )
         self.bypasses = Bypasses(
@@ -119,6 +120,7 @@ class Enforcer:
             Route("POST", "/v1/bypasses/close", self._close, callers=_OPERATOR),
             Route("POST", "/v1/stops", self._stop, callers=_ORACLE),
             Route("GET", "/v1/requests/{request_id}", self._result, callers=_AGENT),
+            Route("GET", "/v1/decisions/{decision_id}", self._whose, callers=_ORACLE),
             Route("GET", "/v1/questions", self._list_questions, callers=_ASKED),
             Route("GET", _QUESTION, self._show_question, callers=_ASKED),
             Route("POST", f"{_QUESTION}/statement", self._answer, callers=_ASKED),
@@ -170,6 +172,14 @@ class Enforcer:
             self.questions.answer, request.caller, name, body["statement"]
         )
         return Response(204)
+
+    async def _whose(self, request):
+        """Say which agent a decision is about, because somebody contests it."""
+        name = request.parts["decision_id"]
+        agent = await asyncio.to_thread(self.observing.agent_of, name)
+        if agent is None:
+            raise unknown("decision")
+        return json_response({"decision_id": name, "agent_id": agent})
 
     async def _result(self, request):
         """Say that a request of this agent was done, whose answer may be lost."""

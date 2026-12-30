@@ -67,6 +67,15 @@ class Waiting(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.done, ["a", "b", "c"])
         self.assertEqual(self.most, 1)
 
+    async def test_several_at_once(self):
+        """For work that only waits for somebody else."""
+        self.turns = Turns(3, seconds=10, at_once=2)
+        tasks = await self.begin("a", "b", "c")
+        self.assertEqual(self.running, 2)
+        self.go.set()
+        await asyncio.gather(*tasks)
+        self.assertEqual((self.most, len(self.done)), (2, 3))
+
     async def test_nobody_waits_twice(self):
         """Otherwise one caller could make the queue long for everybody."""
         for first in ("a", "b"):
