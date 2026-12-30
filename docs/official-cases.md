@@ -271,8 +271,9 @@ breaches of a case where it gives them.
 - `BR22-stock-falls-only-on-record-index-falls-with-arrivals`, `BR27b-above-one-stock-falls-on-interval-records`:
   Only repairs make the number of open breaches smaller, also those that prove no
   capacity. The numbers of the first case are those of a zone that keeps its capacity
-  without any repair. Here it gets smaller, so from the second window on the index is
-  higher than there.
+  without any repair. Here it gets smaller, so in the second window the index is higher
+  than there. It also is in the third, because the breaches of the window before still
+  count. After that nothing comes, and it is 0 as in the case.
 - `BR27-crisis-landmark-stock-outruns-capacity`:
   Where twice as many breaches come as the zone can repair, its debt grows. It is a crisis
   only if that goes on in every window that counts.

@@ -324,7 +324,9 @@ class Closings:
         # The agent can have another owner and another lineage by now.
         found = [
             self._agent_of(db, name, at)
-            for (owner, _), (name, at) in sorted(self._broken.bound(db, breach).items())
+            for (owner, _), (name, at) in sorted(
+                self._broken.bound(db, breach, order["affected"]).items()
+            )
             if owner == person and name in names
         ]
         if {agent["agent_id"] for agent in found} != set(names):
@@ -428,7 +430,8 @@ class Closings:
         )
         with self._store.read() as db:
             names = {name for each in queries for (name,) in db.execute(each, (now,))}
-        if not names:
+            agents, rules = Agents.late(db, now), self._broken.since(db) > now
+        if not names and not agents and not rules:
             return
         with self._store.write() as db:
             for table, columns in (
@@ -445,7 +448,11 @@ class Closings:
                    WHERE json_extract(facts, '$.since') > ?1""",
                 (now,),
             )
+            Agents.correct(db, now)
+            # In the same moment, so that no breach gets under other rules.
+            self._broken.correct(db, now)
             content = {"event": "times_corrected", "breaches": sorted(names)}
+            content["agents"] = agents
             self._put(db, new_record("system_event", at=now, content=content))
 
     def forget(self):

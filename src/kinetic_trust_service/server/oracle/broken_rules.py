@@ -19,7 +19,7 @@ from ..common.records import new_record, read_time
 from ..common.rules import ALGORITHM, digest
 from ..repair.statements import UNDECLARED, parties_of
 from .agents import Agents
-from .breaches import MOST_AFFECTED
+from .breaches import LONGEST_NAMES, MOST_AFFECTED
 from .costs import DECLARED
 from .entries import conflict
 
@@ -59,11 +59,14 @@ _NORMAL = "normal"
 _TIERS = (_NORMAL, "reserve-gone", "debt-growth", "crisis")
 # So many breaches or repairs fit into one record. The newest ones say the most.
 MOST_NAMED = 1000
-# So long can the names in an order be, and its record can still hold them.
-LONGEST_NAMES = 2**18
 # What was broken, in a query in which ``r`` is a breach of the rules.
 _PATTERN = "json_extract(r.rule, '$.pattern')"
 _DEFINITION = "json_extract(r.rule, '$.definition')"
+# The rules under which something happened, in a query in which ``b`` is a breach.
+_THEN = """coalesce(
+    (SELECT definition FROM definitions
+     WHERE since <= b.breached_at ORDER BY number DESC LIMIT 1),
+    (SELECT definition FROM definitions ORDER BY number LIMIT 1))"""
 
 
 def _written(value):
@@ -82,48 +85,45 @@ class BrokenRules:
         self._now = clock.milliseconds
         self._agent_of = agent_of
         self._tier = tier
-        self._keep_definition(clock.known())
+        with store.write() as db:
+            self.correct(db, clock.known())
         breaches.added.append(self._came_later)
         breaches.leaving.append(self._check_withdrawal)
 
-    def _keep_definition(self, now):
-        """Remember from when on these rules count."""
+    def correct(self, db, now):
+        """Remember from when on these rules count, and nothing from the future."""
         definition = self._rules.definition
-        with self._store.write() as db:
-            # Such a time came from a wrong clock.
-            db.execute("DELETE FROM definitions WHERE since > ?", (now,))
-            query = "SELECT definition FROM definitions ORDER BY number DESC LIMIT 1"
-            if db.execute(query).fetchone() != (definition,):
-                db.execute(
-                    "INSERT INTO definitions (since, definition) VALUES (?, ?)",
-                    (now, definition),
-                )
+        # Such a time came from a wrong clock.
+        db.execute("DELETE FROM definitions WHERE since > ?", (now,))
+        query = "SELECT definition FROM definitions ORDER BY number DESC LIMIT 1"
+        if db.execute(query).fetchone() != (definition,):
+            db.execute(
+                "INSERT INTO definitions (since, definition) VALUES (?, ?)",
+                (now, definition),
+            )
 
     def look(self):
         """Enter every breach of the rules that is due."""
         if not self._clock.read().healthy:
             return
-        tier, now = self._tier(), self._now()
+        tier = self._tier()
         with self._store.read() as db:
-            wrong = self.since(db) > now
             due = self._recurring(db) or self._is_new(db, tier)
-        if wrong:
-            self._keep_definition(now)
         if not due:
             return
         with self._store.write() as db:
-            for pattern, names in self._recurring(db):
-                self._enter(db, pattern, names)
+            for definition, pattern, names in self._recurring(db):
+                self._enter(db, definition, pattern, names)
             if self._is_new(db, tier):
                 self._change_tier(db, tier)
 
-    def _open(self, db, pattern):
-        """Return the breach of the rules of now by a pattern that is not repaired, or
-        None."""
+    @staticmethod
+    def _open(db, definition, pattern):
+        """Return the breach of some rules by a pattern that is not repaired, or None."""
         query = f"""SELECT breach_id FROM breaches AS r
                     WHERE {_PATTERN} = ? AND {_DEFINITION} = ? AND breach_id NOT IN (
                         SELECT breach_id FROM reconciled WHERE anchor IS NOT NULL)"""
-        found = db.execute(query, (pattern, self._rules.definition)).fetchone()
+        found = db.execute(query, (pattern, definition)).fetchone()
         return found and found[0]
 
     def _start(self):
@@ -137,39 +137,37 @@ class BrokenRules:
         return db.execute(query).fetchone()[0]
 
     def _counting(self, db, entry_class):
-        """Return the breaches of a class that count now for the rules of now.
+        """Return the breaches of a class that count now, by the rules under which they
+        happened.
 
-        One that led to a breach of other rules belongs to those. If the zone goes back
-        to them, it counts again.
+        One that led to a breach of the rules already belongs to that. It counts again
+        only if the zone goes back to these rules.
         """
         rows = db.execute(
-            f"""SELECT breach_id FROM agent_breaches AS b
+            f"""SELECT breach_id, {_THEN}, (
+                    SELECT {_DEFINITION} FROM led_to JOIN breaches AS r
+                        ON r.breach_id = led_to.rules_id
+                    WHERE led_to.breach_id = b.breach_id AND {_PATTERN} = :pattern)
+                FROM agent_breaches AS b
                 WHERE entered_at >= :start AND entry_class = :pattern
-                    AND NOT EXISTS (
-                        SELECT 1 FROM led_to JOIN breaches AS r
-                            ON r.breach_id = led_to.rules_id
-                        WHERE led_to.breach_id = b.breach_id
-                            AND {_PATTERN} = :pattern
-                            AND {_DEFINITION} <> :definition)
                 ORDER BY number""",
-            {
-                "start": self._start(),
-                "pattern": entry_class,
-                "definition": self._rules.definition,
-            },
+            {"start": self._start(), "pattern": entry_class},
         )
-        return [name for (name,) in rows]
+        found = {}
+        for name, then, broken in rows:
+            if broken in (None, self._rules.definition):
+                found.setdefault(broken or then, []).append(name)
+        return found
 
     def _recurring(self, db):
-        """Return each class of which there are too many, with its breaches."""
-        found = []
-        for entry_class in self._rules.breach_classes:
-            names = self._counting(db, entry_class)
-            if len(names) >= self._rules.repair["recurrence"] and not self._open(
-                db, entry_class
-            ):
-                found.append((entry_class, names))
-        return found
+        """Return which rules let too many breaches of a class happen, and which."""
+        enough = self._rules.repair["recurrence"]
+        return [
+            (definition, entry_class, names)
+            for entry_class in self._rules.breach_classes
+            for definition, names in self._counting(db, entry_class).items()
+            if len(names) >= enough and not self._open(db, definition, entry_class)
+        ]
 
     @staticmethod
     def _seen(db):
@@ -182,8 +180,9 @@ class BrokenRules:
         in the normal one since."""
         query = f"""SELECT 1 FROM seen_tier JOIN breaches AS r USING (breach_id)
                     WHERE {_DEFINITION} = ?"""
-        found = db.execute(query, (self._rules.definition,)).fetchone()
-        return found is not None and self._open(db, TIER) is None
+        definition = self._rules.definition
+        found = db.execute(query, (definition,)).fetchone()
+        return found is not None and self._open(db, definition, TIER) is None
 
     def _is_new(self, db, tier):
         if tier is None:
@@ -193,13 +192,15 @@ class BrokenRules:
     def _change_tier(self, db, tier):
         """Remember another tier. A higher one breaks the rules, if a tier has not broken
         them already."""
-        before, name = self._seen(db), self._open(db, TIER)
+        before, definition = self._seen(db), self._rules.definition
+        name = self._open(db, definition, TIER)
         higher = _TIERS.index(tier) > _TIERS.index(before)
         if tier == _NORMAL:
             db.execute("DELETE FROM seen_tier")
         else:
             if name is None and (higher or self._is_back(db)):
-                name = self._enter(db, TIER, self._behind_tier(db), tier)
+                names = self._behind_tier(db)
+                name = self._enter(db, definition, TIER, names, tier)
             db.execute(
                 "INSERT INTO seen_tier (tier, breach_id) VALUES (?, ?)", (tier, name)
             )
@@ -211,15 +212,14 @@ class BrokenRules:
     def _behind_tier(self, db):
         """Return the breaches behind the tier of now. It does not matter which rules
         there were, because a tier can begin at the end of a window."""
-        rows = db.execute(
-            """SELECT breach_id FROM agent_breaches
-               WHERE entered_at >= ? OR breach_id IN (
-                   SELECT breach_id FROM led_to
-                   WHERE rules_id IN (SELECT breach_id FROM seen_tier))
-               ORDER BY number""",
-            (self._start(),),
-        )
-        return [name for (name,) in rows]
+        query = """SELECT breach_id FROM agent_breaches
+                   WHERE entered_at >= ? OR breach_id IN (
+                       SELECT breach_id FROM led_to
+                       WHERE rules_id IN (SELECT breach_id FROM seen_tier))
+                   ORDER BY number"""
+        found = db.execute(query, (self._start(),)).fetchall()
+        # If nobody saw the tier for a long time, all of them can be older than that.
+        return [name for (name,) in found or db.execute(query, (0,))]
 
     @staticmethod
     def led_to(db, name):
@@ -239,10 +239,7 @@ class BrokenRules:
                     ON {_PATTERN} IN (b.entry_class, :tier)
                 LEFT JOIN reconciled AS c ON c.breach_id = r.breach_id
                 WHERE b.breach_id = :name
-                    AND {_DEFINITION} = coalesce(
-                        (SELECT definition FROM definitions
-                         WHERE since <= b.breached_at ORDER BY number DESC LIMIT 1),
-                        (SELECT definition FROM definitions ORDER BY number LIMIT 1))
+                    AND {_DEFINITION} = {_THEN}
                     AND (c.breach_id IS NULL
                         OR b.breached_at < json_extract(c.facts, '$.since'))""",
             {"name": name, "tier": TIER},
@@ -251,22 +248,23 @@ class BrokenRules:
     def _check_withdrawal(self, db, breach):
         """Refuse to take back a breach of the rules while what led to it stands.
 
-        The Oracle has counted that itself, so only a breach that never was one can make
+        The Oracle has counted that itself, so only breaches that never were any can make
         it wrong. That a pattern is over, or that a tier has ended, repairs nothing.
         """
         rule = breach["rule"]
         if rule is None:
             return
-        query = """SELECT count(*) FROM led_to
-                   WHERE rules_id = ? AND (NOT later OR ? <> ?)"""
-        values = breach["breach_id"], rule["pattern"], TIER
-        if db.execute(query, values).fetchone()[0] >= rule["needed"]:
+        # What came later belongs to a pattern as well, and to a tier until that ends.
+        later = rule["pattern"] != TIER or self._seen(db) != _NORMAL
+        query = "SELECT count(*) FROM led_to WHERE rules_id = ? AND (NOT later OR ?)"
+        (left,) = db.execute(query, (breach["breach_id"], later)).fetchone()
+        if left >= rule["needed"]:
             raise conflict(
                 "The breaches that led to this still stand. Withdraw those of them first "
                 "that never happened. If they did, only other rules repair this"
             )
 
-    def _reason(self, pattern, names, tier):
+    def _reason(self, definition, pattern, names, tier):
         """Say what in the rules let it happen."""
         repair = self._rules.repair
         if pattern == TIER:
@@ -276,24 +274,24 @@ class BrokenRules:
                 f"{repair['window_seconds']} seconds, and a criticality of "
                 f"{repair['criticality']}"
             )
+        rules = "The" if definition == self._rules.definition else "Earlier"
         return (
-            f"The rules let {len(names)} breaches of the class {pattern} happen since "
+            f"{rules} rules let {len(names)} breaches of the class {pattern} happen since "
             f"{moment(self._start() // 1000)}"
         )
 
-    def _enter(self, db, pattern, names, tier=None):
-        """Add a breach of the rules, and return its name."""
-        name, now = f"breach-{uuid.uuid4()}", self._now()
-        zone, reason = self._rules.zone, self._reason(pattern, names, tier)
+    def _enter(self, db, definition, pattern, names, tier=None):
+        """Add a breach of some rules, and return its name."""
+        name, now, zone = f"breach-{uuid.uuid4()}", self._now(), self._rules.zone
+        reason = self._reason(definition, pattern, names, tier)
+        these = definition == self._rules.definition
         # Who is affected follows when somebody orders the repair.
         details = {"terminator": zone, "affected": [], "parties": {}, "reason": reason}
         rule = {
             "pattern": pattern,
-            "definition": self._rules.definition,
-            # With fewer it would be none.
-            "needed": len(names)
-            if pattern == TIER
-            else self._rules.repair["recurrence"],
+            "definition": definition,
+            # With fewer it would be none. Nobody can say that of one behind a tier.
+            "needed": 1 if pattern == TIER else self._rules.repair["recurrence"],
         }
         record = new_record(
             "system_event",
@@ -304,8 +302,8 @@ class BrokenRules:
                 "breach_id": name,
                 "pattern": pattern,
                 "terminator": zone,
-                "rules_version": self._rules.version,
-                "definition": rule["definition"],
+                "rules_version": self._rules.version if these else None,
+                "definition": definition,
                 "breaches": names[-MOST_NAMED:],
                 "count": len(names),
             },
@@ -338,12 +336,20 @@ class BrokenRules:
 
     def _is_broken(self, db, pattern):
         """Whether the rules of now are broken by a pattern, seen already or not."""
+        definition = self._rules.definition
         return (
-            self._open(db, pattern) is not None
-            or pattern in dict(self._recurring(db))
+            self._open(db, definition, pattern) is not None
+            or (definition, pattern) in [each[:2] for each in self._recurring(db)]
             or pattern == TIER
             and self._is_back(db)
         )
+
+    def _check_change(self, db, pattern):
+        if self._is_broken(db, pattern):
+            raise conflict(
+                "The rules of now are broken in the same way, so they repair nothing. "
+                "Declare other ones"
+            )
 
     def amendment(self, db, breach, text):
         """Return what an order says about the change of the rules. ``text`` has the
@@ -354,11 +360,7 @@ class BrokenRules:
                 "These are still the same rules. Declare other ones first, because their "
                 "change is the repair. Another version alone is none"
             )
-        if self._is_broken(db, breach["rule"]["pattern"]):
-            raise conflict(
-                "The rules of now are broken in the same way, so they repair nothing. "
-                "Declare other ones"
-            )
+        self._check_change(db, breach["rule"]["pattern"])
         cites = self._repairs_behind(db, breach)
         if not cites:
             raise conflict(
@@ -368,36 +370,58 @@ class BrokenRules:
         return {"text": text, "before": before, "after": after, "cites": cites}
 
     @staticmethod
-    def _periods(db, breach):
+    def _broken_at(db, breach):
+        """Return when rules were broken: with the last breach that it took, or when the
+        zone got into a tier. The Oracle can have heard of that much later."""
+        query = """SELECT breached_at FROM led_to JOIN breaches USING (breach_id)
+                   WHERE rules_id = ? ORDER BY breached_at LIMIT 1 OFFSET ?"""
+        rule, found = breach["rule"], None
+        if rule["pattern"] != TIER:
+            values = breach["breach_id"], rule["needed"] - 1
+            found = db.execute(query, values).fetchone()
+        return found[0] if found else read_time(breach["entered_at"])
+
+    def _periods(self, db, breach):
         """Return when the rules of a breach counted since they were broken."""
         rows = db.execute("SELECT since, definition FROM definitions ORDER BY number")
         starts, names = zip(*rows, strict=True)
-        entered_at = read_time(breach["entered_at"])
+        broken_at = self._broken_at(db, breach)
         # They did at that moment, even if a clock that was not sure dates the change
         # before it.
-        return [(entered_at, entered_at + 1)] + [
-            (max(start, entered_at), end)
+        return [(broken_at, broken_at + 1)] + [
+            (max(start, broken_at), end)
             for start, end, name in zip(starts, (*starts[1:], inf), names, strict=True)
-            if name == breach["rule"]["definition"] and end > entered_at
+            if name == breach["rule"]["definition"]
         ]
 
-    def bound(self, db, breach):
-        """Return whom the broken rules bound, by who answered for them then and by the
-        lineage. For each this has one agent, and a moment when it was there.
-
-        KTP-REPAIR: those are the lineages. Who came after the change is none of them,
-        and who left before it still is one.
-        """
-        found = {}
-        for period in self._periods(db, breach):
-            for agent, owner, lineage, at in Agents.during(db, *period):
-                found.setdefault((owner, lineage), (agent, at))
+    def _all_bound(self, db, breach):
+        """Return the name, the owner and the lineage of each agent that the rules bound,
+        and a moment when it was there."""
+        found = [
+            agent
+            for period in self._periods(db, breach)
+            for agent in Agents.during(db, *period)
+        ]
         query = "SELECT agent_id, breached_at FROM breaches WHERE breach_id = ?"
         for name in self.led_to(db, breach["breach_id"]):
             agent, at = db.execute(query, (name,)).fetchone()
             then = self._agent_of(db, agent, at)
-            key = then["metadata"]["owner"], then["lineage_id"]
-            found.setdefault(key, (agent, at))
+            found.append((agent, then["metadata"]["owner"], then["lineage_id"], at))
+        return found
+
+    def bound(self, db, breach, affected=None):
+        """Return whom the broken rules bound, by who answered for them then and by the
+        lineage. For each this has one agent, and a moment when it was there. If an order
+        has named an ``affected`` one already, it is that.
+
+        KTP-REPAIR: those are the lineages. Who came after the change is none of them,
+        and who left before it still is one.
+        """
+        agents, found = self._all_bound(db, breach), {}
+        if affected is not None:
+            agents.sort(key=lambda each: each[0] not in affected.get(each[1], ()))
+        for agent, owner, lineage, at in agents:
+            found.setdefault((owner, lineage), (agent, at))
         return found
 
     def bind(self, db, breach):
@@ -441,6 +465,16 @@ class BrokenRules:
                 "changed, and replace it"
             )
         names, pattern = self.led_to(db, breach["breach_id"]), rule["pattern"]
+        self._check_change(db, pattern)
+        bound = self.bound(db, breach, order["affected"])
+        if any(
+            agent not in order["affected"].get(owner, ())
+            for (owner, _), (agent, _) in bound.items()
+        ):
+            raise conflict(
+                "The broken rules have bound more agents since this order. A new one has "
+                "to replace it"
+            )
         query = "SELECT anchored_at FROM reconciled WHERE anchor = ?"
         cited = {
             name: db.execute(query, (name,)).fetchone() for name in change["cites"]

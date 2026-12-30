@@ -1,6 +1,7 @@
 """The zone's own account of its breaches and repairs, and what the operator sees."""
 
 import unittest
+from contextlib import contextmanager
 from fractions import Fraction
 from unittest.mock import MagicMock, patch
 
@@ -338,6 +339,21 @@ class Showing(ClosingCase):
             self.assertIsNone(self.knowledge.account())
             (found,) = self.knowledge.warnings_of_breaches()
         self.assertIn(text, found)
+
+    def test_a_breach_that_comes_meanwhile_is_not_from_the_future(self):
+        """Library refuses an account of what has not happened yet."""
+        self.now += 999 - self.now % 1000
+        read = self.store.read
+
+        @contextmanager
+        def late():
+            self.now += 1
+            self.enter()
+            with read() as db:
+                yield db
+
+        with patch.object(self.store, "read", late):
+            self.assertIsNotNone(self.knowledge.account())
 
     def test_an_account_that_nobody_can_add_up_ends_no_program(self):
         """The Oracle looks at it every few seconds, and stops with a job that fails."""

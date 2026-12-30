@@ -209,10 +209,11 @@ class Knowledge:
         this about a person. It is None if Library refuses the account, for example
         because there is too much in it. Then it refuses every action as well.
         """
-        now = self._now()
         try:
             with self._store.read() as db:
                 owners = self.agents.owners(db)
+                # After what it reads, so that nothing is from its future.
+                now = self._now()
                 ledger = self._account.ledger(db, now=now, owners=owners)
             operation, sources = self._sources("agent:none", now=now, ledger=ledger)
             found = sources.ambient.evaluate(

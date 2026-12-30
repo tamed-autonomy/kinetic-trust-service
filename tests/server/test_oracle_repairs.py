@@ -92,7 +92,7 @@ class FromBefore(BreachCase):
         with (
             patch.object(Account, "_keep_profile"),
             patch.object(Breaches, "_keep_shares"),
-            patch.object(BrokenRules, "_keep_definition"),
+            patch.object(BrokenRules, "correct"),
         ):
             return super().know(put)
 
@@ -129,7 +129,7 @@ class FromTheFirstRepairs(FromBefore):
     def know(self, put):
         if len(self.UPGRADES) == len(BreachCase.UPGRADES):
             return BreachCase.know(self, put)
-        with patch.object(BrokenRules, "_keep_definition"):
+        with patch.object(BrokenRules, "correct"):
             return BreachCase.know(self, put)
 
     def test_an_older_breach_stays_open_and_can_only_be_entered_again(self):

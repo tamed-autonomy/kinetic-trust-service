@@ -206,6 +206,44 @@ class Agents:
         ).fetchall()
 
     @staticmethod
+    def late(db, now):
+        """Return the agents with a date that is later than now."""
+        rows = db.execute(
+            """SELECT agent_id FROM agents WHERE registered_at > ?1
+               UNION SELECT agent_id FROM former_agents
+               WHERE max(registered_at, ifnull(until, 0)) > ?1 ORDER BY 1""",
+            (now,),
+        )
+        return [agent for (agent,) in rows]
+
+    @staticmethod
+    def correct(db, now):
+        """Bring back to now every date of an agent that is later."""
+        former = {}
+        query = """SELECT registered_at FROM former_agents
+                   WHERE agent_id = ? ORDER BY registered_at DESC"""
+        for agent in Agents.late(db, now):
+            former[agent] = [start for (start,) in db.execute(query, (agent,))]
+        for table, column in (
+            ("agents", "registered_at"),
+            ("agents", "since"),
+            ("former_agents", "until"),
+        ):
+            db.execute(f"UPDATE {table} SET {column} = ?1 WHERE {column} > ?1", (now,))
+        for agent, starts in former.items():
+            # They keep their order, and each has a first moment of its own.
+            dates, latest = [], now
+            for start in starts:
+                dates.append((min(start, latest), agent, start))
+                latest = dates[-1][0] - 1
+            # The oldest one first, so that no two have the same one in between.
+            db.executemany(
+                """UPDATE former_agents SET registered_at = ?
+                   WHERE agent_id = ? AND registered_at = ?""",
+                reversed(dates),
+            )
+
+    @staticmethod
     def owners(db):
         """Return everybody who answers for an agent."""
         return {owner for (owner,) in db.execute("SELECT DISTINCT owner FROM agents")}

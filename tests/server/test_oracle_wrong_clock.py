@@ -131,6 +131,59 @@ class Storing(WrongClockCase):
         self.assertLessEqual(max(self.times()), self.now)
         self.assertIsNotNone(self.knowledge.account())
 
+    def test_what_an_agent_was_in_the_future_keeps_its_order(self):
+        """Each registration stays, because a breach can belong to it."""
+
+        def change(owner):
+            changes = {"metadata": {"owner": owner}}
+            self.knowledge.agents.change(OTHER, changes, by=OPERATOR)
+            self.now += 5000
+
+        def dates():
+            with self.store.read() as db:
+                query = """SELECT json_extract(body, '$.metadata.owner'), registered_at,
+                               until FROM former_agents ORDER BY registered_at"""
+                former = db.execute(query).fetchall()
+                query = "SELECT registered_at, since FROM agents WHERE agent_id = ?"
+                return former, db.execute(query, (OTHER,)).fetchone()
+
+        first = self.now
+        self.now += 5000
+        right = self.now
+        change("team-0")
+        self.now += YEAR
+        for owner in ("team-1", "team-2", "team-3"):
+            change(owner)
+        # Back to the very moment in which the agent changed for the first time.
+        self.now = right
+        self.work()
+        former, now = dates()
+        self.assertEqual(
+            former,
+            [
+                ("team-others", first, right),
+                ("team-0", right - 2, right),
+                ("team-1", right - 1, right),
+                ("team-2", right, right),
+            ],
+        )
+        self.assertEqual(now, (first, right))
+        self.now += 5000
+        self.work()
+        self.assertEqual(dates(), (former, now))
+
+    def test_who_was_registered_in_the_future_can_be_removed_before_anybody_looks(self):
+        new = "agent:guarantor:7gen:optimized:00000001"
+        right = self.now
+        self.now += YEAR
+        self.register(agent_id=new, lineage_id="lineage-3")
+        self.now = right + 5000
+        self.knowledge.agents.remove(new, by=OPERATOR)
+        self.work()
+        with self.store.read() as db:
+            (found,) = db.execute("SELECT registered_at FROM former_agents").fetchall()
+        self.assertEqual(found, (self.now,))
+
     def test_nobody_amends_a_repair_before_it_was_anchored(self):
         """Library would refuse such an account, and every action with it."""
         order = self.took_part(("harm", AUTHORITY, {}))

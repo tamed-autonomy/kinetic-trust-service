@@ -570,15 +570,15 @@ class Repairs:
             ]
         return found
 
-    @staticmethod
-    def _duty(breach):
+    def _duty(self, breach):
         """Say what who made the rules still has to do."""
         name, repair = breach["breach_id"], breach["repair"]
         if repair is None:
-            return (
-                f"{breach['reason']}. Declare other rules, and then have that verified: "
-                f"ktp-admin breach order {name}"
-            )
+            if breach["rule"]["definition"] == self._rules.definition:
+                duty = "Declare other rules, and then have that verified"
+            else:
+                duty = "Now there are other rules. Have that verified"
+            return f"{breach['reason']}. {duty}: ktp-admin breach order {name}"
         return (
             f"{breach['reason']}. The repair of these rules was ordered at "
             f"{repair['issued_at']}, and is not finished: ktp-admin breach list"
