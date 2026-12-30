@@ -17,6 +17,7 @@ from kinetic_trust_service.server.common.records import new_record
 from kinetic_trust_service.server.common.store import Store
 
 from .test_records import NOW, decision
+from .zone import no_more_threads
 
 OWNER = "oracle:zone:test:oracle-1"
 RECORDER = "recorder:zone:test:recorder-1"
@@ -66,6 +67,7 @@ class OutboxCase(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(log.setLevel, logging.NOTSET)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
+        self.addAsyncCleanup(no_more_threads)
         self.path = Path(directory.name) / "state.db"
         Store.create(self.path, owner=OWNER, upgrades=(OUTBOX_TABLES,))
         self.now = NOW

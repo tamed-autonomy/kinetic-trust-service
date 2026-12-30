@@ -64,7 +64,12 @@ class ZoneRules:
             name: entry["delta"]
             for name, entry in sorted(rules.body["repair"]["classes"].items())
         }
+        self.breach_raises = {
+            name: rules.body["repair"]["classes"][name]["unrepaired_raise"]
+            for name in self.breach_deltas
+        }
         self.breach_classes = tuple(self.breach_deltas)
+        self.rest_seconds = rules.body["repair"]["rest_seconds"]
         self.repair_route = rules.body["repair"]["route"]
         self._window = rules.body["repair"]["window_seconds"]
         self._windows = rules.body["repair"]["windows"]

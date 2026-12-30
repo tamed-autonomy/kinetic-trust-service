@@ -1,28 +1,39 @@
 """Everything that the Oracle knows, and the evidence that follows from it."""
 
 import hashlib
+import logging
 from decimal import ROUND_DOWN, Decimal
+from fractions import Fraction
 
 import rfc8785
+from kinetic_trust_library import ValidationError
 from kinetic_trust_library.v3.api import classify_trust_tier
 from kinetic_trust_library.v3.native_envelope import declared_supervision_floor
 
+from ..common.calendar import Calendar
 from ..common.documents import read_object
+from ..common.records import new_record
 from ..common.sources import Evidence, Sources
+from .account import ACCOUNT_TABLES, Account
 from .agents import AGENT_TABLES, Agents
 from .assessments import ASSESSMENT_TABLES, Assessments
-from .breaches import BREACH_TABLES, Breaches, wire_standing
+from .breaches import BREACH_SHARES, BREACH_TABLES, Breaches
+from .closing import CLOSING_TABLES, Closings
+from .costs import wire_share, wire_standing
+from .entries import checked
 from .readings import Readings
 from .repairs import Repairs
 from .soul import SOUL_TABLES, Soul
 from .tiers import TIERS, required_tier
 
-__all__ = ["KNOWLEDGE_TABLES", "Knowledge"]
+__all__ = ["KNOWLEDGE_TABLES", "RECONCILING_TABLES", "Knowledge"]
 
+_LOG = logging.getLogger("kinetic_trust_service.server")
 # So many standings are kept. Then all of them are calculated again.
 _REMEMBERED = 1000
 
 KNOWLEDGE_TABLES = AGENT_TABLES + SOUL_TABLES + BREACH_TABLES + ASSESSMENT_TABLES
+RECONCILING_TABLES = BREACH_SHARES + CLOSING_TABLES + ACCOUNT_TABLES
 
 
 def _history(agent):
@@ -38,14 +49,21 @@ def _history(agent):
     }
 
 
-class Knowledge:
-    """``put`` stores a record with a change, ``now`` gives the milliseconds, and
-    ``people`` are those who can sign for a repair."""
+def _shown(number):
+    """Return a number for people, and never one that looks better than it is."""
+    return None if number is None else wire_share(number)
 
-    def __init__(self, rules, store, *, put, now, people):
+
+class Knowledge:
+    """``put`` stores a record with a change, and ``people`` are those who can sign for
+    a repair. After ``kept_days`` nobody needs to know any more who took part in one.
+    ``hears`` are watchers of the outbox, and ``jobs`` need a turn now and then."""
+
+    def __init__(self, rules, store, *, put, clock, people, kept_days):
         self._rules = rules
         self._store = store
-        self._now = now
+        self._put = put
+        self._now = now = clock.milliseconds
         shared = {"put": put, "now": now}
         self.agents = Agents(
             store, **shared, ended=Assessments.end_all, entitled=rules.entitled
@@ -59,7 +77,24 @@ class Knowledge:
             agent_of=self.agents.find_then,
             standing_of=self._standing,
         )
-        self.repairs = Repairs(rules, store, **shared, people=people)
+        self.calendar = Calendar(store, now=now, sure=clock.confirmed)
+        self.closings = Closings(
+            rules,
+            store,
+            put=put,
+            clock=clock,
+            calendar=self.calendar,
+            breaches=self.breaches,
+            agent_of=self.agents.find_then,
+            ended=Assessments.end_all,
+            kept_days=kept_days,
+        )
+        self.repairs = Repairs(
+            rules, store, **shared, people=people, closings=self.closings
+        )
+        self._account = Account(rules, store, known=clock.known)
+        self.hears = (self.breaches.confirmed, self.closings.confirmed)
+        self.jobs = (self.closings.correct, self.closings.forget, self.soul.forget)
         self.assessments = Assessments(
             rules, store, **shared, agent_of=self.agents.find
         )
@@ -76,23 +111,29 @@ class Knowledge:
             self._standings[name] = self._standing(read_object(raw.encode()))
         return self._standings[name]
 
+    def _sources(self, name, *, now, **known):
+        """Return Library's sources for what is the same for every action."""
+        operation = self._rules.operation(
+            next(iter(self._rules.actions)), agent=name, request_id="none"
+        )
+        evidence = Evidence(
+            **{
+                "taken_at": now,
+                "agent": None,
+                "readings": {},
+                "soul": {},
+                "breaches": [],
+                "ledger": None,
+                "obligations": [],
+                **known,
+            }
+        )
+        return operation, Sources(self._rules.policy, operation, lambda _: evidence)
+
     def _standing(self, agent):
         """Return the standing that an agent would have without any breach."""
         now = self._now()
-        # The standing is the same for every action.
-        operation = self._rules.operation(
-            next(iter(self._rules.actions)), agent=agent["agent_id"], request_id="none"
-        )
-        evidence = Evidence(
-            taken_at=now,
-            agent=_history(agent),
-            readings={},
-            soul={},
-            breaches=[],
-            ledger=None,
-            obligations=[],
-        )
-        sources = Sources(self._rules.policy, operation, lambda _: evidence)
+        _, sources = self._sources(agent["agent_id"], now=now, agent=_history(agent))
         return sources.standing(evaluated_at=now // 1000).base.base_trust
 
     def standing(self, agent):
@@ -102,17 +143,105 @@ class Knowledge:
         return found and self._standing(found)
 
     def shown(self, agent):
-        """Return a registered agent with its standing, which is None after a breach."""
+        """Return a registered agent with its standing. That is None as long as a breach
+        is open, and afterwards never above its ceiling."""
         found = self.agents.shown(agent)
         if found is None:
             return None
         registered = {**found}
         del registered["registered_at"]
-        with self._store.read() as db:
-            barred = self.breaches.known(db, agent, found["lineage_id"])
         raw = rfc8785.dumps(registered).decode()
-        standing = None if barred else wire_standing(self._standing_of(raw))
-        return {**found, "current_e_base": standing}
+        with self._store.read() as db:
+            barred, standing = self._lowered(db, agent, raw)
+        return {**found, "current_e_base": None if barred else wire_standing(standing)}
+
+    def _lowered(self, db, agent, raw):
+        """Return whether a breach bars an agent, and the standing under its ceiling."""
+        lineage = read_object(raw.encode())["lineage_id"]
+        barred, ceiling = self.breaches.limit(db, agent, lineage)
+        return barred, self._under(raw, ceiling)
+
+    def _under(self, raw, *ceilings):
+        """Return the standing for a registration, under each ceiling that is not None."""
+        found = [Decimal(str(ceiling)) for ceiling in ceilings if ceiling is not None]
+        return min(self._standing_of(raw), *found) if found else self._standing_of(raw)
+
+    def confirm(self, date, *, by):
+        """Forget again what is due after a long pause: ``by`` says what date it is."""
+        with checked():
+            content = self.calendar.check(date)
+        with self._store.write() as db:
+            record = {**content, "by": by}
+            self._put(db, new_record("system_event", at=self._now(), content=record))
+        self.calendar.remember()
+
+    def account(self):
+        """Return what breaches and repairs mean for the whole zone now.
+
+        KTP-REPAIR wants a zone to report when more breaches come than it has shown
+        that it can repair, and how the number of open ones has changed. It never tells
+        this about a person. It is None if Library refuses the account, for example
+        because there is too much in it. Then it refuses every action as well.
+        """
+        with self._store.read() as db:
+            owners, now = self.agents.owners(db), self._now()
+            ledger = self._account.ledger(db, now=now, owners=owners)
+        operation, sources = self._sources("agent:none", now=now, ledger=ledger)
+        try:
+            found = sources.ambient.evaluate(
+                actual_operation=operation, evaluated_at=now // 1000, clock_healthy=True
+            )
+        except ValidationError as error:
+            _LOG.error("the account of the breaches is not valid: %s", error)
+            return None
+        zone, further = found.metrics, ledger["reproduction_at_idle"]
+        bank = zone.banked_excess
+        return {
+            "open": _shown(zone.open_stock),
+            "change_of_open": _shown(zone.stock_change),
+            "capacity": _shown(zone.effective_capacity),
+            "index": _shown(zone.heard_index),
+            "excess": _shown(zone.banked_excess_floor if bank is None else bank),
+            "pressure": _shown(found.pressure_floor),
+            "stopped": found.consequential_hosting_forbidden,
+            "beyond_capacity": zone.durable_capacity_exceeded is True,
+            "reproduction": _shown(
+                further and Fraction(int(further["n"]), int(further["d"]))
+            ),
+            "reproduction_too_high": not found.criticality_valid,
+        }
+
+    def warnings_of_breaches(self):
+        """Say what breaches do to the zone, and to which agents."""
+        with self._store.read() as db:
+            barred = self.breaches.barred(db)
+        account = self.account()
+        if account is None:
+            return [
+                "Library refuses the account of the breaches and repairs, so every "
+                "action is refused. With very many breaches it can be too large, until "
+                "the oldest of rules.repair.windows is over"
+            ]
+        if account["stopped"]:
+            found = ["an open breach stops the whole zone"]
+        else:
+            found = [f"an open breach stops the agents of {name}" for name in barred]
+        if account["beyond_capacity"]:
+            found.append(
+                "breaches come faster than this zone has shown that it can repair. "
+                f"Change of the open ones in this window: {account['change_of_open']:+}"
+            )
+        if account["pressure"]:
+            found.append(
+                f"breaches add {account['pressure']} to the pressure on every agent, "
+                "until there are more repairs"
+            )
+        if account["reproduction_too_high"]:
+            found.append(
+                "too many breaches come from repairs, so every action is refused. "
+                "Declare a higher rules.repair.criticality, or wait until they are older"
+            )
+        return found
 
     def warnings(self):
         """Say what keeps agents from acting, so that the operator can look."""
@@ -122,21 +251,28 @@ class Knowledge:
             found.append(f"no current reading: {', '.join(silent)}")
         for framework, operation in self.soul.missing():
             found.append(f"no answer of {framework} about {operation}")
-        if self.breaches.listed():
-            found.append("an open breach stops the whole zone")
-        found += self.repairs.warnings()
+        found += self.warnings_of_breaches() + self.repairs.warnings()
+        found += self.calendar.warnings()
         with self._store.read() as db:
-            agents = self.agents.raw(db)
+            agents, ceilings = self.agents.raw(db), self.breaches.ceilings(db)
+        standings = [
+            self._under(
+                raw,
+                ceilings.get(("agent", agent)),
+                ceilings.get(("lineage", read_object(raw.encode())["lineage_id"])),
+            )
+            for agent, raw in agents.items()
+        ]
         for agent in agents:
             if (why := self.agents.not_entitled(agent)) is not None:
                 found.append(f"the rules do not entitle {agent}: {why}")
-        return found + self._out_of_reach(agents.values())
+        return found + self._out_of_reach(standings)
 
-    def _out_of_reach(self, registrations):
+    def _out_of_reach(self, standings):
         """Name the actions that no agent can do, however calm the zone is."""
-        if not registrations:
+        if not standings:
             return []
-        best = max(self._standing_of(raw) for raw in registrations)
+        best = max(standings)
         # Cut, because a rounded one could look sufficient.
         shown = best.quantize(Decimal("0.1"), ROUND_DOWN)
         tier = TIERS.index(classify_trust_tier(best))
@@ -172,7 +308,7 @@ class Knowledge:
                 readings=readings,
                 soul=self.soul.known(db, operation),
                 breaches=self.breaches.known(db, agent, found["lineage_id"]),
-                ledger=self.breaches.ledger(db, now=now, owners=owners),
+                ledger=self._account.ledger(db, now=now, owners=owners),
                 # No agent stands behind another one here.
                 obligations=[],
             )

@@ -40,6 +40,8 @@ from .oracle.commands import add_commands
 __all__ = ["main"]
 
 _SEVEN_YEARS = 2557  # days, with two leap days
+# Programs that delete by the date, and where each of them hears it.
+_DATES = {"oracle": "/v1/date", "recorder": "/v1/flight-recorder/date"}
 
 
 def _open(options):
@@ -233,8 +235,9 @@ def _hold_end(options):
 
 
 def _clock_confirm(options):
-    ask_program(options, "POST", "/v1/flight-recorder/date", {"date": options.date})
-    print("Confirmed. The Flight Recorder deletes again what is due.")
+    path = _DATES[options.program]
+    ask_program(options, "POST", path, {"date": options.date})
+    print("Confirmed. The program deletes again what is due.")
 
 
 def _program_status(options):
@@ -339,10 +342,12 @@ def _parser():
         clock,
         "confirm",
         _clock_confirm,
-        "Tell the Flight Recorder what date it is, so that it deletes again what is "
-        "due after a long pause",
+        "Tell a program what date it is, so that it deletes again what is due after a "
+        "long pause",
     )
-    found.set_defaults(program="recorder")
+    found.add_argument(
+        "--program", choices=sorted(_DATES), default="recorder", help="which one"
+    )
     found.add_argument("date", help="today, such as 2027-01-15. Look at a calendar")
 
     program = subject("program", "The programs that run")

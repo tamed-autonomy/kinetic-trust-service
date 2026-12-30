@@ -148,7 +148,10 @@ def _breach_enter(options):
         "reason": options.reason,
     }
     name = _ask(options, "POST", "/v1/breaches", body)["breach_id"]
-    print(f"Entered {name}. As long as it is open, it stops the whole zone.")
+    print(
+        f"Entered {name}. As long as it is open, it stops every agent of this lineage. "
+        "It stops the whole zone if that has not repaired any lately."
+    )
 
 
 def _print_repair(breach):
@@ -165,6 +168,9 @@ def _print_repair(breach):
         f"  {repair['order_id']}, verified by {repair['verifier']}, ordered at "
         f"{repair['issued_at']}"
     )
+    if repair["verified"]:
+        print("  verified, and closed when the Flight Recorder has the record")
+        return
     if repair["seek"] is None:
         print(f"  {seeker} has not asked for it")
     elif repair["acknowledged"]:
@@ -179,14 +185,42 @@ def _print_repair(breach):
         print(f"  {person} {_ANSWERS[answer]}{more if agents else ''}")
 
 
+def _print_account(account):
+    """Print what breaches mean for the whole zone. KTP-REPAIR asks for it."""
+    if account is None:
+        print("Library refuses the account of this zone. The status says more.")
+        return
+    print(
+        f"The zone has {account['open']} to repair. Change in this window: "
+        f"{account['change_of_open']:+}. Its capacity: {account['capacity']}."
+    )
+    index = "unknown" if account["index"] is None else account["index"]
+    print(
+        f"  breach index {index}, excess {account['excess']}, pressure on every agent "
+        f"{account['pressure']}, reproduction {account['reproduction']}"
+    )
+
+
 def _breach_list(options):
-    breaches = _ask(options, "GET", "/v1/breaches")["breaches"]
-    if not breaches:
+    found = _ask(options, "GET", "/v1/breaches")
+    _print_account(found["account"])
+    if all(breach["closed"] for breach in found["breaches"]):
         print("There is no open breach.")
-    for breach in breaches:
+    for breach in found["breaches"]:
+        closed = breach["closed"]
+        if closed and not options.all:
+            continue
         print(f"{breach['breach_id']}  {breach['agent_id']}")
-        print(f"  {breach['entry_class']}, {breach['breached_at']}: {breach['reason']}")
-        _print_repair(breach)
+        # Who took part, and what happened, is forgotten after a while.
+        reason = breach["reason"] or "forgotten"
+        print(f"  {breach['entry_class']}, {breach['breached_at']}: {reason}")
+        if closed is None:
+            _print_repair(breach)
+            continue
+        print(
+            f"  closed at {closed['at']}: the standing is at most {closed['ceiling']}. "
+            "Only a readiness test from after that counts"
+        )
 
 
 def _breach_withdraw(options):
@@ -219,6 +253,21 @@ def _breach_statement(options):
     body = read_file(options.file)
     found = _ask(options, "POST", "/v1/breaches/statement", body)
     print(f"Entered: {found['kind']}, by {found['person']}.")
+    if found["kind"] == "verify":
+        print(
+            "The breach closes when the Flight Recorder has this. Then the agent needs "
+            "a new readiness test for each action."
+        )
+    for name in found["new_breaches"]:
+        print(f"Not to take part is another breach: {name}")
+
+
+def _breach_review(options):
+    check_new(options.out)
+    body = {"breach_id": options.breach}
+    review = _ask(options, "POST", "/v1/breaches/review", body)
+    write_public(options.out, json.dumps(review, indent=2).encode())
+    print(f"Created {options.out}. Send it to: {review['order']['verifier']}.")
 
 
 def _assessment_key(options):
@@ -344,7 +393,7 @@ def _add_answers(subject, asking):
 
 def _add_breaches(subject, asking):
     breach = subject("breach", "Breaches of the rules by an agent")
-    found = asking(breach, "enter", _breach_enter, "Enter one. It stops the whole zone")
+    found = asking(breach, "enter", _breach_enter, "Enter one. It stops its lineage")
     found.add_argument("agent")
     found.add_argument("entry_class", choices=sorted(HARD_ENTRIES))
     found.add_argument("--at", required=True, help="when, such as 2027-01-15T08:00:00Z")
@@ -355,7 +404,8 @@ def _add_breaches(subject, asking):
         help="who has to agree to a repair; can be repeated",
     )
     found.add_argument("--reason", required=True, help="what happened")
-    asking(breach, "list", _breach_list, "Show the open ones")
+    found = asking(breach, "list", _breach_list, "Show the open ones, and the zone")
+    found.add_argument("--all", action="store_true", help="the closed ones as well")
     found = asking(
         breach, "withdraw", _breach_withdraw, "Take one back that never happened"
     )
@@ -384,6 +434,14 @@ def _add_breaches(subject, asking):
         breach, "statement", _breach_statement, "Enter what somebody signed about it"
     )
     found.add_argument("file", type=Path)
+    found = asking(
+        breach,
+        "review",
+        _breach_review,
+        "Write down for the verifier what everybody signed",
+    )
+    found.add_argument("breach")
+    found.add_argument("--out", type=Path, required=True, help="for the verifier")
 
 
 def _add_assessments(subject, command, asking):

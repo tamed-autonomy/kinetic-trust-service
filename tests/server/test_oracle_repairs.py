@@ -2,10 +2,13 @@
 
 import json
 import unittest
+from unittest.mock import patch
 
 from kinetic_trust_service.server.common.people import read_people
 from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.common.rules import digest
+from kinetic_trust_service.server.oracle.account import Account
+from kinetic_trust_service.server.oracle.breaches import Breaches
 
 from .oracle import AGENT, NOW, OPERATOR, OTHER, registration
 from .repairing import (
@@ -64,7 +67,7 @@ class RepairCase(BreachCase):
         """Hand in what somebody signs now."""
         at = more.pop("at", self.now // 1000)
         signed = said(order, kind, person, at=at, **more)
-        self.repairs.enter(signed, by=OPERATOR)
+        _, self.dearer = self.repairs.enter(signed, by=OPERATOR)
         return signed
 
     def state(self, breach=None):
@@ -79,7 +82,17 @@ class RepairCase(BreachCase):
 class FromBefore(BreachCase):
     """A database with a breach from before there were repairs."""
 
-    UPGRADES = BreachCase.UPGRADES[:-1]
+    UPGRADES = BreachCase.UPGRADES[:-2]
+
+    def know(self, put):
+        if self.UPGRADES is not FromBefore.UPGRADES:
+            return super().know(put)
+        # The first time, there is no place for the rules yet.
+        with (
+            patch.object(Account, "_keep_profile"),
+            patch.object(Breaches, "_keep_shares"),
+        ):
+            return super().know(put)
 
     def test_an_older_breach_stays_open_and_can_only_be_entered_again(self):
         details = {
@@ -179,7 +192,9 @@ class Ordering(RepairCase):
         entries = {kid: {**entry, "verifies": True} for kid, entry in PEOPLE.items()}
         self.people = read_people(entries)
         self.open()
-        for verifier in (OWNER, AUTHORITY):
+        entry = {**PEOPLE[KIDS[VERIFIER]], "person": self.owner}
+        self.declare((KIDS[VERIFIER], entry), *list(entries.items())[:2])
+        for verifier in (OWNER, AUTHORITY, self.owner):
             with self.subTest(verifier):
                 self.refused(
                     400,
@@ -561,6 +576,7 @@ class Saying(RepairCase):
                 "seek": None,
                 "acknowledged": False,
                 "absent": False,
+                "verified": False,
                 "answers": {AUTHORITY: None, CUSTOMER: None},
                 "declined_for": {},
             },

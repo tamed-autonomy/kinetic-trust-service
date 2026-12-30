@@ -94,8 +94,9 @@ class Barring(BreachCase):
                 "standing_at_breach": standing,
                 "previous_delta": 0,
                 "breached_at": NOW - 5,
-                "breaching_terminator": "team-reports",
-                "required_parties": ["team-reports", "zone:test"],
+                # This goes into the records of decisions, so it names nobody.
+                "breaching_terminator": "party-1",
+                "required_parties": ["party-1", "party-2"],
                 "record_facts": None,
             },
         )
@@ -228,7 +229,7 @@ class Zonewide(BreachCase):
                 "prior_stock": 1,
                 "prior_stock_by_class": {**none, ENTRY: 1},
                 "arrivals": [
-                    {"lineage": "lineage-1", "counts": {ENTRY: 2}},
+                    {"lineage": "lineage-1", "counts": {ENTRY: 1}},
                     {"lineage": "lineage-2", "counts": {AWAY: 1}},
                 ],
                 "prior_banked_excess": 0,
@@ -237,19 +238,24 @@ class Zonewide(BreachCase):
                 "retired_excess_by_class": none,
             },
         )
+        # The window of today is not over yet.
+        self.assertEqual(
+            ledger["running"]["arrivals"],
+            [{"lineage": "lineage-1", "counts": {ENTRY: 1}}],
+        )
         flags = [window["backlog_positive"] for window in ledger["capacity_windows"]]
         self.assertEqual(flags, [False] * 5 + [True] * 2)
         last = ledger["capacity_windows"][-1]["backlog_by_class"]
         self.assertEqual({name for name in last if last[name]}, {ENTRY, AWAY})
-        self.assertEqual(ledger["reproduction_at_idle"], {"n": "1", "d": "4"})
+        self.assertEqual(ledger["reproduction_at_idle"], {"n": "1", "d": "10"})
         self.assertEqual(self.ambient().metrics.open_stock, 4)
 
     def test_the_arrival_counts_and_not_the_act(self):
         """KTP-REPAIR counts breaches that enter the audit chain in a window."""
         self.enter(late=300 * DAY)
-        current = self.evidence().ledger["current"]
-        self.assertEqual(current["prior_stock"], 0)
-        self.assertEqual(len(current["arrivals"]), 1)
+        ledger = self.evidence().ledger
+        self.assertEqual(ledger["current"]["prior_stock"], 0)
+        self.assertEqual(len(ledger["running"]["arrivals"]), 1)
 
     def test_the_roots_are_those_who_answer_for_the_agents(self):
         self.assertEqual(self.evidence().ledger["accountable_roots"], 2)
@@ -342,10 +348,7 @@ class Entering(BreachCase):
             {"team-others": [OTHER], "customer 12": ["customer 12"]},
         )
         (entry,) = self.evidence().breaches
-        self.assertEqual(
-            set(entry["required_parties"]),
-            {"team-reports", "team-others", "customer 12"},
-        )
+        self.assertEqual(len(entry["required_parties"]), 3)
         unknown = "agent:guarantor:7gen:optimized:00000000"
         self.refused(400, f"{unknown} was never", self.enter, affected=[unknown])
 

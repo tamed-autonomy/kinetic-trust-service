@@ -21,10 +21,18 @@ from ..common.command import (
 )
 from ..common.documents import moment
 from ..common.files import check_new, write_public
-from ..common.forms import WORDS, check_text
+from ..common.forms import WORDS, DeclarationRefused, check_text
 from ..common.records import read_time
 from ..common.signing_key import create_signing_key, open_signing_key
-from .statements import UNREPAIRABLE, agents_of, check_order, make_statement
+from .review import LARGEST_REVIEW, check_review, silent_in, verification
+from .statements import (
+    RELATIONS,
+    UNREPAIRABLE,
+    agents_of,
+    check_order,
+    make_statement,
+    parties_of,
+)
 
 __all__ = ["main"]
 
@@ -79,9 +87,9 @@ def _read_order(options):
     return order
 
 
-def _sign(options, order, kind, said, **more):
+def _sign(options, order, kind, said, *, show=_show, about=None, **more):
     """Sign one statement, after showing what it is about and what it means."""
-    _show(order)
+    show(about or order)
     print(said)
     passphrase = ask_passphrase(options, "Passphrase of this key")
     key, kid, person = open_signing_key(options.key, passphrase, purpose=_KEY)
@@ -143,12 +151,97 @@ def _decline(options):
     _sign(options, order, "decline", "\n".join(said))
 
 
-def _add_statement(commands, name, run, text):
+def _show_entry(entry):
+    """Print one statement of a review, and the key that signed it."""
+    signed = entry["signed"]
+    person, kind = plain(signed["person"]), signed["kind"]
+    print(f"  {person} ", end="")
+    if kind == "seek":
+        until = moment(signed["attend_until"])
+        print(f"asked for this repair, and wanted to take part until {until}")
+    elif kind == "acknowledge":
+        print("took part, and acknowledged the breach")
+    elif kind == "decline":
+        print("does not take part")
+    else:
+        print(f"says that this harm remains: {plain(signed['residual_harm'])}")
+        if signed["unrepaired"]:
+            print("    It is not repaired.")
+    print(f"    signed at: {moment(signed['signed_at'])}")
+    more = ", which the operator entered for this breach"
+    print(
+        f"    signed with: {entry['key']['x']}"
+        f"{more if entry['entered_for_this_breach'] else ''}"
+    )
+
+
+def _show_review(review):
+    _show(review["order"])
+    print("What was signed about it:")
+    for entry in review["statements"]:
+        _show_entry(entry)
+    said = {entry["signed"]["person"] for entry in review["statements"]}
+    for person in review["order"]["affected"]:
+        if person not in said:
+            print(f"  {plain(person)} has not said anything")
+
+
+def _read_review(options):
+    """Return the review, if somebody can verify it as it is."""
+    check_new(options.out)
+    review = read_file(options.review, limit=LARGEST_REVIEW)
+    try:
+        check_review(review)
+    except DeclarationRefused as error:
+        raise Mistake(f"this is no review of a repair: {error}") from None
+    silent, route = silent_in(review), plain(review["order"]["route"])
+    if silent and not options.route_followed:
+        raise Mistake(
+            f"{', '.join(map(plain, silent))} did not say which harm remains. A repair "
+            "without them counts only if the route was followed before. Look at how "
+            f"that was done ({route}), and then add --route-followed"
+        )
+    return review
+
+
+def _verify(options):
+    review = _read_review(options)
+    order, silent = review["order"], silent_in(review)
+    names = [name.replace("-", " ") for name in RELATIONS]
+    said = [
+        f"You say that today you are independent of: "
+        f"{', '.join(map(plain, parties_of(order)))}.",
+        "So with none of them you have any of these: "
+        f"{', '.join(names[:-1])}, or {names[-1]}.",
+    ]
+    if options.route_followed:
+        said.append("You confirm that the route was followed.")
+        for person in silent:
+            agents = ", ".join(map(plain, agents_of(order["affected"], person)))
+            if agents:
+                said.append(
+                    f"{plain(person)} answers for {agents}, and had to take part. "
+                    "What you sign makes that another breach."
+                )
+    _sign(
+        options,
+        order,
+        "verify",
+        "\n".join(said),
+        show=_show_review,
+        about=review,
+        **verification(review, route_followed=options.route_followed),
+    )
+
+
+def _add_statement(
+    commands, name, run, text, *, file="order", about="the order from the operator"
+):
     found = commands.add_parser(
         name, help=text, description=text, parents=[passphrase_option()]
     )
     found.set_defaults(run=run)
-    found.add_argument("order", type=Path, help="the order from the operator")
+    found.add_argument(file, type=Path, help=about)
     found.add_argument("--key", type=Path, required=True, help="your key file")
     found.add_argument("--out", type=Path, required=True, help="for the operator")
     return found
@@ -193,6 +286,19 @@ def main(arguments=None):
     )
     _add_statement(
         commands, "decline", _decline, "Say that you do not take part, if affected"
+    )
+    found = _add_statement(
+        commands,
+        "verify",
+        _verify,
+        "Verify the whole repair, as somebody who is independent of everybody in it",
+        file="review",
+        about="the review from the operator",
+    )
+    found.add_argument(
+        "--route-followed",
+        action="store_true",
+        help="somebody did not take part, although the route was followed",
     )
     return run_command(parser, arguments)
 

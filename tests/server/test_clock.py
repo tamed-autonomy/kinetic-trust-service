@@ -145,6 +145,19 @@ class WithoutServers(ClockCase):
         clock.read()
         self.assertEqual(clock.latest, NOW + 5)
 
+    async def test_there_is_always_a_time_that_has_come(self):
+        """What a wrong clock shows is not one. The last one that was right is."""
+        clock = self.clock(floor=NOW - 60)
+        self.wall += 0.25
+        self.assertEqual(clock.known(), NOW * 1000 + 250)
+        self.later(10)
+        self.assertTrusted(clock)
+        for wall in (86_400, -86_400, -10):
+            self.later(5, wall=wall)
+            self.assertEqual(clock.known(), (NOW + 10) * 1000)
+        behind = self.clock(floor=NOW + 10**6)
+        self.assertEqual(behind.known(), (NOW + 10**6) * 1000)
+
 
 class WithServers(ClockCase):
     async def test_only_time_servers_confirm_a_clock(self):

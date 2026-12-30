@@ -60,10 +60,10 @@ def plain(value):
     return json.dumps(value)[1:-1] if type(value) is str else json.dumps(value)
 
 
-def read_file(path):
+def read_file(path, **limit):
     """Return the JSON object in a file that somebody else can have written."""
     try:
-        return read_object(read_public(path))
+        return read_object(read_public(path, **limit))
     except ValueError as error:
         raise Mistake(f"{path}: {error}") from None
 

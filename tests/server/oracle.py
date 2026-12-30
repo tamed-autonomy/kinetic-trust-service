@@ -11,8 +11,13 @@ from kinetic_trust_service.server.common.profiles import ZoneRules
 from kinetic_trust_service.server.common.records import pack_record, write_time
 from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.server.common.web import Refusal
-from kinetic_trust_service.server.oracle.evidence import KNOWLEDGE_TABLES, Knowledge
+from kinetic_trust_service.server.oracle.evidence import (
+    KNOWLEDGE_TABLES,
+    RECONCILING_TABLES,
+    Knowledge,
+)
 from kinetic_trust_service.server.oracle.repairs import REPAIR_TABLES
+from kinetic_trust_service.v3.clock import ClockReading
 
 from .test_rules import body
 from .zone import AGENT, REPORT
@@ -72,9 +77,46 @@ def registration(**changes):
     }
 
 
+class Clock:
+    """A clock that shows the time of the test, and is trusted as long as it says so."""
+
+    def __init__(self, test):
+        self._test = test
+        self._last = None
+        # Whether time servers confirm it.
+        self.sure = True
+
+    def distrust(self, last=None):
+        self._last = self._test.now if last is None else last
+
+    def trust(self):
+        self._last = None
+
+    @property
+    def healthy(self):
+        return self._last is None
+
+    @property
+    def latest(self):
+        return self._test.now // 1000
+
+    def read(self):
+        return ClockReading(self.latest, self.healthy)
+
+    def milliseconds(self):
+        return self._test.now
+
+    def known(self):
+        return self._test.now if self.healthy else self._last
+
+    def confirmed(self):
+        return self.sure and self.healthy
+
+
 class KnowledgeCase(unittest.TestCase):
-    UPGRADES = (OUTBOX_TABLES, KNOWLEDGE_TABLES, REPAIR_TABLES)
+    UPGRADES = (OUTBOX_TABLES, KNOWLEDGE_TABLES, REPAIR_TABLES, RECONCILING_TABLES)
     people = read_people({})
+    kept_days = 365
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -83,6 +125,7 @@ class KnowledgeCase(unittest.TestCase):
         self.owner = "oracle:zone:test:oracle-1"
         Store.create(self.path, owner=self.owner, upgrades=self.UPGRADES)
         self.now = NOW * 1000
+        self.clock = Clock(self)
         self.store = None
         self.open()
 
@@ -98,7 +141,12 @@ class KnowledgeCase(unittest.TestCase):
 
     def know(self, put):
         return Knowledge(
-            self.rules, self.store, put=put, now=lambda: self.now, people=self.people
+            self.rules,
+            self.store,
+            put=put,
+            clock=self.clock,
+            people=self.people,
+            kept_days=self.kept_days,
         )
 
     @staticmethod

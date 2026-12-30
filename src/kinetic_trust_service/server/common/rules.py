@@ -118,7 +118,7 @@ RULES = {
         "windows": 7,
         "capacity": 4,
         "criticality": 2,
-        "lineage_share": 1,
+        "lineage_share": 0.5,
         "rest_seconds": 0,
         "classes": {
             name: {"delta": 0.25, "unrepaired_raise": 0.15}

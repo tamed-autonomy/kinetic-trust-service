@@ -2,7 +2,8 @@
 
 KTP-REPAIR wants a record that names who took part, who acknowledged the breach, which
 harm remains and who verified all of that. The Oracle makes an order for one breach and
-collects the signed statements about it. It says nothing for anybody.
+collects the signed statements about it. It says nothing for anybody. ``closing`` makes
+the record from them.
 """
 
 import base64
@@ -17,12 +18,13 @@ from ..common.forms import WORDS, check_object, check_text
 from ..common.jws import check_over
 from ..common.people import read_people
 from ..common.records import new_record, write_time
-from ..common.refusal import Refusal
 from ..common.rules import digest
+from ..repair.review import make_review
 from ..repair.statements import ORDER, STATEMENT, agents_of, check_statement
+from .account import AWAY
 from .agents import AGENT_VERSIONS, Agents
-from .breaches import AWAY, BREACH_ANCHORS, Breaches
-from .entries import bad, checked, unknown
+from .breaches import BREACH_ANCHORS, Breaches, parties_in
+from .entries import bad, checked, conflict, unknown
 
 __all__ = ["REPAIR_TABLES", "Repairs"]
 
@@ -63,13 +65,15 @@ REPAIR_TABLES = (
 )
 
 _ANSWER = "answer"
+# What Library's review has of a key.
+_KEY = ("alg", "crv", "kty", "x")
+# This package's choice: KTP-REPAIR wants a verifier who is independent at the date of
+# the record, and nobody can promise that for long.
+_VERIFIED_SECONDS = 86_400
 # These are signed acts of who answers for the agent. What an affected party says is
 # nobody's business but that of the repair.
 _RECORDED_WHOLE = ("seek", "acknowledge")
-
-
-def _conflict(text):
-    return Refusal(409, "CONFLICT", text)
+_PARTS = (*_RECORDED_WHOLE, "verify")
 
 
 def _alike(name):
@@ -84,8 +88,9 @@ def _written(value):
 class Repairs:
     """``people`` are those whose keys stand in the declaration."""
 
-    def __init__(self, rules, store, *, put, now, people):
+    def __init__(self, rules, store, *, put, now, people, closings):
         self._rules = rules
+        self._closings = closings
         self._store = store
         self._put = put
         self._now = now
@@ -109,10 +114,17 @@ class Repairs:
             raise unknown("breach")
         return found[0]
 
-    def _keys_of(self, db, breach, person, *, at):
+    def _find_open(self, db, name):
+        """Return a breach that somebody can still reconcile."""
+        found = self._find_breach(db, name)
+        if self._closings.is_closed(db, name):
+            raise conflict("There is a reconciliation of this breach, so it is closed")
+        return found
+
+    def _keys_of(self, db, breach, person, *, at, verifies=False):
         """Return the keys that count for a person in this repair in this second."""
-        if self._people.knows(person):
-            return self._people.keys_of(person, at=at)
+        if self._people.knows(person) or verifies:
+            return self._people.keys_of(person, at=at, verifies=verifies)
         query = """SELECT entry FROM party_keys WHERE breach_id = ? AND party = ?
                    ORDER BY number DESC LIMIT 1"""
         found = db.execute(query, (breach["breach_id"], person)).fetchone()
@@ -160,14 +172,14 @@ class Repairs:
                     "declaration"
                 )
             if self._people.knows(party):
-                raise _conflict(f"the declaration has the keys of {party}")
+                raise conflict(f"the declaration has the keys of {party}")
             other = self._holder(db, entry["x"], but=party)
             if other is not None:
                 raise bad(f"this is the key of {other} already")
             query = """SELECT 1 FROM party_keys
                        WHERE breach_id = ? AND party = ? AND x = ?"""
             if db.execute(query, (name, party, entry["x"])).fetchone():
-                raise _conflict(f"this key of {party} was entered already")
+                raise conflict(f"this key of {party} was entered already")
             db.execute(
                 """INSERT INTO party_keys (breach_id, party, x, entry)
                    VALUES (?, ?, ?, ?)""",
@@ -190,6 +202,8 @@ class Repairs:
         """KTP-REPAIR: the verifier is independent of every party at the date of the
         record. This finds only those who are one of them, maybe by another name."""
         names = {breach["agent_id"], breach["lineage_id"], breach["terminator"]}
+        # KTP-REPAIR: and it is never the Oracle.
+        names.add(self._store.owner)
         for party, others in breach["parties"].items():
             names |= {party, *others}
         names |= Agents.owners_of(db, sorted(names), breach["lineage_id"])
@@ -211,7 +225,7 @@ class Repairs:
             return None
         order = read_object(found[1].encode())
         if order["verifier"] != verifier:
-            raise _conflict(
+            raise conflict(
                 f"There is an order already, for {order['verifier']} to verify. A new "
                 "one has to replace it, and ends all statements about it"
             )
@@ -230,13 +244,13 @@ class Repairs:
             raise bad("replace: can be true or false")
         verifier, now = body["verifier"], self._now()
         with self._store.write() as db:
-            breach = self._find_breach(db, body["breach_id"])
+            breach = self._find_open(db, body["breach_id"])
             if not body["replace"]:
                 order = self._order_that_stays(db, breach, verifier)
                 if order is not None:
                     return order
             if breach["anchor"] is None:
-                raise _conflict(
+                raise conflict(
                     "The Flight Recorder has not confirmed this breach yet. It never "
                     "will if an earlier version of these programs entered it: withdraw "
                     "it, and enter it again"
@@ -297,7 +311,7 @@ class Repairs:
                    ORDER BY number LIMIT 1"""
         away = db.execute(query, (breach["lineage_id"], AWAY, until * 1000)).fetchone()
         if away is None:
-            raise _conflict(
+            raise conflict(
                 f"{breach['terminator']} asked for a repair and did not take part "
                 f"until {moment(until)}. Enter that first, as a breach of the class "
                 f"{AWAY}"
@@ -341,13 +355,18 @@ class Repairs:
         return until if until < self._now() // 1000 else None
 
     def enter(self, signed, *, by):
-        """Take one signed statement, if everything about it is right."""
+        """Take one signed statement, if everything about it is right.
+
+        That of the verifier closes the breach as soon as the Flight Recorder has the
+        record. Return the names of the breaches that somebody committed by not taking
+        part, and whether this makes anything more expensive.
+        """
         name, now = signed.get("order_id"), self._now()
         with self._store.write() as db:
             query = "SELECT body FROM repairs WHERE order_id = ?"
             found = db.execute(query, (name,)).fetchone() if type(name) is str else None
             if found is None:
-                raise _conflict("There is no open order for this statement")
+                raise conflict("There is no open order for this statement")
             order = read_object(found[0].encode())
             with checked():
                 check_statement(signed, order)
@@ -357,15 +376,18 @@ class Repairs:
                     "signed it is ahead"
                 )
             breach = self._find_breach(db, order["breach"]["breach_id"])
-            self._check_turn(db, breach, signed, order)
             kind, person = signed["kind"], signed["person"]
+            closed = self._closings.is_closed(db, breach["breach_id"])
+            if closed and kind != "harm":
+                raise conflict("This breach is closed. What can come now is harm")
+            counting = self._check_turn(db, breach, signed, order)
             # The key has to count now, and at the time that stands in the statement.
             for at in (now // 1000, signed["signed_at"]):
                 if not self._is_signed(db, breach, signed, at=at):
                     raise bad(
                         f"signature: this is none of {person} with a key that counts"
                     )
-            part = kind if kind in _RECORDED_WHOLE else _ANSWER
+            part = kind if kind in _PARTS else _ANSWER
             db.execute(
                 "INSERT OR REPLACE INTO statements VALUES (?, ?, ?, ?)",
                 (name, part, person, _written(signed)),
@@ -381,56 +403,125 @@ class Repairs:
                 statement_digest=digest(signed),
                 **more,
             )
+            if closed:
+                return [], self._closings.amend(db, breach, signed, by=by)
+            if kind != "verify":
+                return [], False
+            new = self._closings.close(
+                db,
+                breach,
+                order,
+                acknowledged=self._part(counting, "acknowledge"),
+                harms={
+                    person: said
+                    for (_, person), said in counting.items()
+                    if said["kind"] == "harm"
+                },
+                signed=signed,
+                by=by,
+            )
+            return new, bool(new)
 
     def _check_turn(self, db, breach, signed, order):
-        """Refuse what comes too early, too late, or twice."""
+        """Refuse what comes too early, too late, or twice. Return what counts of all
+        that was said before."""
         kind, person, seeker = signed["kind"], signed["person"], order["seeker"]
         statements = self._statements(db, order["order_id"])
         sought = self._part(statements, "seek")
         if kind == "seek":
             if sought is not None:
-                raise _conflict(f"{person} has said this already")
-            return
+                raise conflict(f"{person} has said this already")
+            return {}
         if sought is None:
-            raise _conflict(f"Enter first the seek statement of {seeker}")
+            raise conflict(f"Enter first the seek statement of {seeker}")
         if signed["signed_at"] < sought["signed_at"]:
-            raise _conflict(
+            raise conflict(
                 f"{person} signed this before {seeker} asked for the repair. One of "
                 "the two clocks can be wrong"
             )
         counting = self._counting(db, breach, statements)
+        if kind == "verify":
+            self._check_verification(db, breach, signed, order, counting)
+            return counting
         if kind == "acknowledge":
             if self._part(counting, kind) is not None:
-                raise _conflict(f"{person} has said this already")
+                raise conflict(f"{person} has said this already")
             if signed["signed_at"] > sought["attend_until"]:
-                raise _conflict(
+                raise conflict(
                     f"{person} wanted to take part until "
                     f"{moment(sought['attend_until'])}, and signed later"
                 )
-            return
+            return counting
         before = counting.get((_ANSWER, person))
         if before is not None and signed["signed_at"] <= before["signed_at"]:
-            raise _conflict(f"There is a newer statement of {person}, or this one")
+            raise conflict(f"There is a newer statement of {person}, or this one")
+        return counting
+
+    def _check_verification(self, db, breach, signed, order, counting):
+        now, verifier = self._now() // 1000, signed["person"]
+        review = self._review(db, breach, order, counting)
+        if signed["review_digest"] != digest(review):
+            raise conflict(
+                f"{verifier} signed another review. Somebody said something else since, "
+                "or a key does not count any more. Send the new review"
+            )
+        if signed["signed_at"] < now - _VERIFIED_SECONDS:
+            raise conflict(f"{verifier} signed this more than 24 hours ago")
+        self._check_verifier(db, breach, verifier, at=now)
 
     def _is_signed(self, db, breach, signed, *, at):
         """Whether the signature is that of a key which counts in this second."""
-        kid = signed["key_id"]
-        key = self._keys_of(db, breach, signed["person"], at=at).get(kid)
+        kid, person = signed["key_id"], signed["person"]
+        verifies = signed["kind"] == "verify"
+        key = self._keys_of(db, breach, person, at=at, verifies=verifies).get(kid)
         return key is not None and check_over(signed, key, kid=kid, kind=STATEMENT)
 
-    def listed(self):
-        """Return every open breach, with who still has no key, and its repair."""
+    def _review(self, db, breach, order, counting):
+        """Return what the verifier has to look at, as soon as it is complete."""
+        seeker = order["seeker"]
+        for part, text in (
+            ("seek", "has not asked for this repair yet"),
+            ("acknowledge", "has not acknowledged this breach yet"),
+        ):
+            if self._part(counting, part) is None:
+                raise conflict(f"{seeker} {text}, or their key does not count any more")
+        found = []
+        for signed in counting.values():
+            person, at = signed["person"], signed["signed_at"]
+            key = self._keys_of(db, breach, person, at=at)[signed["key_id"]]
+            entered = not self._people.knows(person)
+            found.append((signed, {name: key[name] for name in _KEY}, entered))
+        return make_review(order, found)
+
+    def review(self, name):
+        """Return the file for the verifier of a breach."""
         with self._store.read() as db:
-            found = Breaches.all(db)
+            breach = self._find_open(db, name)
+            query = "SELECT body FROM repairs WHERE breach_id = ?"
+            found = db.execute(query, (name,)).fetchone()
+            if found is None:
+                raise conflict("There is no order for the repair of this breach")
+            order = read_object(found[0].encode())
+            counting = self._counting(
+                db, breach, self._statements(db, order["order_id"])
+            )
+            return self._review(db, breach, order, counting)
+
+    def listed(self):
+        """Return every breach, with who still has no key, its repair, and what its
+        reconciliation says as soon as there is one."""
+        with self._store.read() as db:
+            found, closed = Breaches.all(db), self._closings.listed(db)
             for breach in found:
                 query = "SELECT order_id, body FROM repairs WHERE breach_id = ?"
                 row = db.execute(query, (breach["breach_id"],)).fetchone()
-                people = dict.fromkeys((breach["terminator"], *breach["parties"]))
-                at = self._now() // 1000
+                at, name = self._now() // 1000, breach["breach_id"]
+                breach["closed"] = closed.get(name)
                 breach["without_key"] = [
                     person
-                    for person in people
-                    if not self._keys_of(db, breach, person, at=at)
+                    for person in parties_in(breach)
+                    if breach["closed"] is None
+                    and not self._keys_of(db, breach, person, at=at)
                 ]
                 breach["repair"] = row and self._state(
                     db, breach, read_object(row[1].encode())
@@ -441,7 +532,7 @@ class Repairs:
         found = []
         for breach in self.listed():
             name, repair = breach["breach_id"], breach["repair"]
-            if repair is None:
+            if repair is None or repair["verified"]:
                 continue
             if repair["absent"]:
                 found.append(
@@ -470,13 +561,15 @@ class Repairs:
             "seek": sought and write_time(sought["attend_until"] * 1000),
             "acknowledged": self._part(counting, "acknowledge") is not None,
             "absent": self._absent_since(statements) is not None,
+            "verified": self._part(statements, "verify") is not None,
             "answers": answers,
             # KTP-REPAIR: a person never has to take part, but whoever answers for an
-            # agent that was harmed does.
+            # agent that was harmed does. Who acknowledges the breach was there.
             "declined_for": {
                 person: agents
                 for person, answer in answers.items()
                 if answer == "decline"
+                and person != order["seeker"]
                 and (agents := agents_of(order["affected"], person))
             },
         }

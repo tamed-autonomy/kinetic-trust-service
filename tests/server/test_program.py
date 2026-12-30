@@ -28,7 +28,7 @@ from kinetic_trust_service.server.common.store import StoreRefused
 from kinetic_trust_service.server.common.web import Route, json_response
 
 from .test_web import client_for
-from .zone import PASSPHRASE, Zone, zone_rules
+from .zone import PASSPHRASE, Zone, no_more_threads, zone_rules
 
 MODULE = "kinetic_trust_service.server.common.program"
 NOTES = (("CREATE TABLE note (text TEXT)",),)
@@ -43,6 +43,8 @@ class ProgramCase(unittest.IsolatedAsyncioTestCase):
         log.setLevel(logging.CRITICAL)
         self.addCleanup(log.setLevel, logging.NOTSET)
         self.zone = Zone(self)
+        # The last thing before the files of the zone are deleted.
+        self.addAsyncCleanup(no_more_threads)
         self.body = self.zone.declare(**self.declared)
         self.home = self.zone.program("recorder", upgrades=NOTES)
 

@@ -1,17 +1,29 @@
 """The Oracle as a program: who may tell it what, and who may look."""
 
+import asyncio
 import json
 import time
 import unittest
+from unittest.mock import patch
 
 from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.oracle.app import UPGRADES, Oracle
 from kinetic_trust_service.server.oracle.assessor import sign_order
+from kinetic_trust_service.server.oracle.stops import STOP_HEADER
 from kinetic_trust_service.server.recorder.app import UPGRADES as RECORDER_UPGRADES
 from kinetic_trust_service.server.recorder.app import Recorder
+from kinetic_trust_service.server.repair.review import LARGEST_STATEMENT
 
 from .oracle import crisis, digest, registration
-from .repairing import CUSTOMER, CUSTOMER_ENTRY, OWNER, PEOPLE, VERIFIER, said
+from .repairing import (
+    CUSTOMER,
+    CUSTOMER_ENTRY,
+    OWNER,
+    PEOPLE,
+    VERIFIER,
+    said,
+    verified,
+)
 from .test_program import ProgramCase
 from .test_web import client_for
 from .zone import AGENT, ASSESSOR, REPORT
@@ -102,9 +114,11 @@ class Allowing(OracleCase):
             ("POST", f"{BREACHES}/key"): ("operator",),
             ("POST", f"{BREACHES}/order"): ("operator",),
             ("POST", f"{BREACHES}/statement"): ("operator",),
+            ("POST", f"{BREACHES}/review"): ("operator",),
             ("POST", ASSESSMENTS): ("operator",),
             ("POST", f"{ASSESSMENTS}/enter"): ("operator",),
             ("POST", f"{ASSESSMENTS}/suspend"): ("operator",),
+            ("POST", "/v1/date"): ("operator",),
             ("POST", f"{FEED}/readings"): ("sensor",),
             ("POST", f"{FEED}/readings/batch"): ("sensor",),
         }
@@ -285,7 +299,9 @@ class Entering(OracleCase):
             await self.do("POST", f"{BREACHES}/withdraw", body),
             {"breach_id": name, "status": "withdrawn"},
         )
-        self.assertEqual(await self.do("GET", BREACHES), {"breaches": []})
+        found = await self.do("GET", BREACHES)
+        self.assertEqual(found["breaches"], [])
+        self.assertEqual(found["account"]["open"], 0)
 
     async def test_a_readiness_test(self):
         await self.begin()
@@ -334,6 +350,16 @@ class RepairingCase(OracleCase):
 
 
 class Repairing(RepairingCase):
+    async def test_what_a_verifier_signs_can_be_long(self):
+        """It has the names of all who took part."""
+        await self.begin()
+        page = f"{BREACHES}/statement"
+        for size, status in ((LARGEST_STATEMENT - 100, 409), (LARGEST_STATEMENT, 413)):
+            with self.subTest(size=size):
+                body = {"order_id": "repair-1", "independent_of": ["x" * size]}
+                reply = await self.ask("POST", page, body)
+                self.assertEqual(reply.status_code, status, reply.text)
+
     async def test_from_the_breach_to_what_everybody_says(self):
         await self.begin()
         await self.do("POST", AGENTS, registration(), status=201)
@@ -364,19 +390,65 @@ class Repairing(RepairingCase):
             signed = said(order, kind, person, at=now, **more)
             self.assertEqual(
                 await self.do("POST", f"{BREACHES}/statement", signed, status=201),
-                {"breach_id": name, "kind": kind, "person": person},
+                {
+                    "breach_id": name,
+                    "kind": kind,
+                    "person": person,
+                    "new_breaches": [],
+                },
             )
-        (breach,) = (await self.do("GET", BREACHES))["breaches"]
+        found = await self.do("GET", BREACHES)
+        (breach,) = found["breaches"]
         self.assertEqual(breach["repair"]["answers"], {CUSTOMER: "decline"})
         self.assertEqual(breach["without_key"], [])
+        self.assertIs(found["account"]["stopped"], True)
+        review = await self.do("POST", f"{BREACHES}/review", {"breach_id": name})
+        self.assertEqual(review["order"], order)
+        signed = verified(review, at=int(time.time()), route_followed=True)
+        await self.do("POST", f"{BREACHES}/statement", signed, status=201)
+        await self.until(lambda: self.oracle.knowledge.repairs.listed()[0]["closed"])
+        found = await self.do("GET", BREACHES)
+        self.assertIs(found["account"]["stopped"], False)
+        standing = (await self.do("GET", f"{AGENTS}/{AGENT}"))["current_e_base"]
+        self.assertEqual(standing, found["breaches"][0]["closed"]["ceiling"])
         # KTP-REPAIR: the anchor is the hash of the record in the audit chain.
         with self.recorder.program.store.read() as db:
             query = """SELECT record_hash, raw FROM chain
                        JOIN contents USING (position)"""
             rows = db.execute(query).fetchall()
-        wanted = b'"event":"breach_entered"'
-        (found,) = (each for each, raw in rows if wanted in raw)
-        self.assertEqual(found, breach["anchor"])
+        for wanted, name in (
+            (b'"event":"breach_entered"', breach["anchor"]),
+            (b'"event":"breach_reconciled"', found["breaches"][0]["closed"]["anchor"]),
+        ):
+            (anchor,) = (each for each, raw in rows if wanted in raw)
+            self.assertEqual(anchor, name)
+        await self.say_more(order)
+        await self.forget()
+
+    async def say_more(self, order):
+        """An affected party comes later, and the enforcement point has to know."""
+        page = f"{BREACHES}/statement"
+        for unrepaired, told in ((False, None), (True, "unconfirmed")):
+            await asyncio.sleep(1)
+            now, more = int(time.time()), {"unrepaired": unrepaired}
+            reply = await self.ask(
+                "POST", page, said(order, "harm", CUSTOMER, at=now, **more)
+            )
+            self.assertEqual(reply.status_code, 201, reply.text)
+            self.assertEqual(reply.headers.get(STOP_HEADER), told)
+
+    async def forget(self):
+        """The declaration says for how long names are kept."""
+        program = self.oracle.program
+        days = program.declaration.body["records"]["kept"]["reconciliation"]["days"]
+        for later, name in ((days - 1, OWNER), (days + 1, None)):
+            now = program.clock.milliseconds() + later * 86_400_000
+            with patch.object(self.oracle.knowledge.closings, "_now", lambda: now):
+                for job in program.jobs:
+                    job()
+            (breach,) = (await self.do("GET", BREACHES))["breaches"]
+            self.assertEqual(breach["terminator"], name)
+            self.assertTrue(breach["closed"])
 
 
 if __name__ == "__main__":

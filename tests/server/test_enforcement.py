@@ -536,7 +536,7 @@ class Living(EnforcingCase):
 
     def test_nobody_trusts_the_clock(self):
         self.send()
-        self.clock.healthy = False
+        self.clock.distrust()
         self.denied("RB_PROOF", *INVALID, request_id="request-2")
 
     # It reads the clock before each of its two steps, and then before and after it

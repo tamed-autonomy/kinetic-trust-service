@@ -65,6 +65,9 @@ def _check_metadata(value):
     check_object(value, "metadata", *_METADATA)
     for name, text in value.items():
         check_text(text, WORDS, f"metadata.{name}")
+    if value["owner"].startswith("agent:"):
+        # In a breach such a name stands for an agent, and its owner takes part.
+        raise bad("metadata.owner: is a person or an organization, and no agent")
 
 
 def _check_software(value):
@@ -187,6 +190,13 @@ class Agents:
     def owners(db):
         """Return everybody who answers for an agent."""
         return {owner for (owner,) in db.execute("SELECT DISTINCT owner FROM agents")}
+
+    @staticmethod
+    def in_lineage(db, lineage):
+        """Return the agents that belong to a lineage now."""
+        query = """SELECT agent_id FROM agents
+                   WHERE json_extract(body, '$.lineage_id') = ?"""
+        return [agent for (agent,) in db.execute(query, (lineage,))]
 
     @staticmethod
     def owners_of(db, agents, lineage):
