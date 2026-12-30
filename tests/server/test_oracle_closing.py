@@ -654,6 +654,14 @@ class Amending(ClosingCase):
             with self.subTest(party=party, unrepaired=unrepaired, times=len(times)):
                 self.assertEqual(self.raised(), tuple(times))
 
+    def test_an_older_repair_can_be_amended_too(self):
+        """It does not say yet for whom harm remains."""
+        self.confirm()
+        with self.store.write() as db:
+            db.execute("UPDATE reconciled SET facts = json_remove(facts, '$.remains')")
+        self.say(self.placed, "harm", CUSTOMER, unrepaired=True)
+        self.assertEqual(self.raised(), (self.now // 1000,))
+
     def test_harm_from_before_the_record_is_not_raised_again(self):
         self.confirm()
         self.knowledge.breaches.withdraw(self.breach, "Another one", by=OPERATOR)

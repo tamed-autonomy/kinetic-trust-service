@@ -219,6 +219,17 @@ class Recurring(RuleCase):
         self.assertIn(f"3 breaches of the class {ENTRY}", found)
         self.assertIn("ktp-admin breach order", found)
 
+    def test_the_operator_is_told_only_until_the_order(self):
+        first, *_ = self.recur()
+        (found,) = self.look()
+        self.breach = found["breach_id"]
+        self.confirm()
+        self.close(first)
+        self.change()
+        self.assertIn("Declare other rules", "".join(self.repairs.warnings()))
+        self.order_other()
+        self.assertNotIn("Declare other rules", "".join(self.repairs.warnings()))
+
 
 class Tiers(RuleCase):
     """KTP-REPAIR: a tier that was entered is a pattern of its own."""
@@ -455,10 +466,27 @@ class Amending(RuleCase):
         (state,), facts = judged.call_args
         (pattern,) = state["patterns"]
         self.assertEqual(facts["recurrence_limit"], 3)
+        self.assertFalse(facts["tier_record_required"])
         self.assertEqual(pattern["occurrences"], 3)
         self.assertEqual(pattern["affected_parties"], [THEIRS, OWNER])
         self.assertEqual(pattern["amendment"]["verifier"], VERIFIER)
+        self.assertEqual(pattern["amendment"]["oracle"], self.owner)
+        self.assertEqual(pattern["amendment"]["residual_harm"], "declared")
+        self.assertEqual(pattern["amendment"]["declined_parties"], [])
         self.assertEqual(len(state["reconciliation_records"]), 1)
+
+    def test_library_hears_who_did_not_take_part(self):
+        self.ready()
+        self.speak(self.order_other(), people=(OWNER,))
+        with patch.object(
+            broken_rules,
+            "project_rule_repairs",
+            wraps=broken_rules.project_rule_repairs,
+        ) as judged:
+            self.verify(route_followed=True)
+        amendment = judged.call_args.args[0]["patterns"][0]["amendment"]
+        self.assertEqual(amendment["residual_harm"], "undeclared")
+        self.assertEqual(amendment["declined_parties"], [THEIRS])
 
     def test_rules_that_changed_again_need_another_order(self):
         self.ready()
@@ -490,6 +518,17 @@ class Amending(RuleCase):
         owner = {"name": "x", "purpose": "x", "owner": "team-new"}
         self.register(agent_id=new, lineage_id="lineage-3", metadata=owner)
         self.speak(self.order_other())
+        (name,) = self.verify(route_followed=True)
+        self.assertEqual(self.listed(name)["lineage_id"], "lineage-3")
+
+    def test_who_is_absent_is_asked_at_the_time_of_the_order(self):
+        """The breach of the rules is older than the lineage that they bind now."""
+        self.ready()
+        self.now += DAY
+        self.knowledge.agents.remove(OTHER, by=OPERATOR)
+        owner = {"name": "x", "purpose": "x", "owner": THEIRS}
+        self.register(agent_id=OTHER, lineage_id="lineage-3", metadata=owner)
+        self.speak(self.order_other(), people=(OWNER,))
         (name,) = self.verify(route_followed=True)
         self.assertEqual(self.listed(name)["lineage_id"], "lineage-3")
 
@@ -612,17 +651,30 @@ class Amending(RuleCase):
         self.assertIsNone(self.listed()["terminator"])
         self.assertEqual(self.open_rules(), [])
         self.assertEqual(self.listed()["rule"]["pattern"], ENTRY)
+        self.assertNotIn(self.breach, "".join(self.repairs.warnings()))
 
-    def test_a_zone_that_binds_too_many_is_told(self):
-        self.ready()
-        for number in range(100):
-            owner = {"name": "x", "purpose": "x", "owner": f"team-{number}"}
+    def bind(self, owners, *, start=0):
+        """Register one agent for each."""
+        for number, owner in enumerate(owners, start):
             self.register(
                 agent_id=f"agent:guarantor:7gen:optimized:{number:08x}",
                 lineage_id=f"lineage-{number + 3}",
-                metadata=owner,
+                metadata={"name": "x", "purpose": "x", "owner": owner},
             )
+
+    def test_a_zone_that_binds_too_many_is_told(self):
+        """Two answer for an agent already."""
+        self.ready()
+        *others, last = (f"team-{number}" for number in range(99))
+        self.bind(others)
+        self.assertEqual(len(self.order_other()["affected"]), 100)
+        self.bind([last], start=98)
         self.refused(409, "at most 100", self.order_other)
+
+    def test_a_zone_with_names_that_are_too_long_is_told(self):
+        self.ready()
+        self.bind(f"{number:02}" + "x" * 900 for number in range(75))
+        self.refused(409, "not too long", self.order_other)
 
 
 if __name__ == "__main__":

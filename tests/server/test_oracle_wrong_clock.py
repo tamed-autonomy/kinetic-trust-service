@@ -118,6 +118,19 @@ class Storing(WrongClockCase):
         self.work()
         self.assertEqual(self.events().count("times_corrected"), 1)
 
+    def test_harm_that_was_raised_in_the_future_was_raised_now(self):
+        order = self.took_part(("harm", AUTHORITY, {}))
+        self.verify(route_followed=True)
+        self.confirm()
+        right = self.now
+        self.now += DAY
+        self.say(order, "harm", AUTHORITY, **UNREPAIRED)
+        self.now = right + 5000
+        self.assertGreater(max(self.times()), self.now)
+        self.work()
+        self.assertLessEqual(max(self.times()), self.now)
+        self.assertIsNotNone(self.knowledge.account())
+
     def test_nobody_amends_a_repair_before_it_was_anchored(self):
         """Library would refuse such an account, and every action with it."""
         order = self.took_part(("harm", AUTHORITY, {}))

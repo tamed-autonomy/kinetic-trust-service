@@ -121,6 +121,7 @@ class Orders(unittest.TestCase):
             ("amendment.cites", []),
             ("amendment.cites", "sha256:" + "4" * 64),
             ("amendment.cites", ["sha256:4"]),
+            ("amendment.cites", {"sha256:" + "4" * 64: 1}),
             ("amendment.extra", 1),
         ):
             with (
