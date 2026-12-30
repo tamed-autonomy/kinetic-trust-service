@@ -325,6 +325,16 @@ class Tiers(RuleCase):
             self.knowledge.broken.look()
             self.assertEqual(len(self.open_rules()), 1)
 
+    def test_library_hears_that_a_tier_needs_its_record(self):
+        self.enter_tier()
+        with patch.object(
+            broken_rules,
+            "project_rule_repairs",
+            wraps=broken_rules.project_rule_repairs,
+        ) as judged:
+            self.amend()
+        self.assertTrue(judged.call_args.kwargs["tier_record_required"])
+
     def test_a_lower_tier_breaks_nothing(self):
         self.enter_tier()
         self.knowledge.account = lambda: {"tier": "crisis"}
