@@ -8,12 +8,15 @@ from ..common.program import Program
 from ..common.records import LARGEST_RECORD, RECORD_TYPES, read_time
 from ..common.start import start
 from ..common.web import Refusal, Route, json_response
+from ..common.witness import WITNESS_TABLES, note_change
 from .chain import CHAIN_TABLES, Chain, RecordRefused, Search
 from .retention import HOLD_TABLES, HoldRefused, Retention
 
 __all__ = ["UPGRADES", "Recorder", "main"]
 
-UPGRADES = (CHAIN_TABLES, HOLD_TABLES)
+UPGRADES = (CHAIN_TABLES, HOLD_TABLES, WITNESS_TABLES)
+
+_NEWEST = "SELECT max(position) FROM chain"
 
 _RECEIPT = re.compile(r"([1-9][0-9]{0,14}) (sha256:[0-9a-f]{64})")
 _LIMIT = re.compile(r"[1-9][0-9]?|100")
@@ -86,7 +89,11 @@ class Recorder:
 
     def __init__(self, directory, zone_directory, *, ask):
         self.program = Program(
-            directory, zone_directory, kind="recorder", upgrades=UPGRADES, ask=ask
+            *(directory, zone_directory),
+            kind="recorder",
+            upgrades=UPGRADES,
+            ask=ask,
+            newest=_NEWEST,
         )
         declaration = self.program.declaration
         kept = declaration.body["records"]["kept"]
@@ -97,6 +104,7 @@ class Recorder:
                 now=self.program.clock.milliseconds,
                 authority=self.program.identity.authority,
             )
+            self.chain.named = note_change
             self.retention = Retention(
                 self.program.store,
                 self.chain,
@@ -142,6 +150,8 @@ class Recorder:
         if not self._announced and not self.program.problems():
             self.chain.note(self.program.start_event())
             self._announced = True
+            if self.program.witness is not None:
+                self.program.witness.announced()
 
     def _check(self):
         """Store nothing, and show nothing, while something is wrong.

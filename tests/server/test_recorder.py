@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import json
 import threading
 import time
 from base64 import urlsafe_b64encode
@@ -98,6 +99,40 @@ class RecorderCase(ProgramCase):
         self.assertEqual(
             (reply.status_code, reply.json()["error"]["code"]), (status, code)
         )
+
+
+class SecondPlace(RecorderCase):
+    """The recorder has a witness, too. Nobody else keeps what it does itself."""
+
+    async def begin(self):
+        await super().begin()
+        self.recorder._announced = False
+        await self.until(lambda: self.recorder._announced)
+
+    def seen(self):
+        changes = json.loads((self.place / "changes.json").read_bytes())["changes"]
+        return [line["event"] for line in changes]
+
+    async def starts(self):
+        records = (await self.find(record_type="system_event")).json()["records"]
+        contents = [each["record"]["content"] for each in records]
+        return [c["witness"] for c in contents if c.get("event") == "program_started"]
+
+    async def test_what_it_does_itself_is_named(self):
+        self.place = self.zone.home / "witness"
+        self.place.mkdir(mode=0o700)
+        self.body["programs"]["recorder"]["witness"] = str(self.place)
+        self.zone.declare(version=2, programs=self.body["programs"])
+        await self.begin()
+        await self.post()
+        self.recorder.chain.note({"event": "hold_placed"})
+        await self.end()
+        self.assertEqual(self.seen(), ["hold_placed"])
+        newest = json.loads((self.place / "newest.json").read_bytes())
+        self.assertEqual(newest["number"], 3)
+        self.last = {}
+        await self.begin()
+        self.assertEqual(await self.starts(), ["first", "same"])
 
 
 class Storing(RecorderCase):

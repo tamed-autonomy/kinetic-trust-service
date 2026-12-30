@@ -41,6 +41,7 @@ from .common.rules import RULES
 from .common.sealed import create_secret, load_secret
 from .common.store import Store
 from .common.versions import SOFTWARE
+from .common.witness import Witness
 from .oracle.assessor import AssessmentRefused
 from .enforcement.commands import add_bypass_commands
 from .oracle.commands import add_commands
@@ -205,6 +206,14 @@ def _clock_reset(options):
     now = int(time.time())
     before = Store.lower_floor(options.program / "state.db", "clock", now, "retention")
     print(f"The latest time was {moment(before)}. It is now {moment(now)}.")
+
+
+def _witness_renew(options):
+    Witness.renew(options.program / "state.db")
+    print(
+        "The next start of the program makes a new witness. If newest.json or "
+        "changes.json is still there, put both away before."
+    )
 
 
 def _key_list(options):
@@ -375,6 +384,16 @@ def _parser():
         "--program", choices=sorted(_DATES), default="recorder", help="which one"
     )
     found.add_argument("date", help="today, such as 2027-01-15. Look at a calendar")
+
+    witness = subject("witness", "The second place that notices an old copy")
+    found = command(
+        witness,
+        "renew",
+        _witness_renew,
+        "Give up a witness that nobody can find any more. Do this only if the database "
+        "is the newest one, and while the program is stopped",
+    )
+    found.add_argument("program", type=Path, help="the program's directory")
 
     program = subject("program", "The programs that run")
     found = asking(program, "status", _program_status, "Show what needs attention")

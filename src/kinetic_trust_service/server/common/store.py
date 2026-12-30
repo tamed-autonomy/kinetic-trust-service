@@ -156,30 +156,35 @@ class Store:
         cls(path, owner=owner, upgrades=upgrades).close()
 
     @staticmethod
-    def lower_floor(path, name, value, *others):
-        """Set a number back, and return what it was. No program does this itself.
-
-        Those of the ``others`` that are ahead as well are set back with it.
-        """
+    @contextmanager
+    def alone(path):
+        """Lend a connection for one change to a file whose program does not run."""
         path = Path(path)
         check_private(path)
         held = _hold(path)
         try:
             with closing(_connect(path, "rw")) as db:
                 with _transaction(db, "BEGIN IMMEDIATE"):
-                    query = "SELECT value FROM floors WHERE name = ?"
-                    before = (db.execute(query, (name,)).fetchone() or (0,))[0]
-                    if before <= value:
-                        raise StoreRefused(f"{path}: {name} is not ahead")
-                    query = (
-                        "UPDATE floors SET value = ?1 WHERE name = ?2 AND value > ?1"
-                    )
-                    db.executemany(query, [(value, each) for each in (name, *others)])
-            return before
+                    yield db
         except sqlite3.Error as error:
             raise StoreRefused(f"{path}: {error}") from None
         finally:
             os.close(held)
+
+    @staticmethod
+    def lower_floor(path, name, value, *others):
+        """Set a number back, and return what it was. No program does this itself.
+
+        Those of the ``others`` that are ahead as well are set back with it.
+        """
+        with Store.alone(path) as db:
+            query = "SELECT value FROM floors WHERE name = ?"
+            before = (db.execute(query, (name,)).fetchone() or (0,))[0]
+            if before <= value:
+                raise StoreRefused(f"{path}: {name} is not ahead")
+            query = "UPDATE floors SET value = ?1 WHERE name = ?2 AND value > ?1"
+            db.executemany(query, [(value, each) for each in (name, *others)])
+        return before
 
     def _value(self, query):
         return self._db.execute(query).fetchone()[0]

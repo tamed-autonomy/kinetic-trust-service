@@ -15,6 +15,7 @@ from unittest.mock import patch
 from kinetic_trust_service.server.common.client import CallFailed
 from kinetic_trust_service.server.common.program import Program
 from kinetic_trust_service.server.common.web import Refusal, Response, Route
+from kinetic_trust_service.server.common.witness import WITNESS_TABLES
 from kinetic_trust_service.server.oracle.assessor import sign_order
 from kinetic_trust_service.server.recorder.app import Recorder
 from kinetic_trust_service.server.recorder.chain import CHAIN_TABLES
@@ -28,6 +29,8 @@ from .zone import AGENT, ASSESSOR, REPORT
 PROOFS = "/v1/trust-proofs"
 FACTS = "/v1/facts"
 STOP = "x-ktp-stop"
+# This one only takes stops.
+PEP_TABLES = (WITNESS_TABLES,)
 
 
 class WorkingCase(OracleCase):
@@ -37,7 +40,7 @@ class WorkingCase(OracleCase):
         super().setUp()
         self.others = {
             kind: self.zone.program(kind, upgrades=upgrades)
-            for kind, upgrades in (("recorder", (CHAIN_TABLES,)), ("pep", ()))
+            for kind, upgrades in (("recorder", (CHAIN_TABLES,)), ("pep", PEP_TABLES))
         }
         looking = patch(f"{MODULE}._LOOK_EVERY", 0.05)
         looking.start()
@@ -64,7 +67,7 @@ class WorkingCase(OracleCase):
             self.others["pep"],
             self.zone.directory,
             kind="pep",
-            upgrades=(),
+            upgrades=PEP_TABLES,
             ask=self.fail,
         )
         self.addCleanup(program.close)

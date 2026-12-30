@@ -62,10 +62,22 @@ def changed(path, value):
 
 
 class Content(unittest.TestCase):
+    def test_two_programs_with_one_witness(self):
+        """Each would take the files of the other for a mistake of its own."""
+        body = changed("programs.pep.witness", "/mnt/one")
+        for same in ("/mnt/one/", "//mnt/one", "/mnt/./one", "/MNT/One"):
+            body["programs"]["oracle"]["witness"] = same
+            with self.subTest(same=same):
+                with self.assertRaisesRegex(DeclarationRefused, "one witness"):
+                    check_declaration(body)
+        body["programs"]["oracle"]["witness"] = "/mnt/two"
+        check_declaration(body)
+
     def test_a_complete_body_is_accepted(self):
         check_declaration(BODY)
         check_declaration(changed("time_servers", []))
         check_declaration(changed("programs.pep.listen", "::1"))
+        check_declaration(changed("programs.pep.witness", "/mnt/other disk/pep"))
         for host in ("127.0.0.1", "x" * 63 + ".a-b.example", ".".join(["ab"] * 84)):
             check_declaration(changed("programs.pep.host", host))
 
@@ -97,6 +109,12 @@ class Content(unittest.TestCase):
             ("programs.pep.port", 8443),
             ("programs.pep.port", None),
             ("programs.pep.extra", 1),
+            ("programs.pep.witness", ""),
+            ("programs.pep.witness", 5),
+            ("programs.pep.witness", "witness"),
+            ("programs.pep.witness", "/mnt/../srv"),
+            ("programs.pep.witness", "/mnt/a\x00b"),
+            ("programs.pep.witness", "/" + "a" * 1024),
             ("programs", []),
             ("time_servers", None),
             ("time_servers", {}),

@@ -50,6 +50,7 @@ __all__ = [
 _FORMAT = "ktp-zone-declaration-v1"
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _SIGNATURE = re.compile(r"[0-9a-f]{128}")
+_PLACE = re.compile(r"/[^\x00-\x1f\x7f]{1,1000}")
 _PURPOSE = "zone-operator"
 # How many requests of one agent are recorded in a day, if the operator says nothing.
 # That is enough for a proof every five seconds. With 25 KiB for each decision, it can
@@ -88,7 +89,9 @@ RECORDS = {
 
 
 def _check_program(program, where):
-    check_object(program, where, "name", "listen", "host", "port")
+    check_object(
+        program, where, "name", "listen", "host", "port", optional=("witness",)
+    )
     check_text(program["name"], NAME, f"{where}.name")
     check_text(program["host"], HOST, f"{where}.host")
     check_number(program["port"], 65_535, f"{where}.port")
@@ -97,6 +100,10 @@ def _check_program(program, where):
         ipaddress.ip_address(str(program["listen"]))
     except ValueError:
         raise DeclarationRefused(f"{where}.listen: needs an IP address") from None
+    if "witness" in program:
+        check_text(program["witness"], _PLACE, f"{where}.witness")
+        if ".." in program["witness"].split("/"):
+            raise DeclarationRefused(f"{where}.witness: needs a path without ..")
 
 
 def _check_records(records):
@@ -147,6 +154,14 @@ def check_declaration(body):
     addresses = {(p["listen"], p["port"]) for p in body["programs"].values()}
     if len(addresses) != len(SERVERS):
         raise DeclarationRefused("programs: two of them have one address")
+    # Some disks do not tell large letters from small ones.
+    places = [
+        [part for part in p["witness"].casefold().split("/") if part not in ("", ".")]
+        for p in body["programs"].values()
+        if "witness" in p
+    ]
+    if any(places.count(place) > 1 for place in places):
+        raise DeclarationRefused("programs: two of them have one witness")
     if type(body["time_servers"]) is not list:
         raise DeclarationRefused("time_servers: needs a list, which can be empty")
     for server in body["time_servers"]:

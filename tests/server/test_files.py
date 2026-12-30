@@ -15,6 +15,7 @@ from kinetic_trust_service.server.common.files import (
     _sync,
     read_private,
     check_new,
+    check_place,
     read_public,
     write_private,
     write_public,
@@ -120,6 +121,27 @@ class Files(unittest.TestCase):
                 write_private(self.path, b"key", replace=replace)
             with self.subTest(replace=replace):
                 self.assertEqual(synced, [(False, replace), (True, True)])
+
+    def test_a_place_for_files(self):
+        """What is there is only for this user, and it is no other name of a place."""
+        self.home.chmod(0o700)
+        check_place(self.home)
+        for mode in (0o777, 0o1777, 0o770, 0o750, 0o701):
+            self.home.chmod(mode)
+            with self.assertRaisesRegex(FileRefused, "other users have access"):
+                check_place(self.home)
+        self.home.chmod(0o700)
+        with self.assertRaisesRegex(FileRefused, "No such file or directory"):
+            check_place(self.home / "missing")
+        write_private(self.path, b"a file")
+        other = self.home / "other"
+        other.symlink_to(self.home)
+        for path in (self.path, other):
+            with self.assertRaisesRegex(FileRefused, "this is no directory"):
+                check_place(path)
+        with patch(f"{MODULE}.os.geteuid", lambda: os.getuid() + 1):
+            with self.assertRaisesRegex(FileRefused, "belongs to another user"):
+                check_place(self.home)
 
     def test_macos_needs_more_than_an_ordinary_sync(self):
         """There, fsync leaves the data in the memory of the disk."""

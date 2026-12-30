@@ -260,6 +260,9 @@ class Chain:
         self._steady = steady
         self._broken = None
         self._behind = None
+        # Hears of each record of the recorder itself, with its position, in the
+        # transaction that stores it.
+        self.named = None
         # The last record that this round has checked, or None between two rounds.
         self._reached = None
         with store.read() as db:
@@ -324,7 +327,10 @@ class Chain:
     def add(self, db, content):
         """Record what the recorder itself does in the transaction ``db``."""
         record = new_record("system_event", at=self._now(), content=content)
-        return self._append(db, record, self.owner, None)
+        receipt = self._append(db, record, self.owner, None)
+        if self.named is not None:
+            self.named(db, receipt.position, record)
+        return receipt
 
     def note(self, content):
         with self._store.write() as db:
