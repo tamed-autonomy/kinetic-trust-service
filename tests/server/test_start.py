@@ -18,6 +18,7 @@ from kinetic_trust_service.server.admin import main as admin
 from kinetic_trust_service.server.common.files import write_private
 from kinetic_trust_service.server.common.program import Program
 from kinetic_trust_service.server.common.start import raise_file_limit
+from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.server.recorder.app import main
 
 from .zone import PASSPHRASE, Zone
@@ -168,9 +169,19 @@ class Running(Commands):
         path = self.home / "state.db"
         old = path.read_bytes()
 
+        def newest():
+            with Store.look(path) as db:
+                return db.execute("SELECT max(position) FROM chain").fetchone()[0]
+
         def start_once():
-            process = self.spawn()
+            before, process = newest(), self.spawn()
             self.assertEqual(self.wait_for(process).status_code, 200)
+            # It is well a moment before it has recorded its start.
+            for _ in range(400):
+                if newest() != before:
+                    break
+                time.sleep(0.05)
+            self.assertNotEqual(newest(), before)
             process.terminate()
             process.wait(20)
 
