@@ -121,6 +121,55 @@ class FromBefore(BreachCase):
         self.refused(409, text, order, body, by=OPERATOR)
 
 
+class FromTheFirstRepairs(FromBefore):
+    """A database with a repair from before harm could be raised more than once."""
+
+    UPGRADES = BreachCase.UPGRADES[:-1]
+
+    def know(self, put):
+        if len(self.UPGRADES) == len(BreachCase.UPGRADES):
+            return BreachCase.know(self, put)
+        with patch.object(BrokenRules, "_keep_definition"):
+            return BreachCase.know(self, put)
+
+    def test_an_older_breach_stays_open_and_can_only_be_entered_again(self):
+        """The class before tests that."""
+
+    def test_what_was_raised_stays_raised(self):
+        details = {"terminator": OWNER, "affected": [CUSTOMER], "reason": "x"}
+        facts = {
+            "parties": 1,
+            "harm": {"1": "declared"},
+            "raise": 0.15,
+            "route_followed": True,
+        }
+        with self.store.write() as db:
+            for name, raised_at in (("breach-1", self.now), ("breach-2", None)):
+                db.execute(
+                    """INSERT INTO breaches (breach_id, anchor, agent_id, lineage_id,
+                           entry_class, breached_at, entered_at, standing, body)
+                       VALUES (?, ?, ?, 'lineage-1', ?, ?, ?, 40.0, ?)""",
+                    (name, HASH[:-1] + name[-1], AGENT, ENTRY, self.now, self.now)
+                    + (json.dumps(details),),
+                )
+                anchor = HASH[:-2] + "f" + name[-1]
+                db.execute(
+                    """INSERT INTO reconciled (breach_id, record_id, repairer, facts,
+                           anchor, anchored_at, raised_at)
+                       VALUES (?, ?, 1, ?, ?, ?, ?)""",
+                    (name, name, json.dumps(facts), anchor, self.now, raised_at),
+                )
+        self.UPGRADES = BreachCase.UPGRADES
+        self.open()
+        with self.store.read() as db:
+            found = db.execute("SELECT breach_id, raised_at FROM harm_raised")
+            self.assertEqual(found.fetchall(), [("breach-1", self.now)])
+        self.assertEqual(self.knowledge.account()["tier"], "normal")
+        for each in self.knowledge.repairs.listed():
+            self.assertIsNone(each["rule"])
+            self.assertIsNotNone(each["closed"])
+
+
 class Ordering(RepairCase):
     def test_an_order_says_everything_that_people_sign_for(self):
         order = self.order()

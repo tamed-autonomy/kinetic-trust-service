@@ -18,24 +18,29 @@ from kinetic_trust_library.v3.ambient_ledger import (
 from ..common.documents import read_object
 from ..common.rules import digest
 
-__all__ = ["ACCOUNT_TABLES", "AWAY", "Account"]
+__all__ = ["ACCOUNT_TABLES", "AWAY", "Account", "counted"]
 
 AWAY = "seeking-without-attendance"
 # This package's choice. With fewer breaches, a single one that came from a repair says
 # little about the zone, and must not stop it.
 _FEWEST = 10
 
-_CHANGED = "UPDATE breach_changes SET number = number + 1"
+
+def counted(table):
+    """Return the triggers that count every change of a table as one of a breach."""
+    return tuple(
+        f"CREATE TRIGGER {table}_{act.lower()} AFTER {act} ON {table} "
+        "BEGIN UPDATE breach_changes SET number = number + 1; END"
+        for act in ("INSERT", "UPDATE", "DELETE")
+    )
+
+
 ACCOUNT_TABLES = (
     # Goes up with every change of a breach or of a repair.
     "CREATE TABLE breach_changes (number INTEGER NOT NULL)",
     "INSERT INTO breach_changes VALUES (0)",
-    *(
-        f"CREATE TRIGGER {table}_{act.lower()} AFTER {act} ON {table} "
-        f"BEGIN {_CHANGED}; END"
-        for table in ("breaches", "reconciled")
-        for act in ("INSERT", "UPDATE", "DELETE")
-    ),
+    *counted("breaches"),
+    *counted("reconciled"),
     # Every profile for the account, with the second from which it counted.
     """CREATE TABLE ambient_profiles (
         number INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -66,7 +71,12 @@ class _Row(NamedTuple):
     anchored_at: int | None
     repairer: int | None
     facts: str | None
-    raised_at: int | None
+    raised: str | None
+
+    def raised_at(self):
+        """Return in which seconds somebody said that harm remains."""
+        times = self.raised.split(",") if self.raised else ()
+        return tuple(sorted({int(time) // 1000 for time in times}))
 
     def breach(self):
         repair = self.record and LedgerRepair(
@@ -75,7 +85,7 @@ class _Row(NamedTuple):
             anchored_at=self.anchored_at // 1000,
             order=self.number,
             current_anchor_verified=True,
-            raised_at=self.raised_at and self.raised_at // 1000,
+            raised=self.raised_at(),
         )
         return LedgerBreach(
             lineage=self.lineage,
@@ -147,7 +157,9 @@ class Account:
             for row in db.execute(
                 """SELECT b.anchor, b.lineage_id, b.entry_class, b.entered_at,
                           b.rule, r.number, r.anchor, r.anchored_at, r.repairer,
-                          r.facts, r.raised_at
+                          r.facts, (SELECT group_concat(raised_at)
+                                    FROM harm_raised AS h
+                                    WHERE h.breach_id = r.breach_id)
                    FROM breaches AS b LEFT JOIN reconciled AS r
                        ON r.breach_id = b.breach_id AND r.anchor IS NOT NULL
                    ORDER BY b.number"""
@@ -173,7 +185,9 @@ class Account:
         KTP-REPAIR says what to measure and gives no formula. This one is ours.
         """
         entered = Counter(row.entry_class for row in rows if row.entered_at >= start)
-        raised = sum((row.raised_at or 0) >= start for row in rows)
+        raised = sum(
+            any(time * 1000 >= start for time in row.raised_at()) for row in rows
+        )
         broken = sum(row.rule is not None and row.entered_at >= start for row in rows)
         further = entered[AWAY] + raised + broken
         found = Fraction(further, max(_FEWEST, entered.total(), further))

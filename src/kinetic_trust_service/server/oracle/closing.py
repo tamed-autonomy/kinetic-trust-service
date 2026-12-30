@@ -11,13 +11,13 @@ from kinetic_trust_library.v3.repair import nonattendance_breach_lineages
 from ..common.documents import read_object
 from ..common.records import new_record, read_time, write_time
 from ..repair.statements import UNDECLARED, UNREPAIRABLE, agents_of, parties_of
-from .account import AWAY
+from .account import AWAY, counted
 from .agents import Agents
 from .breaches import parties_in, who_did
 from .costs import DECLARED, project
 from .entries import conflict
 
-__all__ = ["CLOSING_TABLES", "Closings"]
+__all__ = ["CLOSING_TABLES", "RAISE_TABLES", "Closings"]
 
 CLOSING_TABLES = (
     """CREATE TABLE reconciled (
@@ -32,6 +32,20 @@ CLOSING_TABLES = (
         raised_at INTEGER,
         forgotten INTEGER NOT NULL DEFAULT 0
     )""",
+)
+RAISE_TABLES = (
+    # When somebody said after a repair that harm remains. It does not say who.
+    """CREATE TABLE harm_raised (
+        number INTEGER PRIMARY KEY AUTOINCREMENT,
+        breach_id TEXT NOT NULL REFERENCES breaches (breach_id) ON DELETE CASCADE,
+        raised_at INTEGER NOT NULL
+    )""",
+    "CREATE INDEX harm_raised_breaches ON harm_raised (breach_id)",
+    """INSERT INTO harm_raised (breach_id, raised_at)
+       SELECT breach_id, raised_at FROM reconciled WHERE raised_at IS NOT NULL
+       ORDER BY number""",
+    "ALTER TABLE reconciled DROP COLUMN raised_at",
+    *counted("harm_raised"),
 )
 
 _DAY = 86_400_000
@@ -181,6 +195,8 @@ class Closings:
                 for person in order["affected"]
             },
             "raise": self._raise_for(breach) if unrepaired else None,
+            # Who says that harm remains, by the number that they have in "harm".
+            "remains": sorted(people.index(person) + 1 for person in unrepaired),
             "route_followed": signed["route_followed"],
         }
         said = {"acknowledged": acknowledged, "silent": silent, "signed": signed}
@@ -307,7 +323,8 @@ class Closings:
         return list(entered.values())
 
     def amend(self, db, breach, signed, *, by):
-        """Add what an affected party says after the reconciliation.
+        """Add what an affected party says after the reconciliation. Return whether the
+        breach costs the agent more than before.
 
         It counts as if they had said it then. It can make the breach more expensive,
         and never cheaper. KTP-REPAIR closes nothing to them, and nothing by them.
@@ -319,18 +336,26 @@ class Closings:
                 "The Flight Recorder has not confirmed the reconciliation yet. After "
                 "that it can be amended"
             )
-        facts, raised = read_object(raw.encode()), None
-        number = str(parties_in(breach).index(person) + 1)
-        facts["harm"][number] = _word(signed)
+        facts = read_object(raw.encode())
+        number = parties_in(breach).index(person) + 1
+        facts["harm"][str(number)] = _word(signed)
+        remains = set(facts.get("remains", ()))
+        dearer = signed["unrepaired"] and facts["raise"] is None
         if signed["unrepaired"]:
-            if facts["raise"] is None:
-                # A wrong clock can have dated the repair ahead of this.
-                raised = max(self._now(), anchored_at)
             facts["raise"] = max(facts["raise"] or 0, self._raise_for(breach))
+            if number not in remains:
+                db.execute(
+                    "INSERT INTO harm_raised (breach_id, raised_at) VALUES (?, ?)",
+                    # A wrong clock can have dated the repair ahead of this.
+                    (name, max(self._now(), anchored_at)),
+                )
+            remains.add(number)
+        else:
+            remains.discard(number)
+        facts["remains"] = sorted(remains)
         db.execute(
-            """UPDATE reconciled SET facts = ?, raised_at = coalesce(raised_at, ?)
-               WHERE breach_id = ?""",
-            (_written(facts), raised, name),
+            "UPDATE reconciled SET facts = ? WHERE breach_id = ?",
+            (_written(facts), name),
         )
         costs = {}
         if not breach["rule"]:
@@ -349,7 +374,7 @@ class Closings:
             residual_harm=signed["residual_harm"],
             unrepaired=signed["unrepaired"],
         )
-        return raised is not None and bool(costs)
+        return dearer and bool(costs)
 
     def confirmed(self, db, record_id, record_hash):
         """Hear that a record is in the chain. If it is a reconciliation, its breach is
@@ -385,7 +410,8 @@ class Closings:
         late = "SELECT breach_id FROM {} WHERE max({}, {}) > ?"
         queries = (
             late.format("breaches", *moments),
-            late.format("reconciled", "anchored_at", "coalesce(raised_at, 0)"),
+            late.format("reconciled", "anchored_at", "0"),
+            late.format("harm_raised", "raised_at", "0"),
         )
         with self._store.read() as db:
             names = {name for each in queries for (name,) in db.execute(each, (now,))}
@@ -394,7 +420,8 @@ class Closings:
         with self._store.write() as db:
             for table, columns in (
                 ("breaches", moments),
-                ("reconciled", ("anchored_at", "raised_at")),
+                ("reconciled", ("anchored_at",)),
+                ("harm_raised", ("raised_at",)),
             ):
                 for column in columns:
                     db.execute(

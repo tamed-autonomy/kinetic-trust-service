@@ -31,8 +31,9 @@ class WrongClockCase(ClosingCase):
     def times(self):
         """Return every time that the Oracle has stored for a breach."""
         with self.store.read() as db:
-            query = """SELECT b.breached_at, b.entered_at, r.anchored_at, r.raised_at
-                       FROM breaches AS b LEFT JOIN reconciled AS r USING (breach_id)"""
+            query = """SELECT b.breached_at, b.entered_at, r.anchored_at, h.raised_at
+                       FROM breaches AS b LEFT JOIN reconciled AS r USING (breach_id)
+                       LEFT JOIN harm_raised AS h USING (breach_id)"""
             return [time for row in db.execute(query) for time in row if time]
 
     def profiles(self):

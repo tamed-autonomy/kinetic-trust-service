@@ -86,6 +86,8 @@ class RuleCase(ClosingCase):
 class Recurring(RuleCase):
     def test_breaches_of_one_kind_break_the_rules(self):
         """KTP-REPAIR: at the recurrence that the zone declares."""
+        # Otherwise two lineages with no repair would be too much for this zone.
+        self.open(changed("repair/lineage_share", 0.25))
         self.recur(2)
         self.assertEqual(self.look(), [])
         self.enter(OTHER)

@@ -18,8 +18,8 @@ from .account import ACCOUNT_TABLES, Account
 from .agents import AGENT_TABLES, Agents
 from .assessments import ASSESSMENT_TABLES, Assessments
 from .breaches import BREACH_SHARES, BREACH_TABLES, Breaches
-from .broken_rules import BrokenRules
-from .closing import CLOSING_TABLES, Closings
+from .broken_rules import RULE_TABLES, BrokenRules
+from .closing import CLOSING_TABLES, RAISE_TABLES, Closings
 from .costs import wire_share, wire_standing
 from .entries import checked
 from .readings import Readings
@@ -27,7 +27,7 @@ from .repairs import Repairs
 from .soul import SOUL_TABLES, Soul
 from .tiers import TIERS, required_tier
 
-__all__ = ["KNOWLEDGE_TABLES", "RECONCILING_TABLES", "Knowledge"]
+__all__ = ["AMENDING_TABLES", "KNOWLEDGE_TABLES", "RECONCILING_TABLES", "Knowledge"]
 
 _LOG = logging.getLogger("kinetic_trust_service.server")
 # So many standings are kept. Then all of them are calculated again.
@@ -35,6 +35,7 @@ _REMEMBERED = 1000
 
 KNOWLEDGE_TABLES = AGENT_TABLES + SOUL_TABLES + BREACH_TABLES + ASSESSMENT_TABLES
 RECONCILING_TABLES = BREACH_SHARES + CLOSING_TABLES + ACCOUNT_TABLES
+AMENDING_TABLES = RULE_TABLES + RAISE_TABLES
 
 
 def _history(agent):

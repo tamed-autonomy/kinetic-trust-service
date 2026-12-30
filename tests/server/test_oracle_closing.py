@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from kinetic_trust_service.server.common.rules import digest
-from kinetic_trust_service.server.oracle import closing, costs
+from kinetic_trust_service.server.oracle import account, closing, costs
 from kinetic_trust_service.server.oracle.assessor import sign_order
 from kinetic_trust_service.server.oracle.costs import wire_standing
 from kinetic_trust_service.server.repair.review import (
@@ -624,6 +624,44 @@ class Amending(ClosingCase):
         self.say(self.placed, "harm", AUTHORITY)
         self.assertEqual(self.ceiling(), self.reduced(".4"))
         self.assertEqual(self.records()[-1]["content"]["delta"], 0.4)
+
+    def raised(self):
+        """Return in which seconds harm was raised, as Library hears of them."""
+        self.open()
+        name = "compose_ambient_ledger"
+        with patch.object(account, name, wraps=getattr(account, name)) as compose:
+            self.ambient()
+        (breach,) = compose.call_args.args[1]
+        return breach.repair.raised
+
+    def test_every_party_can_raise_the_harm(self):
+        """Who says the same again raises nothing, and none of them hides another."""
+        self.confirm()
+        self.assertEqual(self.raised(), ())
+        times = []
+        for party, unrepaired, raises in (
+            (CUSTOMER, False, False),
+            (CUSTOMER, True, True),
+            (CUSTOMER, True, False),
+            (AUTHORITY, True, True),
+            (CUSTOMER, True, False),
+            (AUTHORITY, False, False),
+            (AUTHORITY, True, True),
+        ):
+            self.now += 5000
+            self.say(self.placed, "harm", party, unrepaired=unrepaired)
+            times += [self.now // 1000] * raises
+            with self.subTest(party=party, unrepaired=unrepaired, times=len(times)):
+                self.assertEqual(self.raised(), tuple(times))
+
+    def test_harm_from_before_the_record_is_not_raised_again(self):
+        self.confirm()
+        self.knowledge.breaches.withdraw(self.breach, "Another one", by=OPERATOR)
+        self.breach = self.enter()
+        placed = self.close(harm=UNREPAIRED)
+        self.now += 5000
+        self.say(placed, "harm", AUTHORITY, unrepaired=True)
+        self.assertEqual(self.raised(), ())
 
     def test_the_same_harm_under_cheaper_rules_costs_as_much_as_before(self):
         self.confirm()
