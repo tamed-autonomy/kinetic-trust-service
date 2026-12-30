@@ -15,7 +15,7 @@ from ..common.documents import read_object
 from ..common.records import new_record
 from ..common.sources import Evidence, Sources
 from .account import ACCOUNT_TABLES, Account
-from .agents import AGENT_TABLES, Agents
+from .agents import AGENT_ENDS, AGENT_TABLES, Agents
 from .assessments import ASSESSMENT_TABLES, Assessments
 from .breaches import BREACH_SHARES, BREACH_TABLES, Breaches
 from .broken_rules import RULE_TABLES, BrokenRules
@@ -35,7 +35,7 @@ _REMEMBERED = 1000
 
 KNOWLEDGE_TABLES = AGENT_TABLES + SOUL_TABLES + BREACH_TABLES + ASSESSMENT_TABLES
 RECONCILING_TABLES = BREACH_SHARES + CLOSING_TABLES + ACCOUNT_TABLES
-AMENDING_TABLES = RULE_TABLES + RAISE_TABLES
+AMENDING_TABLES = RULE_TABLES + AGENT_ENDS + RAISE_TABLES
 
 
 def _history(agent):
@@ -85,6 +85,7 @@ class Knowledge:
             store,
             put=put,
             clock=clock,
+            breaches=self.breaches,
             agent_of=self.agents.find_then,
             tier=self._tier,
         )
@@ -208,11 +209,12 @@ class Knowledge:
         this about a person. It is None if Library refuses the account, for example
         because there is too much in it. Then it refuses every action as well.
         """
-        with self._store.read() as db:
-            owners, now = self.agents.owners(db), self._now()
-            ledger = self._account.ledger(db, now=now, owners=owners)
-        operation, sources = self._sources("agent:none", now=now, ledger=ledger)
+        now = self._now()
         try:
+            with self._store.read() as db:
+                owners = self.agents.owners(db)
+                ledger = self._account.ledger(db, now=now, owners=owners)
+            operation, sources = self._sources("agent:none", now=now, ledger=ledger)
             found = sources.ambient.evaluate(
                 actual_operation=operation, evaluated_at=now // 1000, clock_healthy=True
             )
@@ -270,7 +272,8 @@ class Knowledge:
             )
         if account["reproduction_too_high"]:
             found.append(
-                "too many breaches come from repairs, so every action is refused. "
+                "too many breaches come from repairs, or are broken rules, so every "
+                "action is refused. "
                 "Declare a higher rules.repair.criticality, or wait until they are older"
             )
         return found

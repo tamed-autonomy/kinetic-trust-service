@@ -146,6 +146,20 @@ class Draft(unittest.TestCase):
             ):
                 ZoneRules(body(changed(path, part, remove=False)))
 
+    def test_the_windows_together_begin_after_1970(self):
+        """Before that Library knows no time, and would refuse every account."""
+        year = 366 * 86_400
+        for windows, right in ((40, True), (41, False)):
+            rules = zone_rules()
+            rules["repair"].update(window_seconds=year, windows=windows)
+            with self.subTest(windows=windows):
+                if right:
+                    start, _ = ZoneRules(body(rules)).windows(1_700_000_000)[0]
+                    self.assertGreater(start, 0)
+                else:
+                    with self.assertRaisesRegex(DeclarationRefused, "than 40 years"):
+                        ZoneRules(body(rules))
+
     def test_the_rest_of_the_draft_works(self):
         rules = ZoneRules(body())
         core, score = compute(rules)

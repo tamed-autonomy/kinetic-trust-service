@@ -311,7 +311,7 @@ class Counting(RuleCase):
     """How many breaches a zone has, and how many it can repair."""
 
     AGENTS = [
-        f"agent:guarantor:7gen:optimized:000000{number}" for number in range(11, 14)
+        f"agent:guarantor:7gen:optimized:000000{number}" for number in range(11, 16)
     ]
 
     def lineages(self, number):
@@ -334,10 +334,18 @@ class Counting(RuleCase):
     def account(self):
         return self.knowledge.account()
 
+    def show(self, number):
+        """Let the zone show in one window that it can repair so many."""
+        for name in [self.enter() for _ in range(number)]:
+            self.close(name)
+        self.now += DAY
+
     @official(REPAIR, "BR22-stock-falls-only-on-record-index-falls-with-arrivals")
     def test_only_a_repair_makes_the_number_smaller(self):
         (case,) = cases_of(self)
-        names, stock, excess = [], [], []
+        wanted = case["expect"]
+        self.show(4)
+        names, stock, index, used, excess = [], [], [], [], []
         for window in case["given"]["windows"]:
             names += [
                 self.enter(agent) for agent in (AGENT, OTHER, AGENT)[: window["Z"]]
@@ -348,11 +356,34 @@ class Counting(RuleCase):
                 self.open()
             stock.append(self.account()["open"])
             excess.append(self.account()["excess"])
+            index.append(self.metrics().heard_index)
+            used.append(self.metrics().utilization)
             self.now += DAY
-        self.assertEqual(stock, case["expect"]["U"])
+        self.assertEqual(stock, wanted["U"])
+        for found, name in ((index, "B"), (used, "rho")):
+            with self.subTest(name):
+                self.assertEqual(found[0], wanted[name][0])
+                # Without a repair the capacity gets smaller here, and not in the case.
+                self.assertGreater(found[1], wanted[name][1])
+                # The window before still counts as long as nothing worse comes.
+                self.assertGreater(found[2], wanted[name][2])
+                self.assertEqual(found[3:], wanted[name][3:])
         # Nor does it pay what was too much when nothing comes any more.
         self.assertGreater(excess[1], 0)
         self.assertEqual(excess[:4], sorted(excess[:4]))
+
+    @official(REPAIR, "BR25-silent-veto-storm-arrival-unchanged")
+    def test_only_breaches_count(self):
+        """That a refusal is none shows below, with the running server."""
+        (case,) = cases_of(self)
+        self.show(4)
+        self.now += DAY
+        self.enter()
+        found, wanted = self.metrics(), case["expect"]
+        self.assertEqual(found.arrival, wanted["Z"])
+        self.assertEqual(found.open_stock, wanted["U"])
+        self.assertEqual(found.utilization, wanted["rho"])
+        self.assertEqual(found.heard_index, wanted["B"])
 
     @official(REPAIR, "BR27-crisis-landmark-stock-outruns-capacity")
     def test_more_come_than_go(self):
@@ -371,6 +402,7 @@ class Counting(RuleCase):
         self.assertEqual(found["index"], case["expect"]["B"])
         self.assertEqual(found["change_of_open"], 4)
         self.assertIs(found["beyond_capacity"], True)
+        self.assertEqual(found["tier"], "debt-growth")
 
     @official(REPAIR, "BR27b-above-one-stock-falls-on-interval-records")
     def test_repairs_without_a_rest_make_the_number_smaller_all_the_same(self):
@@ -417,45 +449,77 @@ class Counting(RuleCase):
     @official(REPAIR, "BR29-declared-capacity-not-demonstrated-revised-down")
     def test_what_the_zone_has_shown_counts(self):
         (case,) = cases_of(self)
-        # Then two lineages are enough for the arrival of three.
-        self.open(self.rules_with(windows=3, lineage_share=1))
+        given = case["given"]
+        share = given["profile"]["singleLineageArrivalShare"]
+        windows = given["profile"]["recoveryWindow"]
+        self.open(self.rules_with(windows=windows, lineage_share=share))
+        # So many are as much as one lineage can count for.
+        agents = self.lineages(round(given["window"]["Z"] / (2 * share)))
         names = []
-        for window in case["given"]["recoveryWindow"]:
-            names += [self.enter(agent) for agent in (AGENT, OTHER, AGENT)]
+        for window in given["recoveryWindow"]:
             while len(names) < window["U"] + window["R"]:
                 names.append(self.enter())
-            for name in [each for each in names if self.is_mine(each)][: window["R"]]:
+            for name in names[: window["R"]]:
                 self.close(name)
                 names.remove(name)
             self.assertEqual(self.account()["open"], window["U"])
             self.now += DAY
-        for agent in (AGENT, OTHER, AGENT):
+        for agent in agents:
             self.enter(agent)
         found, wanted = self.account(), case["expect"]
         self.assertEqual(found["capacity"], wanted["effectiveCapacity"])
+        self.assertEqual(self.metrics().arrival, given["window"]["Z"])
         self.assertEqual(self.metrics().utilization, wanted["rho"])
         self.assertEqual(found["tier"], wanted["tier"])
 
     @official(REPAIR, "BR33-crossing-back-below-threshold-is-not-recovery")
     def test_fewer_breaches_are_no_recovery(self):
-        self.open(self.rules_with(windows=3))
-        first, second = self.enter(), self.enter(OTHER)
-        self.close(first)
-        self.others_repair(second, harmed=AUTHORITY)
-        tier = self.account()["tier"]
-        self.assertEqual(tier, "reserve-gone")
-        (broken,) = self.look()
-        self.assertEqual(broken["rule"]["pattern"], "tier")
-        # No breach comes any more, and what was too much is not paid.
-        self.now += 2 * DAY
-        self.assertEqual(self.metrics().utilization, 0)
-        self.now += 9 * DAY
-        self.assertEqual(self.account()["tier"], tier)
-        self.close(self.enter())
-        self.now += 3 * DAY
-        self.assertEqual(self.account()["tier"], tier)
+        """Here more than half of the capacity is an excess by itself. So 0.75 takes the
+        place of 0.95, and 0.5 that of 0.85, which is still not normal. The window that
+        pays for the excess does not count yet, because it was still there in it."""
+        (case,) = cases_of(self)
+        given, wanted = case["given"], case["expect"]
+        profile, (first, *following) = given["profile"], given["windows"]
+        self.open(
+            self.rules_with(
+                windows=profile["recoveryWindow"],
+                lineage_share=profile["singleLineageArrivalShare"],
+                recovery={
+                    **zone_rules()["repair"]["recovery"],
+                    "margin": profile["recoveryMargin"],
+                    "open": profile["stockTarget"],
+                },
+            )
+        )
+        agents = self.lineages(6)
+        self.show(4)
+        left = [self.enter(agent) for agent in agents]
+        self.assertEqual(self.account()["tier"], given["tier"])
+        for name in left[:4]:
+            self.close(name)
+        left = left[4:]
         self.now += DAY
-        self.assertEqual(self.account()["tier"], "normal")
+
+        def window(come, still_open):
+            """Let breaches of so many lineages come, and so many be open at the end."""
+            left.extend(self.enter(agent) for agent in agents[:come])
+            while len(left) > still_open:
+                self.close(left.pop(0))
+            self.assertEqual(self.account()["open"], still_open)
+
+        window(3, first["U"])
+        self.assertGreater(self.account()["excess"], 0)
+        self.now += DAY
+        self.assertEqual(self.account()["tier"], wanted["tierAfterWindow1"])
+        for each in (following[0], *following):
+            self.assertEqual(self.account()["tier"], wanted["tierAfterWindow1"])
+            window(2, each["U"])
+            self.now += DAY
+        self.assertEqual(self.metrics().utilization, 0.5)
+        self.assertEqual(self.account()["excess"], following[-1]["bankedExcess"])
+        self.assertEqual(self.account()["tier"], wanted["tierAfterWindow4"])
+        broken = [found["rule"]["pattern"] for found in self.look()]
+        self.assertIs("tier" in broken, wanted["ruleRepairRecordProduced"])
 
     @official(REPAIR, "BR34-record-within-repairer-interval-not-demonstrated-capacity")
     def test_who_does_not_rest_shows_nothing(self):

@@ -554,11 +554,8 @@ class Repairs:
         found = []
         for breach in self.listed():
             name, repair = breach["breach_id"], breach["repair"]
-            if breach["rule"] and repair is None and breach["closed"] is None:
-                found.append(
-                    f"{breach['reason']}. Declare other rules, and then have that "
-                    f"verified: ktp-admin breach order {name}"
-                )
+            if breach["rule"] and breach["closed"] is None:
+                found.append(self._duty(breach))
             if repair is None or repair["verified"]:
                 continue
             if repair["absent"]:
@@ -572,6 +569,20 @@ class Repairs:
                 for person, agents in repair["declined_for"].items()
             ]
         return found
+
+    @staticmethod
+    def _duty(breach):
+        """Say what who made the rules still has to do."""
+        name, repair = breach["breach_id"], breach["repair"]
+        if repair is None:
+            return (
+                f"{breach['reason']}. Declare other rules, and then have that verified: "
+                f"ktp-admin breach order {name}"
+            )
+        return (
+            f"{breach['reason']}. The repair of these rules was ordered at "
+            f"{repair['issued_at']}, and is not finished: ktp-admin breach list"
+        )
 
     def _state(self, db, breach, order):
         statements = self._statements(db, order["order_id"])

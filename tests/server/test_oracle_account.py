@@ -339,6 +339,19 @@ class Showing(ClosingCase):
             (found,) = self.knowledge.warnings_of_breaches()
         self.assertIn(text, found)
 
+    def test_an_account_that_nobody_can_add_up_ends_no_program(self):
+        """The Oracle looks at it every few seconds, and stops with a job that fails."""
+        module = "kinetic_trust_service.server.oracle.account"
+        self.enter()
+        with patch(
+            f"{module}.compose_ambient_ledger", side_effect=ValidationError("too large")
+        ):
+            self.assertIsNone(self.knowledge.account())
+            for job in self.knowledge.jobs:
+                job()
+            with self.assertRaises(ValidationError):
+                self.evidence()
+
     def test_warnings_name_only_what_somebody_has_to_do(self):
         text = "an open breach stops the whole zone"
         self.assertEqual(self.knowledge.warnings_of_breaches(), [text])

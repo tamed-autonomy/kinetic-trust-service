@@ -19,7 +19,7 @@ from ..common.refusal import Refusal
 from ..common.sources import lineage_of
 from .entries import bad, checked, unknown_agent
 
-__all__ = ["AGENT_TABLES", "AGENT_VERSIONS", "Agents", "draft"]
+__all__ = ["AGENT_ENDS", "AGENT_TABLES", "AGENT_VERSIONS", "Agents", "draft"]
 
 AGENT_TABLES = (
     """CREATE TABLE agents (
@@ -42,8 +42,11 @@ AGENT_TABLES = (
 # ones, with its own first moment. Without a value nothing has changed.
 AGENT_VERSIONS = ("ALTER TABLE agents ADD COLUMN since INTEGER",)
 
-_KEEP = """INSERT OR REPLACE INTO former_agents
-           SELECT agent_id, coalesce(since, registered_at), body FROM agents
+# Until when a former registration counted. Without a value nobody knows.
+AGENT_ENDS = ("ALTER TABLE former_agents ADD COLUMN until INTEGER",)
+
+_KEEP = """INSERT OR REPLACE INTO former_agents (agent_id, registered_at, body, until)
+           SELECT agent_id, coalesce(since, registered_at), body, ? FROM agents
            WHERE agent_id = ?"""
 
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -187,6 +190,22 @@ class Agents:
         return found and read_object(found[0].encode())
 
     @staticmethod
+    def during(db, start, end):
+        """Return the name, the owner and the lineage of each agent that was registered
+        at some moment from ``start`` to before ``end``, and one such moment."""
+        members = """agent_id, json_extract(body, '$.metadata.owner'),
+                     json_extract(body, '$.lineage_id')"""
+        return db.execute(
+            f"""SELECT {members}, max(coalesce(since, registered_at), :start) FROM agents
+                WHERE coalesce(since, registered_at) < :end
+                UNION ALL
+                SELECT {members}, max(registered_at, :start) FROM former_agents
+                WHERE registered_at < :end AND until > :start
+                ORDER BY 1, 4""",
+            {"start": start, "end": end},
+        ).fetchall()
+
+    @staticmethod
     def owners(db):
         """Return everybody who answers for an agent."""
         return {owner for (owner,) in db.execute("SELECT DISTINCT owner FROM agents")}
@@ -288,7 +307,7 @@ class Agents:
             with checked():
                 for name in changes:
                     _CHANGING[name](after[name])
-            db.execute(_KEEP, (agent,))
+            db.execute(_KEEP, (self._now(), agent))
             db.execute(
                 "UPDATE agents SET body = ?, owner = ?, since = ? WHERE agent_id = ?",
                 (
@@ -307,7 +326,7 @@ class Agents:
         with self._store.write() as db:
             if self.find(db, agent) is None:
                 raise unknown_agent()
-            db.execute(_KEEP, (agent,))
+            db.execute(_KEEP, (self._now(), agent))
             db.execute("DELETE FROM agents WHERE agent_id = ?", (agent,))
             self._ended(db, agent)
             self._tell(db, agent)

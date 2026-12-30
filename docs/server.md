@@ -686,7 +686,7 @@ length since 1970, so with the draft at midnight UTC:
 |---|---|---|
 | `route` | Where a breach is reconciled, for example a web address. Whoever was harmed has to find it. | empty |
 | `window_seconds` | How long one window is | a day |
-| `windows` | How many windows count together, 60 at most | 7 |
+| `windows` | How many windows count together: 60 at most, and no more than 40 years | 7 |
 | `capacity` | How many breaches the zone can repair in one window | 4 |
 | `criticality` | How bad a breach is here: the zone wants to be able to repair this many times what comes | 2 |
 | `lineage_share` | How much of the capacity the breaches of one lineage can use up | 0.5 |
@@ -736,17 +736,34 @@ them. The Oracle enters that without being asked, as a breach of the zone of the
 `broken-rule`:
 
 - with the third breach of one class in the time that counts, if `recurrence` is 3
-- when the zone gets into a tier, or into a higher one, unless the rules are already
-  broken by a tier
+- when the zone gets into a tier, or into a higher one, unless a tier has broken the same
+  rules already
 
-This stops no agent, and of the account above it counts only in the reproduction. The status page
-warns until it is repaired. That takes other rules, and [a repair](#the-repair-of-a-breach)
-with these differences:
+It keeps which breaches led to this. Each breach belongs to the rules under which it
+happened, whatever you declare later. So a new breach under rules that are broken already
+belongs to that, and the same breaches do not break the next rules as well. Only a tier
+that rises after a change counts against the new rules, with all breaches behind it.
 
-1. Repair at least one of the breaches that led to it. The order names those repairs,
-   because KTP-REPAIR wants a change of the rules to say what it comes from.
+A breach of the rules lowers the standing of no agent. But it counts in the
+[reproduction](#what-breaches-mean-for-the-whole-zone), and **too many of them stop every
+agent of the zone**. With the draft, a quarter of at least ten breaches is too much, so
+the third such case is. With a `criticality` near 1 a single one can be enough. A higher
+`criticality` ends that at once: it says that this zone needs more reserve, and is another
+rule at the same time.
+
+Nobody can withdraw a breach of the rules while the breaches that led to it still stand.
+If some of those never happened, withdraw them first. That the pattern is over, or the
+tier, repairs nothing.
+
+The status page warns until the rules are repaired. That takes other rules, and
+[a repair](#the-repair-of-a-breach) with these differences:
+
+1. Repair at least one of the breaches that led to it. The order names those repairs, the
+   newest 1,000 at most, because KTP-REPAIR wants a change of the rules to say what it
+   comes from.
 2. Declare other rules, and restart the programs. A higher `version` alone is no other
-   rule. As with every change of the rules, all agents need new readiness tests.
+   rule, and neither are rules that are broken in the same way themselves. As with every
+   change of the rules, all agents need new readiness tests.
 3. Say in the order what you have changed, and why it helps:
 
    ```bash
@@ -757,16 +774,19 @@ with these differences:
 
 4. You answer for the rules. So your own key belongs in `people` too, and its `person` is
    the name of the zone. Make it with `ktp-repair key … --person zone:example`.
-5. The rules bind the agents of the zone, and those that broke them before. So all of
-   their owners are asked, and nobody else. As with every agent that was harmed, **an
-   owner who does not answer commits a breach**, once the verifier confirms that the
-   route was followed.
+5. Everybody is asked whom the broken rules bound: the owner of each agent that was
+   registered at some time between the breach of the rules and their change, or whose
+   breach led to it. It does not matter if that agent is gone since, or has another owner.
+   Who came only after the change is not asked. As with every agent that was harmed, **an
+   owner who does not answer commits a breach**, once the verifier confirms that the route
+   was followed. That is a breach of the lineage for which they answered at that time.
 
-Nobody loses standing with it. The breaches from before the change do not count again,
-unless you go back to the old rules. If the rules change once more before the
-verifier has signed, you need another order. This version cannot repair rules that bind
-the agents of more than 100 people. There is also no contingency and no emergency of
-KTP-REPAIR, which a zone could declare in a crisis.
+The order names one agent for each owner and lineage, and not all of them. Nobody loses
+standing with it. The breaches from before the change do not count again, unless you go
+back to the old rules. If the rules change once more before the verifier has signed, you
+need another order. This version cannot repair rules that bound the agents of more than
+100 people, or so many lineages that their names need more than 256 KiB. There is also no
+contingency and no emergency of KTP-REPAIR, which a zone could declare in a crisis.
 
 ### The repair of a breach
 

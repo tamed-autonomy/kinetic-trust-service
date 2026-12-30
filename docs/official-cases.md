@@ -270,23 +270,32 @@ breaches of a case where it gives them.
   Who answers for an affected agent has to come, or their own lineage has a breach.
 - `BR22-stock-falls-only-on-record-index-falls-with-arrivals`, `BR27b-above-one-stock-falls-on-interval-records`:
   Only repairs make the number of open breaches smaller, also those that prove no
-  capacity.
+  capacity. The numbers of the first case are those of a zone that keeps its capacity
+  without any repair. Here it gets smaller, so from the second window on the index is
+  higher than there.
 - `BR27-crisis-landmark-stock-outruns-capacity`:
-  Where twice as many breaches come as the zone can repair, it is in a crisis.
+  Where twice as many breaches come as the zone can repair, its debt grows. It is a crisis
+  only if that goes on in every window that counts.
 - `BR28-one-lineage-barrage-capped-in-arrival`:
   One lineage cannot drive the whole zone with many breaches.
 - `BR29-declared-capacity-not-demonstrated-revised-down`, `BR34-record-within-repairer-interval-not-demonstrated-capacity`:
   What the zone has shown counts, and not what it declares. Repairs of somebody who has
   not rested show nothing.
 - `BR33-crossing-back-below-threshold-is-not-recovery`:
-  Fewer breaches alone end no tier.
+  Fewer breaches alone end no tier. The case has windows with 0.95 and 0.85 of the
+  capacity. The test has 0.75 and 0.5, because breaches are whole here, and more than half
+  would be an excess again. It also needs one window more: the one that pays for the
+  excess does not count yet.
 - `BR26-declared-criticality-invalid-against-measured-reproduction`:
   If repairs cause more breaches than the declared criticality allows, nothing goes on.
 - `BR08-theater-delta-zero-on-hard-entry`, `BR23-repair-capacity-undeclared`, `BR41-profile-declares-zone-act-as-entry`:
   No program starts with a breach that costs nothing, without a capacity, or with a class
   of breaches that is an act of the zone.
 - `BR25-silent-veto-storm-arrival-unchanged`:
-  Refusals are no breaches, however many there are. This one runs against the server.
+  Refusals are no breaches, however many there are. The test sends 20 of them to the
+  running server, and not 10,000. They come before the breach of the case, because with an
+  open one no agent of this zone gets as far as such a refusal. The numbers of the case
+  are compared without the programs.
 
 ### Not run
 

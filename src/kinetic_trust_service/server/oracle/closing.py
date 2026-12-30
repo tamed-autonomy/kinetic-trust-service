@@ -282,19 +282,11 @@ class Closings:
         Library accepts no repair with somebody ``silent`` without the route.
         """
         now, entered = self._now(), {}
-        # The duty is that of who answered for an agent at the time of the breach. Rules
-        # can also bind one that came later.
-        moment = (
-            order["issued_at"] * 1000
-            if breach["rule"]
-            else read_time(breach["breached_at"])
-        )
         for person in silent:
             if person == order["seeker"]:
                 # They were there, because they acknowledged the breach.
                 continue
-            for name in agents_of(order["affected"], person):
-                agent = self._agent_of(db, name, moment)
+            for agent in self._asked_of(db, breach, order, person):
                 (lineage,) = nonattendance_breach_lineages(
                     seeking_lineage=breach["lineage_id"],
                     seeker_attended=True,
@@ -312,7 +304,7 @@ class Closings:
                     entered_at=now,
                     affected=[order["seeker"]],
                     parties={order["seeker"]: [order["seeker"]]},
-                    reason=f"Nobody took part for {name} in the repair of "
+                    reason=f"Nobody took part for {agent['agent_id']} in the repair of "
                     f"{breach['breach_id']}",
                     by=by,
                 )
@@ -321,6 +313,26 @@ class Closings:
                     (entered[lineage], order["order_id"]),
                 )
         return list(entered.values())
+
+    def _asked_of(self, db, breach, order, person):
+        """Return each agent for which somebody has to take part, as it was registered
+        when that became their duty."""
+        names = agents_of(order["affected"], person)
+        if not breach["rule"]:
+            at = read_time(breach["breached_at"])
+            return [self._agent_of(db, name, at) for name in names]
+        # The agent can have another owner and another lineage by now.
+        found = [
+            self._agent_of(db, name, at)
+            for (owner, _), (name, at) in sorted(self._broken.bound(db, breach).items())
+            if owner == person and name in names
+        ]
+        if {agent["agent_id"] for agent in found} != set(names):
+            raise conflict(
+                "Not everybody whom the order names was bound by these rules, because a "
+                "breach has been withdrawn since. A new one has to replace it"
+            )
+        return found
 
     def amend(self, db, breach, signed, *, by):
         """Add what an affected party says after the reconciliation. Return whether the
@@ -412,6 +424,7 @@ class Closings:
             late.format("breaches", *moments),
             late.format("reconciled", "anchored_at", "0"),
             late.format("harm_raised", "raised_at", "0"),
+            late.format("reconciled", "json_extract(facts, '$.since')", "0"),
         )
         with self._store.read() as db:
             names = {name for each in queries for (name,) in db.execute(each, (now,))}
@@ -427,6 +440,11 @@ class Closings:
                     db.execute(
                         f"UPDATE {table} SET {column} = ?1 WHERE {column} > ?1", (now,)
                     )
+            db.execute(
+                """UPDATE reconciled SET facts = json_set(facts, '$.since', ?1)
+                   WHERE json_extract(facts, '$.since') > ?1""",
+                (now,),
+            )
             content = {"event": "times_corrected", "breaches": sorted(names)}
             self._put(db, new_record("system_event", at=now, content=content))
 

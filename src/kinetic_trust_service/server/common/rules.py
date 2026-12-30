@@ -55,6 +55,8 @@ _FACTORS = (
 _CLASSES = ("sponsored", "independent", "guarantor")
 _DAY = 86_400
 _YEAR = 366 * _DAY
+# Clocks count from 1970.
+_LONGEST_ACCOUNT = 40 * _YEAR
 _LARGEST = 2**53 - 1
 
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -417,6 +419,11 @@ def _check_repair(repair):
     check_number(repair["window_seconds"], _YEAR, f"{where}.window_seconds", lowest=60)
     # Library takes an account up to a certain size, and each window needs its part.
     check_number(repair["windows"], 60, f"{where}.windows")
+    if repair["windows"] * repair["window_seconds"] > _LONGEST_ACCOUNT:
+        raise DeclarationRefused(
+            f"{where}.windows: together they are longer than 40 years, and would begin "
+            "before the first moment that a clock here can show"
+        )
     check_number(repair["capacity"], 1_000_000, f"{where}.capacity")
     check_number(repair["rest_seconds"], _YEAR, f"{where}.rest_seconds", lowest=0)
     check_amount(repair["criticality"], 1000, f"{where}.criticality", lowest=1)

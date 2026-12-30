@@ -86,7 +86,8 @@ def _details(raw):
 
 class Breaches:
     """``agent_of`` finds the registration of an agent at a moment, and
-    ``standing_of`` the standing that follows from it."""
+    ``standing_of`` the standing that follows from it. ``added`` hear the name of each
+    new breach, and ``leaving`` can refuse that somebody takes one back."""
 
     def __init__(self, rules, store, *, put, now, agent_of, standing_of):
         self._rules = rules
@@ -95,6 +96,7 @@ class Breaches:
         self._now = now
         self._agent_of = agent_of
         self._standing_of = standing_of
+        self.added, self.leaving = [], []
         self._keep_shares()
 
     def _keep_shares(self):
@@ -241,6 +243,8 @@ class Breaches:
             ),
         )
         self._put(db, record)
+        for hear in self.added:
+            hear(db, name)
         return name
 
     def confirmed(self, db, record_id, record_hash):
@@ -281,18 +285,18 @@ class Breaches:
         with checked():
             check_text(reason, WORDS, "reason")
         with self._store.write() as db:
-            query = """SELECT iif(rule IS NULL, agent_id, NULL) FROM breaches
-                       WHERE breach_id = ?"""
-            found = db.execute(query, (name,)).fetchone()
-            if found is None:
+            found = self.all(db, name) if type(name) is str else None
+            if not found:
                 raise unknown("breach")
+            for check in self.leaving:
+                check(db, found[0])
             db.execute("DELETE FROM breaches WHERE breach_id = ?", (name,))
             self._put(
                 db,
                 new_record(
                     "system_event",
                     at=self._now(),
-                    agent_id=found[0],
+                    agent_id=who_did(found[0]),
                     reason=reason,
                     content={"event": "breach_withdrawn", "by": by, "breach_id": name},
                 ),
