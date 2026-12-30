@@ -192,7 +192,7 @@ def _print_account(account):
         return
     print(f"The zone is in this tier of KTP-REPAIR: {account['tier']}.")
     print(
-        f"The zone has {account['open']} to repair. Change in this window: "
+        f"The zone has {account['open']} to repair. Change in one window: "
         f"{account['change_of_open']:+}. Its capacity: {account['capacity']}."
     )
     index = "unknown" if account["index"] is None else account["index"]

@@ -70,7 +70,7 @@ own store of reports. The [server guide][server] has the details and the limits.
 | Name the checks that were not installed | `checks_not_installed` in each record |
 | Keep the newest record digest elsewhere | In part: each sender keeps its newest receipt and names it with the next record. There are no anchors in another system. |
 | Retain, query and erase records | As declared, with holds |
-| Breaches and their repair | An operator enters one, and orders its repair. Everybody signs on a computer of their own, and a verifier checks it. The record in the Flight Recorder closes the breach. Nobody checks what a verifier says about their independence, except that they are no party and not the Oracle. The operator publishes the reproduction. |
+| Breaches and their repair | An operator enters one, and orders its repair. Everybody signs on a computer of their own, and a verifier checks it. The record in the Flight Recorder closes the breach. The Oracle follows the tier of the zone, and enters by itself that the rules are broken if breaches recur. Nobody checks what a verifier says about their independence, except that they are no party and not the Oracle. The operator publishes the reproduction. |
 
 **It does none of the rest**: people as requesters, statements of supervisors, sponsors
 and their bonds, signed histories, encrypted evidence archives, review routes,

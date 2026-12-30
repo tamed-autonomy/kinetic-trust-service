@@ -3,6 +3,7 @@
 import asyncio
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -22,9 +23,10 @@ def load_example():
 
 
 class Example(unittest.TestCase):
-    def test_from_an_empty_directory_to_a_checked_record(self):
+    def says(self, name, *texts):
+        """Run an example. It has to say all of this, in this order."""
         done = subprocess.run(
-            [sys.executable, ROOT / "examples" / "one_report.py"],
+            [sys.executable, ROOT / "examples" / name],
             env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
             capture_output=True,
             text=True,
@@ -32,7 +34,15 @@ class Example(unittest.TestCase):
         )
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(done.stderr, "")
-        for text in (
+        left = done.stdout
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertRegex(left, text)
+            left = left[re.search(text, left).end() :]
+
+    def test_from_an_empty_directory_to_a_checked_record(self):
+        self.says(
+            "one_report.py",
             r"request-[0-9a-f-]+ was done, by the decision dr-",
             r"the enforcement point refuses: SOVEREIGNTY_CONSTRAINT|"
             r"the Oracle refuses: AUTHZ_SOUL_VETO",
@@ -40,9 +50,23 @@ class Example(unittest.TestCase):
             r"signatures_checked: [12]\n",
             r"verified: True",
             r"Everything is stopped",
-        ):
-            with self.subTest(text=text):
-                self.assertRegex(done.stdout, text)
+        )
+
+    def test_from_a_breach_to_the_next_report(self):
+        self.says(
+            "one_repair.py",
+            r"request-[0-9a-f-]+ was done, by the decision dr-",
+            r"Entered breach-",
+            r"the Oracle refuses: POLICY_VIOLATION: A breach of this agent is not",
+            r"Entered: seek, by Team",
+            r"Entered: acknowledge, by Team",
+            r"Entered: harm, by Customer",
+            r"Entered: verify, by Example Audit",
+            r"closed at \S+: the standing is at most 27\.",
+            r"the Oracle refuses: POLICY_VIOLATION: This action needs a readiness test",
+            r"request-[0-9a-f-]+ was done, by the decision dr-",
+            r"Everything is stopped",
+        )
 
     def act(self, *results):
         """Act while the commands have these results. Return how often it asked."""

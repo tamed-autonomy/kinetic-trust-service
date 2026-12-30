@@ -255,7 +255,7 @@ class Knowledge:
         if account["beyond_capacity"]:
             found.append(
                 "breaches come faster than this zone has shown that it can repair. "
-                f"Change of the open ones in this window: {account['change_of_open']:+}"
+                f"Change of the open ones in one window: {account['change_of_open']:+}"
             )
         if account["tier"] != "normal":
             found.append(

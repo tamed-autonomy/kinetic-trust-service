@@ -652,7 +652,10 @@ KTP-REPAIR lets a zone act only as long as it can repair what happens in it. `kt
 breach list` shows the open breaches, and `--all` the closed ones as well. Above them it
 shows the account of the zone, which never names a person:
 
-- how many breaches there are to repair, and how that has changed in this window
+- the [tier](#the-tiers-of-a-zone-that-does-not-keep-up) of the zone
+- how many breaches there are to repair, and how that has changed in one window. That is
+  the running one or the one before it, whichever had more breaches for what the zone can
+  repair.
 - the capacity: how many the zone can repair in one window. That is
   `rules.repair.capacity`, or less if the zone had open breaches and repaired fewer. With
   an open breach and no repair it is 0, and the whole zone stops. What the same person
@@ -665,15 +668,102 @@ shows the account of the zone, which never names a person:
   declaration does not remove it either. But each window counts by the rules that hold
   when it ends. So a new `criticality` also counts for the breaches of the same window.
 - the reproduction: how many breaches come from repairs. That is each
-  `seeking-without-attendance`, and each time that somebody says later that a repaired
-  harm remains, divided by all breaches of that time. KTP-REPAIR has no formula for it,
-  so this one is ours. We divide by at least ten, so that one such case does not stop a
-  zone with few breaches. With more than `rules.repair.criticality` permits, no agent can
-  act. With the draft that is a quarter.
+  `seeking-without-attendance`, each repair after which somebody says that harm remains,
+  and each time that [the rules were broken](#rules-that-are-broken), divided by all
+  breaches of that time. KTP-REPAIR has no formula for it, so this one is ours. We divide
+  by at least ten, so that one such case does not stop a zone with few breaches. With more
+  than `rules.repair.criticality` permits, no agent can act. With the draft that is a
+  quarter.
 
 The status page warns when more breaches come than the zone can repair, and tells how
 the number of open ones has changed. KTP-REPAIR asks you to publish the reproduction. No
 program does that for you.
+
+This is what you declare for it in `rules.repair`. A window ends at a multiple of its
+length since 1970, so with the draft at midnight UTC:
+
+| Member | Content | Draft |
+|---|---|---|
+| `route` | Where a breach is reconciled, for example a web address. Whoever was harmed has to find it. | empty |
+| `window_seconds` | How long one window is | a day |
+| `windows` | How many windows count together, 60 at most | 7 |
+| `capacity` | How many breaches the zone can repair in one window | 4 |
+| `criticality` | How bad a breach is here: the zone wants to be able to repair this many times what comes | 2 |
+| `lineage_share` | How much of the capacity the breaches of one lineage can use up | 0.5 |
+| `rest_seconds` | How long one person rests after a repair before the next one shows a capacity | 0 |
+| `recurrence` | How many breaches of one class [break the rules](#rules-that-are-broken) | 3 |
+| `recovery` | When a zone has recovered from a tier. See below. | |
+| `classes` | For each class of breaches what it costs. See [below](#what-a-repaired-breach-costs). | |
+
+#### The tiers of a zone that does not keep up
+
+KTP-REPAIR has three of them. They compare the breaches that come in one window with the
+capacity, where one lineage counts for at most its `lineage_share`:
+
+| Tier | It begins with |
+|---|---|
+| `reserve-gone` | more than the capacity divided by `criticality`. With the draft that is half of it. |
+| `debt-growth` | more than the capacity |
+| `crisis` | twice the capacity or more, in each of the last `windows` windows |
+
+**Fewer breaches alone end no tier.** The zone has to recover, and shows that over
+`windows` whole windows, a week in the draft. `rules.repair.recovery` says what each of
+them has to show:
+
+| Member | Content | Draft |
+|---|---|---|
+| `margin` | The breaches are below what begins the tier by this part of the capacity | 0.1 |
+| `open` | At most this many breaches are open at its end | 0 |
+| `raised` | Fewer repairs than this were amended in it, because harm remained | 1 |
+| `away` | Fewer breaches than this were a `seeking-without-attendance` | 1 |
+
+There may also be no excess left. So a tier begins at once, and ends at the end of a
+window. New rules end none.
+
+A zone that has repaired nothing yet has a capacity of 0. **With the draft, open breaches
+of two lineages are then enough for `reserve-gone`**, and those of three for
+`debt-growth`. KTP-REPAIR has no number for such a zone, so this is a choice of Library.
+
+A tier forbids no agent anything. The breaches do that already. But it breaks the rules.
+
+#### Rules that are broken
+
+For KTP-REPAIR, rules under which breaches recur are a breach themselves, of whoever made
+them. The Oracle enters that without being asked, as a breach of the zone of the class
+`broken-rule`:
+
+- with the third breach of one class in the time that counts, if `recurrence` is 3
+- when the zone gets into a tier, or into a higher one, unless the rules are already
+  broken by a tier
+
+This stops no agent, and of the account above it counts only in the reproduction. The status page
+warns until it is repaired. That takes other rules, and [a repair](#the-repair-of-a-breach)
+with these differences:
+
+1. Repair at least one of the breaches that led to it. The order names those repairs,
+   because KTP-REPAIR wants a change of the rules to say what it comes from.
+2. Declare other rules, and restart the programs. A higher `version` alone is no other
+   rule. As with every change of the rules, all agents need new readiness tests.
+3. Say in the order what you have changed, and why it helps:
+
+   ```bash
+   ktp-admin breach order /srv/ktp/zone --as ~/ktp-operator BREACH_ID \
+     --verifier 'Example Audit Ltd' --out order.json \
+     --amendment 'An agent may write one report a day, and not every minute'
+   ```
+
+4. You answer for the rules. So your own key belongs in `people` too, and its `person` is
+   the name of the zone. Make it with `ktp-repair key … --person zone:example`.
+5. The rules bind the agents of the zone, and those that broke them before. So all of
+   their owners are asked, and nobody else. As with every agent that was harmed, **an
+   owner who does not answer commits a breach**, once the verifier confirms that the
+   route was followed.
+
+Nobody loses standing with it. The breaches from before the change do not count again,
+unless you go back to the old rules. If the rules change once more before the
+verifier has signed, you need another order. This version cannot repair rules that bind
+the agents of more than 100 people. There is also no contingency and no emergency of
+KTP-REPAIR, which a zone could declare in a crisis.
 
 ### The repair of a breach
 
@@ -1130,15 +1220,20 @@ async with Agent(identity, declaration) as agent:
   `Refused` can come before the old request arrives. After a `Refused`, take a new one,
   because the old one can be used up.
 
-**Try it.** This sets up a whole zone in a temporary directory, with the commands of
-this guide and the real programs. An agent writes one report, a framework forbids the
-next one, and an auditor checks the records:
+**Try it.** These set up a whole zone in a temporary directory, with the commands of
+this guide and the real programs. In the first one an agent writes a report, a framework
+forbids the next one, and an auditor checks the records. In the second one an agent has
+broken the rules, and can write again after the repair:
 
 ```bash
 PYTHONPATH=src python examples/one_report.py
 ```
 
-It is no example of a safe zone. One person plays every role, and the history of the
+```bash
+PYTHONPATH=src python examples/one_repair.py
+```
+
+They are no example of a safe zone. One person plays every role, and the history of the
 agent and what the sensors see are invented.
 
 ## Revoke and renew certificates

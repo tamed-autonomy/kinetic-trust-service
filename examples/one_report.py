@@ -133,8 +133,13 @@ class Example:
         rules["assessors"] = json.loads(printed.partition("\n")[2])
         rules["actions"][WRITE]["affected_outside"] = []
         rules["actions"][WRITE]["assessment"]["specification"] = DIGEST
+        draft["people"] = await self.people()
         file = self.write("declaration.json", draft)
         await self.admin("declaration", "sign", self.zone, file)
+
+    async def people(self):
+        """Return the keys of those who repair breaches. This example has none."""
+        return {}
 
     def write(self, name, value):
         path = self.home / name
@@ -238,8 +243,11 @@ class Example:
             *("--until", day, "--reason", "This example asked itself", *more),
         )
 
-    async def assess(self):
-        order, signed = self.home / "order.json", self.home / "signed.json"
+    async def assess(self, name="test"):
+        """Let the assessor test the agent. ``name`` is that of new files."""
+        order, signed = (
+            self.home / f"{name}-{part}.json" for part in ("order", "done")
+        )
         result = self.home / "result.txt"
         result.write_text("This example tested nothing.")
         await self.ask(
@@ -346,10 +354,10 @@ class Example:
             await process.wait()
 
 
-async def main():
+async def main(kind=Example):
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="ktp-example-") as directory:
-        example = Example(Path(directory))
+        example = kind(Path(directory))
         try:
             await example.run()
         except (Failed, CallFailed) as error:
@@ -359,8 +367,13 @@ async def main():
     say("Everything is stopped, and the directory is deleted")
 
 
-if __name__ == "__main__":
+def show(kind):
+    """Run one example, and say what went wrong if something did."""
     try:
-        asyncio.run(main())
+        asyncio.run(main(kind))
     except Failed as error:
         sys.exit(str(error))
+
+
+if __name__ == "__main__":
+    show(Example)

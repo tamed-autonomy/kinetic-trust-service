@@ -368,7 +368,7 @@ class Showing(ClosingCase):
         found = self.knowledge.warnings_of_breaches()
         self.assertTrue(self.knowledge.account()["beyond_capacity"])
         (exceeded,) = [each for each in found if "faster" in each]
-        self.assertIn("in this window: +4", exceeded)
+        self.assertIn("in one window: +4", exceeded)
         (pressure,) = [each for each in found if "pressure" in each]
         self.assertRegex(pressure, "0[.][0-9]+")
 
