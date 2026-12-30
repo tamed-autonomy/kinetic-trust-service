@@ -14,19 +14,21 @@ from ..common.calendar import Calendar
 from ..common.documents import read_object
 from ..common.records import new_record
 from ..common.sources import Evidence, Sources
-from .account import ACCOUNT_TABLES, Account
-from .agents import AGENT_TABLES, Agents
+from .account import ACCOUNT_TABLES, PROFILE_CHANGES, Account
+from .agents import AGENT_ENDS, AGENT_TABLES, Agents
 from .assessments import ASSESSMENT_TABLES, Assessments
 from .breaches import BREACH_SHARES, BREACH_TABLES, Breaches
-from .closing import CLOSING_TABLES, Closings
+from .broken_rules import RULE_TABLES, BrokenRules
+from .closing import CLOSING_TABLES, RAISE_TABLES, Closings
 from .costs import wire_share, wire_standing
+from .dates import Dates
 from .entries import checked
 from .readings import Readings
 from .repairs import Repairs
 from .soul import SOUL_TABLES, Soul
 from .tiers import TIERS, required_tier
 
-__all__ = ["KNOWLEDGE_TABLES", "RECONCILING_TABLES", "Knowledge"]
+__all__ = ["AMENDING_TABLES", "KNOWLEDGE_TABLES", "RECONCILING_TABLES", "Knowledge"]
 
 _LOG = logging.getLogger("kinetic_trust_service.server")
 # So many standings are kept. Then all of them are calculated again.
@@ -34,6 +36,7 @@ _REMEMBERED = 1000
 
 KNOWLEDGE_TABLES = AGENT_TABLES + SOUL_TABLES + BREACH_TABLES + ASSESSMENT_TABLES
 RECONCILING_TABLES = BREACH_SHARES + CLOSING_TABLES + ACCOUNT_TABLES
+AMENDING_TABLES = RULE_TABLES + AGENT_ENDS + RAISE_TABLES + PROFILE_CHANGES
 
 
 def _history(agent):
@@ -57,7 +60,8 @@ def _shown(number):
 class Knowledge:
     """``put`` stores a record with a change, and ``people`` are those who can sign for
     a repair. After ``kept_days`` nobody needs to know any more who took part in one.
-    ``hears`` are watchers of the outbox, and ``jobs`` need a turn now and then."""
+    ``hears`` are watchers of the outbox, and ``jobs`` need a turn now and then. Call
+    ``settle`` before anything that needs the time."""
 
     def __init__(self, rules, store, *, put, clock, people, kept_days):
         self._rules = rules
@@ -78,6 +82,15 @@ class Knowledge:
             standing_of=self._standing,
         )
         self.calendar = Calendar(store, now=now, sure=clock.confirmed)
+        self.broken = BrokenRules(
+            rules,
+            store,
+            put=put,
+            clock=clock,
+            breaches=self.breaches,
+            agent_of=self.agents.find_then,
+            tier=self._tier,
+        )
         self.closings = Closings(
             rules,
             store,
@@ -85,16 +98,30 @@ class Knowledge:
             clock=clock,
             calendar=self.calendar,
             breaches=self.breaches,
+            broken=self.broken,
             agent_of=self.agents.find_then,
             ended=Assessments.end_all,
             kept_days=kept_days,
         )
         self.repairs = Repairs(
-            rules, store, **shared, people=people, closings=self.closings
+            rules,
+            store,
+            **shared,
+            people=people,
+            closings=self.closings,
+            broken=self.broken,
         )
-        self._account = Account(rules, store, known=clock.known)
+        self._account = Account(rules, store)
+        self._dates = Dates(
+            store, put=put, clock=clock, hears=(self.broken.begin, self._account.begin)
+        )
+        self.settle = self._dates.settle
+        self.settle()
         self.hears = (self.breaches.confirmed, self.closings.confirmed)
-        self.jobs = (self.closings.correct, self.closings.forget, self.soul.forget)
+        self.jobs = (
+            *(self.settle, self.broken.look),
+            *(self.closings.forget, self.soul.forget),
+        )
         self.assessments = Assessments(
             rules, store, **shared, agent_of=self.agents.find
         )
@@ -175,6 +202,12 @@ class Knowledge:
             self._put(db, new_record("system_event", at=self._now(), content=record))
         self.calendar.remember()
 
+    def _tier(self):
+        """Return the tier of KTP-REPAIR in which the zone is, or None if Library
+        refuses the account."""
+        account = self.account()
+        return account and account["tier"]
+
     def account(self):
         """Return what breaches and repairs mean for the whole zone now.
 
@@ -183,11 +216,13 @@ class Knowledge:
         this about a person. It is None if Library refuses the account, for example
         because there is too much in it. Then it refuses every action as well.
         """
-        with self._store.read() as db:
-            owners, now = self.agents.owners(db), self._now()
-            ledger = self._account.ledger(db, now=now, owners=owners)
-        operation, sources = self._sources("agent:none", now=now, ledger=ledger)
         try:
+            with self._store.read() as db:
+                owners = self.agents.owners(db)
+                # After what it reads, so that nothing is from its future.
+                now = self._now()
+                ledger = self._account.ledger(db, now=now, owners=owners)
+            operation, sources = self._sources("agent:none", now=now, ledger=ledger)
             found = sources.ambient.evaluate(
                 actual_operation=operation, evaluated_at=now // 1000, clock_healthy=True
             )
@@ -202,6 +237,7 @@ class Knowledge:
             "capacity": _shown(zone.effective_capacity),
             "index": _shown(zone.heard_index),
             "excess": _shown(zone.banked_excess_floor if bank is None else bank),
+            "tier": found.recovery.tier,
             "pressure": _shown(found.pressure_floor),
             "stopped": found.consequential_hosting_forbidden,
             "beyond_capacity": zone.durable_capacity_exceeded is True,
@@ -229,7 +265,13 @@ class Knowledge:
         if account["beyond_capacity"]:
             found.append(
                 "breaches come faster than this zone has shown that it can repair. "
-                f"Change of the open ones in this window: {account['change_of_open']:+}"
+                f"Change of the open ones in one window: {account['change_of_open']:+}"
+            )
+        if account["tier"] != "normal":
+            found.append(
+                f"the zone is in the tier {account['tier']} of KTP-REPAIR, until its "
+                "repairs have kept up as rules.repair.recovery wants for "
+                f"{self._rules.repair['windows']} whole windows"
             )
         if account["pressure"]:
             found.append(
@@ -238,7 +280,8 @@ class Knowledge:
             )
         if account["reproduction_too_high"]:
             found.append(
-                "too many breaches come from repairs, so every action is refused. "
+                "too many breaches come from repairs, or are broken rules, so every "
+                "action is refused. "
                 "Declare a higher rules.repair.criticality, or wait until they are older"
             )
         return found

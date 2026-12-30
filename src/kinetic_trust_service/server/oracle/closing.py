@@ -11,13 +11,13 @@ from kinetic_trust_library.v3.repair import nonattendance_breach_lineages
 from ..common.documents import read_object
 from ..common.records import new_record, read_time, write_time
 from ..repair.statements import UNDECLARED, UNREPAIRABLE, agents_of, parties_of
-from .account import AWAY
+from .account import AWAY, counted
 from .agents import Agents
-from .breaches import parties_in
+from .breaches import parties_in, who_did
 from .costs import DECLARED, project
 from .entries import conflict
 
-__all__ = ["CLOSING_TABLES", "Closings"]
+__all__ = ["CLOSING_TABLES", "RAISE_TABLES", "Closings"]
 
 CLOSING_TABLES = (
     """CREATE TABLE reconciled (
@@ -32,6 +32,20 @@ CLOSING_TABLES = (
         raised_at INTEGER,
         forgotten INTEGER NOT NULL DEFAULT 0
     )""",
+)
+RAISE_TABLES = (
+    # When somebody said after a repair that harm remains. It does not say who.
+    """CREATE TABLE harm_raised (
+        number INTEGER PRIMARY KEY AUTOINCREMENT,
+        breach_id TEXT NOT NULL REFERENCES breaches (breach_id) ON DELETE CASCADE,
+        raised_at INTEGER NOT NULL
+    )""",
+    "CREATE INDEX harm_raised_breaches ON harm_raised (breach_id)",
+    """INSERT INTO harm_raised (breach_id, raised_at)
+       SELECT breach_id, raised_at FROM reconciled WHERE raised_at IS NOT NULL
+       ORDER BY number""",
+    "ALTER TABLE reconciled DROP COLUMN raised_at",
+    *counted("harm_raised"),
 )
 
 _DAY = 86_400_000
@@ -64,6 +78,7 @@ class Closings:
         clock,
         calendar,
         breaches,
+        broken,
         agent_of,
         ended,
         kept_days,
@@ -75,6 +90,7 @@ class Closings:
         self._clock = clock
         self._calendar = calendar
         self._breaches = breaches
+        self._broken = broken
         self._agent_of = agent_of
         self._ended = ended
         self._kept = max(kept_days * _DAY, rules.rest_seconds * 1000)
@@ -100,8 +116,9 @@ class Closings:
             name: {
                 "anchor": anchor,
                 "at": write_time(anchored_at),
-                "delta": costs[name].delta,
-                "ceiling": costs[name].ceiling,
+                # The repair of a rule costs no agent anything.
+                "delta": costs[name].delta if name in costs else None,
+                "ceiling": costs[name].ceiling if name in costs else None,
             }
             for name, anchor, anchored_at in rows
         }
@@ -111,7 +128,7 @@ class Closings:
         record = new_record(
             "reconciliation",
             at=self._now(),
-            agent_id=breach["agent_id"],
+            agent_id=who_did(breach),
             content=content,
         )
         self._put(db, record)
@@ -149,13 +166,17 @@ class Closings:
                 "declared_unrepaired_raise": self._rules.breach_raises[entry_class],
             }
         )
-        if found.reason == "REPAIR_ROUTE":
+        if not found.record_valid:
+            raise conflict(f"Library does not accept this repair: {found.reason}")
+
+    @staticmethod
+    def _check_route(order, silent, signed):
+        """KTP-REPAIR: a repair without somebody counts only after the route."""
+        if silent and not signed["route_followed"]:
             raise conflict(
                 f"{', '.join(silent)} did not take part. That stops no repair if the "
                 f"route was followed: {order['route']}. The verifier has to confirm it"
             )
-        if not found.record_valid:
-            raise conflict(f"Library does not accept this repair: {found.reason}")
 
     def close(self, db, breach, order, *, acknowledged, harms, signed, by):
         """Put the reconciliation on its way, and return the names of new breaches.
@@ -163,37 +184,44 @@ class Closings:
         ``harms`` are the counting statements of affected parties about their harm, by
         person. ``signed`` is that of the verifier.
         """
-        name, entry_class = breach["breach_id"], breach["entry_class"]
+        name, people = breach["breach_id"], parties_in(breach)
         silent = [person for person in order["affected"] if person not in harms]
         unrepaired = [person for person, harm in harms.items() if harm["unrepaired"]]
-        self._judge(
-            order,
-            self._breaches.cost(db, name),
-            acknowledged=acknowledged,
-            silent=silent,
-            unrepaired=unrepaired,
-            signed=signed,
-        )
-        people = parties_in(breach)
+        self._check_route(order, silent, signed)
         facts = {
             "parties": len(people),
             "harm": {
                 str(people.index(person) + 1): _word(harms.get(person))
                 for person in order["affected"]
             },
-            "raise": self._rules.breach_raises[entry_class] if unrepaired else None,
+            "raise": self._raise_for(breach) if unrepaired else None,
+            # Who says that harm remains, by the number that they have in "harm".
+            "remains": sorted(people.index(person) + 1 for person in unrepaired),
             "route_followed": signed["route_followed"],
         }
-        cost = self._breaches.cost(db, name, facts=facts, closed_at=self._now())
+        said = {"acknowledged": acknowledged, "silent": silent, "signed": signed}
+        if breach["rule"]:
+            content = self._close_rules(db, breach, order, facts, **said)
+        else:
+            self._judge(
+                order, self._breaches.cost(db, name), unrepaired=unrepaired, **said
+            )
+            cost = self._breaches.cost(db, name, facts=facts, closed_at=self._now())
+            content = {
+                "event": "breach_reconciled",
+                "lineage_id": breach["lineage_id"],
+                "standing_at_breach": cost.entry["standing_at_breach"],
+                "delta": cost.delta,
+                "ceiling": cost.ceiling,
+            }
         record = self._record(
             db,
             breach,
-            event="breach_reconciled",
+            **content,
             by=by,
             breach_id=name,
             breach_anchor=breach["anchor"],
             order_id=order["order_id"],
-            lineage_id=breach["lineage_id"],
             parties=parties_of(order),
             acknowledged_by=acknowledged["person"],
             residual_harm={
@@ -206,9 +234,6 @@ class Closings:
             verifier=signed,
             route_followed=signed["route_followed"],
             open_to=list(order["affected"]),
-            standing_at_breach=cost.entry["standing_at_breach"],
-            delta=cost.delta,
-            ceiling=cost.ceiling,
         )
         db.execute(
             """INSERT INTO reconciled (breach_id, record_id, repairer, facts)
@@ -216,6 +241,25 @@ class Closings:
             (name, record, self._repairer(db, breach), _written(facts)),
         )
         return self._enter_absences(db, breach, order, silent, by=by)
+
+    def _close_rules(self, db, breach, order, facts, **said):
+        """Judge a change of the rules, and return what only its record says."""
+        if not self._broken.judge(db, breach, order, **said):
+            raise conflict(
+                "Library does not accept this change as a repair of the rules. Order it "
+                "again: a repair behind it can be gone"
+            )
+        # Breaches from before count no more.
+        facts["since"] = self._broken.since(db)
+        return {
+            "event": "rules_amended",
+            "pattern": breach["rule"]["pattern"],
+            "amendment": order["amendment"],
+        }
+
+    def _raise_for(self, breach):
+        """Return what harm that is not repaired costs. For the rules that is nothing."""
+        return self._rules.breach_raises.get(breach["entry_class"], 0)
 
     @staticmethod
     def _repairer(db, breach):
@@ -237,14 +281,13 @@ class Closings:
 
         Library accepts no repair with somebody ``silent`` without the route.
         """
-        now, moment, entered = self._now(), read_time(breach["breached_at"]), {}
+        now, entered = self._now(), {}
+        bound = breach["rule"] and self._broken.bound(db, breach, order)
         for person in silent:
             if person == order["seeker"]:
                 # They were there, because they acknowledged the breach.
                 continue
-            for name in agents_of(order["affected"], person):
-                # The duty is that of who answered for it at the time of the breach.
-                agent = self._agent_of(db, name, moment)
+            for agent in self._asked_of(db, breach, order, person, bound):
                 (lineage,) = nonattendance_breach_lineages(
                     seeking_lineage=breach["lineage_id"],
                     seeker_attended=True,
@@ -262,7 +305,7 @@ class Closings:
                     entered_at=now,
                     affected=[order["seeker"]],
                     parties={order["seeker"]: [order["seeker"]]},
-                    reason=f"Nobody took part for {name} in the repair of "
+                    reason=f"Nobody took part for {agent['agent_id']} in the repair of "
                     f"{breach['breach_id']}",
                     by=by,
                 )
@@ -272,36 +315,69 @@ class Closings:
                 )
         return list(entered.values())
 
+    def _asked_of(self, db, breach, order, person, bound):
+        """Return each agent for which somebody has to take part, as it was registered
+        when that became their duty. ``bound`` says that for a breach of the rules."""
+        names = agents_of(order["affected"], person)
+        if not breach["rule"]:
+            at = read_time(breach["breached_at"])
+            return [self._agent_of(db, name, at) for name in names]
+        # The agent can have another owner and another lineage by now.
+        found = [
+            self._agent_of(db, name, at, owner=owner, lineage=lineage)
+            for (owner, lineage), (name, at) in sorted(bound.items())
+            if owner == person
+        ]
+        if {agent["agent_id"] for agent in found} != set(names):
+            raise conflict(
+                "Not everybody whom the order names was bound by these rules, because a "
+                "breach has been withdrawn since. A new one has to replace it"
+            )
+        return found
+
     def amend(self, db, breach, signed, *, by):
-        """Add what an affected party says after the reconciliation.
+        """Add what an affected party says after the reconciliation. Return whether the
+        breach costs the agent more than before.
 
         It counts as if they had said it then. It can make the breach more expensive,
         and never cheaper. KTP-REPAIR closes nothing to them, and nothing by them.
         """
         name, person = breach["breach_id"], signed["person"]
-        anchor, _, raw, _ = self._find(db, name)
+        anchor, anchored_at, raw, _ = self._find(db, name)
         if anchor is None:
             raise conflict(
                 "The Flight Recorder has not confirmed the reconciliation yet. After "
                 "that it can be amended"
             )
-        facts, raised = read_object(raw.encode()), None
-        number = str(parties_in(breach).index(person) + 1)
-        facts["harm"][number] = _word(signed)
+        facts = read_object(raw.encode())
+        number = parties_in(breach).index(person) + 1
+        facts["harm"][str(number)] = _word(signed)
+        remains = set(facts.get("remains", ()))
+        dearer = signed["unrepaired"] and facts["raise"] is None
         if signed["unrepaired"]:
-            if facts["raise"] is None:
-                raised = self._now()
-            share = self._rules.breach_raises[breach["entry_class"]]
-            facts["raise"] = max(facts["raise"] or 0, share)
+            facts["raise"] = max(facts["raise"] or 0, self._raise_for(breach))
+            if number not in remains:
+                db.execute(
+                    "INSERT INTO harm_raised (breach_id, raised_at) VALUES (?, ?)",
+                    # A wrong clock can have dated the repair ahead of this.
+                    (name, max(self._now(), anchored_at)),
+                )
+            remains.add(number)
+        else:
+            remains.discard(number)
+        facts["remains"] = sorted(remains)
         db.execute(
-            """UPDATE reconciled SET facts = ?, raised_at = coalesce(raised_at, ?)
-               WHERE breach_id = ?""",
-            (_written(facts), raised, name),
+            "UPDATE reconciled SET facts = ? WHERE breach_id = ?",
+            (_written(facts), name),
         )
-        cost = self._breaches.cost(db, name)
+        costs = {}
+        if not breach["rule"]:
+            cost = self._breaches.cost(db, name)
+            costs = {"delta": cost.delta, "ceiling": cost.ceiling}
         self._record(
             db,
             breach,
+            **costs,
             event="reconciliation_amended",
             by=by,
             breach_id=name,
@@ -310,10 +386,8 @@ class Closings:
             party=person,
             residual_harm=signed["residual_harm"],
             unrepaired=signed["unrepaired"],
-            delta=cost.delta,
-            ceiling=cost.ceiling,
         )
-        return raised is not None
+        return dearer and bool(costs)
 
     def confirmed(self, db, record_id, record_hash):
         """Hear that a record is in the chain. If it is a reconciliation, its breach is
@@ -336,36 +410,6 @@ class Closings:
         )
         for each in {agent, *Agents.in_lineage(db, lineage)}:
             self._ended(db, each)
-
-    def correct(self):
-        """Bring back to now every time that a wrong clock has put into the future.
-
-        That can happen without time servers, until an operator sets the clock back.
-        Library refuses an account in which something has not happened yet.
-        """
-        if not self._clock.read().healthy:
-            return
-        now, moments = self._now(), ("breached_at", "entered_at")
-        late = "SELECT breach_id FROM {} WHERE max({}, {}) > ?"
-        queries = (
-            late.format("breaches", *moments),
-            late.format("reconciled", "anchored_at", "coalesce(raised_at, 0)"),
-        )
-        with self._store.read() as db:
-            names = {name for each in queries for (name,) in db.execute(each, (now,))}
-        if not names:
-            return
-        with self._store.write() as db:
-            for table, columns in (
-                ("breaches", moments),
-                ("reconciled", ("anchored_at", "raised_at")),
-            ):
-                for column in columns:
-                    db.execute(
-                        f"UPDATE {table} SET {column} = ?1 WHERE {column} > ?1", (now,)
-                    )
-            content = {"event": "times_corrected", "breaches": sorted(names)}
-            self._put(db, new_record("system_event", at=now, content=content))
 
     def forget(self):
         """Remove who took part in old repairs, and what they said.

@@ -12,7 +12,6 @@ import re
 import time
 import unittest
 from contextlib import contextmanager
-from pathlib import Path
 from unittest.mock import patch
 
 import rfc8785
@@ -30,7 +29,7 @@ from kinetic_trust_service.v3.clock import ClockReading
 from . import oracle
 from .enforcing import EnforcingCase, geometry_of
 from .frames import Frames, connect
-from .official import SUITES, official
+from .official import SUITES, cases_of, official
 from .oracle import CALM, OTHER
 from .test_enforcement_program import ActingCase
 from .test_oracle import AGENTS, SOUL
@@ -38,7 +37,7 @@ from .test_oracle_issuing import PROOFS
 from .test_rules import body as declaration
 from .zone import AGENT, REPORT, ZONE, zone_rules
 
-TRANSPORT, REQUEST, OUTAGE, CAPACITY, LEVELS = SUITES
+TRANSPORT, REQUEST, OUTAGE, CAPACITY, LEVELS, _ = SUITES
 LISTING = "urn:ktp:operation:write-listing"
 LARGE = "urn:ktp:operation:write-much"
 # What the official request asks for. The zone of these tests declares exactly that.
@@ -63,7 +62,6 @@ ALARM = {
     "drift": 1,
     "controller": "unreachable",
 }
-GUIDE = Path(__file__).resolve().parents[2] / "docs" / "official-cases.md"
 INVALID = 401, "INVALID_TRUST_PROOF"
 POLICY = 403, "POLICY_VIOLATION"
 SOVEREIGNTY = 403, "SOVEREIGNTY_CONSTRAINT"
@@ -79,11 +77,6 @@ def official_rules():
     capacity = SUITES[CAPACITY].cases["C01-over-capacity-valid-profile"]["given"]
     rules["actions"][LARGE] = {**report, "path": MUCH, "demand": capacity["A"]}
     return rules
-
-
-def cases_of(test):
-    """Return the official cases of the running test, in the order of its marks."""
-    return [case for _, _, case in getattr(test, test._testMethodName).official]
 
 
 def encoded(raw):
@@ -919,49 +912,6 @@ class Declared(unittest.TestCase):
                 self.refused("rules", lambda r, c=case: r.update(c["given"]))
         self.refused("rules.risk_factors", lambda r: r["risk_factors"].popitem())
         self.refused("rules.soul_veto", lambda r: r["soul_veto"].update(frameworks=[]))
-
-
-class Listed(unittest.TestCase):
-    """The document and these tests name the same cases."""
-
-    def test_every_case_is_run_or_has_a_reason(self):
-        run = {name: set() for name in SUITES}
-        for group in (
-            *(
-                Transport,
-                Requesting,
-                Ranged,
-                Failing,
-                Limiting,
-                Exact,
-                Restarting,
-                Declared,
-            ),
-        ):
-            for name, test in vars(group).items():
-                for suite, case, _ in getattr(test, "official", ()):
-                    self.assertTrue(name.startswith("test_"))
-                    run[suite].add(case)
-        text = GUIDE.read_text(encoding="utf-8")
-        total = sum(len(suite.cases) for suite in SUITES.values())
-        count = sum(len(cases) for cases in run.values())
-        said = re.search(r"Of their (\d+) cases, (\d+) are run", text)
-        self.assertEqual((int(said[1]), int(said[2])), (total, count))
-        parts = re.split(r"^## `(.*)`$", text, flags=re.M)[1:]
-        self.assertEqual(parts[::2], [*SUITES])
-        for suite, part in zip(parts[::2], parts[1::2]):
-            _, done, others = re.split(r"^### (?:Run|Not run)$", part, flags=re.M)
-            listed = [
-                [
-                    name
-                    for item in re.split(r"^- ", section, flags=re.M)[1:]
-                    for name in re.findall(r"`(\S+)`", item.partition(":\n")[0])
-                ]
-                for section in (done, others)
-            ]
-            with self.subTest(suite=suite):
-                self.assertCountEqual(listed[0], run[suite])
-                self.assertCountEqual(listed[0] + listed[1], SUITES[suite].cases)
 
 
 if __name__ == "__main__":

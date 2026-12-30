@@ -1,6 +1,7 @@
 """The zone's own account of its breaches and repairs, and what the operator sees."""
 
 import unittest
+from contextlib import contextmanager
 from fractions import Fraction
 from unittest.mock import MagicMock, patch
 
@@ -73,6 +74,41 @@ class TheZone(ClosingCase):
         self.now += DAY
         self.assertEqual(self.ambient().metrics.banked_excess, 0)
         self.assertEqual(self.ambient().pressure_floor, 0)
+
+    def tier(self):
+        return self.knowledge.account()["tier"]
+
+    def recovered(self, days, rules=None):
+        """Repair what is left of the excess, and return whether the zone has recovered
+        after so many whole days."""
+        self.two_lineages(rules)
+        self.assertEqual(self.tier(), "reserve-gone")
+        self.now += DAY
+        self.placed = self.close(self.enter())
+        # A repair counts from the next window on, and that one is not over yet.
+        self.now += DAY
+        yield
+        self.now += days * DAY
+        yield self.tier() == "normal"
+
+    def test_a_tier_ends_only_when_the_zone_has_recovered(self):
+        """KTP-REPAIR wants that for the whole time that the rules look at."""
+        self.assertEqual(self.tier(), "normal")
+        for days, expected in ((6, False), (7, True)):
+            with self.subTest(days=days):
+                *_, found = self.recovered(days)
+                self.assertIs(found, expected)
+                self.now += 30 * DAY
+
+    def test_a_repair_that_is_said_to_be_none_delays_the_recovery(self):
+        for limit, expected in ((1, False), (2, True)):
+            with self.subTest(limit=limit):
+                rules = changed("repair/recovery/raised", limit)
+                steps = self.recovered(7, rules)
+                next(steps)
+                self.say(self.placed, "harm", AUTHORITY, **UNREPAIRED)
+                self.assertIs(next(steps), expected)
+                self.now += 30 * DAY
 
     def test_another_rule_does_not_clear_an_excess(self):
         self.two_lineages()
@@ -196,6 +232,19 @@ class TheZone(ClosingCase):
         self.now += 9 * DAY
         self.assertEqual(self.reproduction(), 0)
 
+    def test_the_time_that_counts_for_that_has_an_exact_start(self):
+        """It is the first moment of the oldest window."""
+        for late, found in ((-1, {"n": "1", "d": "5"}), (0, 0)):
+            with self.subTest(late=late):
+                self.setUp()
+                placed = self.close(self.enter())
+                self.now += DAY - self.now % DAY
+                first = self.now
+                self.enter(entry_class=AWAY)
+                self.say(placed, "harm", AUTHORITY, **UNREPAIRED)
+                self.now = first + 8 * DAY + late
+                self.assertEqual(self.reproduction(), found)
+
     def test_many_breaches_are_compared_with_their_number(self):
         for _ in range(11):
             self.enter()
@@ -284,6 +333,7 @@ class Showing(ClosingCase):
                 "capacity": 1,
                 "index": 1,
                 "excess": 0,
+                "tier": "normal",
                 "pressure": 0,
                 "stopped": False,
                 "beyond_capacity": False,
@@ -302,6 +352,34 @@ class Showing(ClosingCase):
             self.assertIsNone(self.knowledge.account())
             (found,) = self.knowledge.warnings_of_breaches()
         self.assertIn(text, found)
+
+    def test_a_breach_that_comes_meanwhile_is_not_from_the_future(self):
+        """Library refuses an account of what has not happened yet."""
+        self.now += 999 - self.now % 1000
+        read = self.store.read
+
+        @contextmanager
+        def late():
+            self.now += 1
+            self.enter()
+            with read() as db:
+                yield db
+
+        with patch.object(self.store, "read", late):
+            self.assertIsNotNone(self.knowledge.account())
+
+    def test_an_account_that_nobody_can_add_up_ends_no_program(self):
+        """The Oracle looks at it every few seconds, and stops with a job that fails."""
+        module = "kinetic_trust_service.server.oracle.account"
+        self.enter()
+        with patch(
+            f"{module}.compose_ambient_ledger", side_effect=ValidationError("too large")
+        ):
+            self.assertIsNone(self.knowledge.account())
+            for job in self.knowledge.jobs:
+                job()
+            with self.assertRaises(ValidationError):
+                self.evidence()
 
     def test_warnings_name_only_what_somebody_has_to_do(self):
         text = "an open breach stops the whole zone"
@@ -332,7 +410,7 @@ class Showing(ClosingCase):
         found = self.knowledge.warnings_of_breaches()
         self.assertTrue(self.knowledge.account()["beyond_capacity"])
         (exceeded,) = [each for each in found if "faster" in each]
-        self.assertIn("in this window: +4", exceeded)
+        self.assertIn("in one window: +4", exceeded)
         (pressure,) = [each for each in found if "pressure" in each]
         self.assertRegex(pressure, "0[.][0-9]+")
 

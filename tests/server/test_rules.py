@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import rfc8785
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from kinetic_trust_library.v3.ambient_ledger import compose_ambient_ledger
 from kinetic_trust_library.v3.api import InstalledParameterRange
 
 from kinetic_trust_service.server.common.forms import DeclarationRefused
@@ -84,8 +85,6 @@ def evidence(rules, values=None):
                     "observation_id": feed.name,
                 }
             }
-    windows = rules.windows(NOW)
-    none = dict.fromkeys(rules.breach_classes, 0)
     head = "sha256:" + "0" * 64
     return Evidence(
         taken_at=observed,
@@ -108,26 +107,7 @@ def evidence(rules, values=None):
             "accountable_roots": 1,
             "consequential": True,
             "reproduction_at_idle": 0,
-            "prior_hard_times": [],
-            "capacity_windows": [
-                {
-                    "starts_at": start,
-                    "ends_at": end,
-                    "backlog_positive": False,
-                    "backlog_by_class": dict.fromkeys(rules.breach_classes, False),
-                    "records": [],
-                }
-                for start, end in windows
-            ],
-            "current": {
-                "prior_stock": 0,
-                "prior_banked_excess": 0,
-                "retired_excess": 0,
-                "prior_stock_by_class": none,
-                "prior_bank_by_class": none,
-                "retired_excess_by_class": none,
-                "arrivals": [],
-            },
+            **compose_ambient_ledger(rules.policy.ambient, (), evaluated_at=NOW),
         },
         obligations=[],
     )
@@ -166,6 +146,20 @@ class Draft(unittest.TestCase):
             ):
                 ZoneRules(body(changed(path, part, remove=False)))
 
+    def test_the_windows_together_begin_after_1970(self):
+        """Before that Library knows no time, and would refuse every account."""
+        year = 366 * 86_400
+        for windows, right in ((40, True), (41, False)):
+            rules = zone_rules()
+            rules["repair"].update(window_seconds=year, windows=windows)
+            with self.subTest(windows=windows):
+                if right:
+                    start, _ = ZoneRules(body(rules)).windows(1_700_000_000)[0]
+                    self.assertGreater(start, 0)
+                else:
+                    with self.assertRaisesRegex(DeclarationRefused, "than 40 years"):
+                        ZoneRules(body(rules))
+
     def test_the_rest_of_the_draft_works(self):
         rules = ZoneRules(body())
         core, score = compute(rules)
@@ -189,7 +183,7 @@ class Checked(unittest.TestCase):
             (f"sensors/{CONTROLLER}/labels", []),
             (f"sensors/{CONTROLLER}/labels", {" ": 0, "unreachable": 1}),
             ("external_root/adjudicator", 5),
-            ("repair/windows", 367),
+            ("repair/windows", 61),
             ("repair/classes/act-outside-decision/other", 1),
             ("assessors", []),
             ("assessors/a b", assessor_key(), "rules.assessors: .a b"),
@@ -298,6 +292,22 @@ class Checked(unittest.TestCase):
             ("repair/lineage_share", 0),
             ("repair/lineage_share", 1.1),
             ("repair/rest_seconds", -1),
+            ("repair/recurrence", 0),
+            ("repair/recurrence", 101),
+            ("repair/recurrence", None),
+            ("repair/recovery", None),
+            ("repair/recovery/other", 1),
+            ("repair/recovery/open", -1),
+            ("repair/recovery/open", 0.5),
+            ("repair/recovery/raised", 0),
+            ("repair/recovery/away", 0),
+            ("repair/recovery/margin", 0),
+            ("repair/recovery/margin", "0.1", "rules.repair.recovery.margin"),
+            (
+                "repair/recovery/margin",
+                0.5,
+                "rules.repair.recovery.margin: .* below 1 / criticality",
+            ),
             ("repair/classes", {}),
             ("repair/classes/act-outside-decision", None),
             ("repair/classes/other", {"delta": 0.25, "unrepaired_raise": 0.15}),
@@ -722,6 +732,26 @@ class Operations(unittest.TestCase):
         rules = zone_rules()
         rules["boundary"]["resources"].append("urn:ktp:resource:letters")
         self.assertEqual(compute(ZoneRules(body(rules)))[1], 30)
+
+    def test_the_zone_declares_when_it_has_recovered(self):
+        rules = zone_rules()
+        rules["repair"]["recovery"] = {"margin": 0.2, "open": 2, "raised": 3, "away": 6}
+        ambient = json.loads(ZoneRules(body(rules)).policy.ambient)
+        self.assertEqual(
+            ambient["recovery"],
+            {
+                "margin": 0.2,
+                "stock_target": 2,
+                "amendment_rate_limit": 3,
+                "nonattendance_rate_limit": 6,
+                # No tier changes a rule here, and there are no special measures.
+                "crisis_invariants_preserved": True,
+                "contingency": None,
+            },
+        )
+
+    def test_the_largest_margin_still_lets_a_zone_recover(self):
+        ZoneRules(body(changed("repair/recovery/margin", 0.49)))
 
     def test_complete_windows_end_before_now(self):
         rules = zone_rules()

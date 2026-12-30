@@ -18,24 +18,29 @@ from kinetic_trust_library.v3.ambient_ledger import (
 from ..common.documents import read_object
 from ..common.rules import digest
 
-__all__ = ["ACCOUNT_TABLES", "AWAY", "Account"]
+__all__ = ["ACCOUNT_TABLES", "AWAY", "PROFILE_CHANGES", "Account", "counted"]
 
 AWAY = "seeking-without-attendance"
 # This package's choice. With fewer breaches, a single one that came from a repair says
 # little about the zone, and must not stop it.
 _FEWEST = 10
 
-_CHANGED = "UPDATE breach_changes SET number = number + 1"
+
+def counted(table):
+    """Return the triggers that count every change of a table as one of a breach."""
+    return tuple(
+        f"CREATE TRIGGER {table}_{act.lower()} AFTER {act} ON {table} "
+        "BEGIN UPDATE breach_changes SET number = number + 1; END"
+        for act in ("INSERT", "UPDATE", "DELETE")
+    )
+
+
 ACCOUNT_TABLES = (
-    # Goes up with every change of a breach or of a repair.
+    # Goes up with every change that the account follows from.
     "CREATE TABLE breach_changes (number INTEGER NOT NULL)",
     "INSERT INTO breach_changes VALUES (0)",
-    *(
-        f"CREATE TRIGGER {table}_{act.lower()} AFTER {act} ON {table} "
-        f"BEGIN {_CHANGED}; END"
-        for table in ("breaches", "reconciled")
-        for act in ("INSERT", "UPDATE", "DELETE")
-    ),
+    *counted("breaches"),
+    *counted("reconciled"),
     # Every profile for the account, with the second from which it counted.
     """CREATE TABLE ambient_profiles (
         number INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -43,6 +48,10 @@ ACCOUNT_TABLES = (
         body BLOB NOT NULL
     )""",
 )
+
+
+# Other rules change the account as well.
+PROFILE_CHANGES = counted("ambient_profiles")
 
 
 def _essence(raw):
@@ -60,12 +69,18 @@ class _Row(NamedTuple):
     lineage: str
     entry_class: str
     entered_at: int
+    rule: str | None
     number: int | None
     record: str | None
     anchored_at: int | None
     repairer: int | None
     facts: str | None
-    raised_at: int | None
+    raised: str | None
+
+    def raised_at(self):
+        """Return in which seconds somebody said that harm remains."""
+        times = self.raised.split(",") if self.raised else ()
+        return tuple(sorted({int(time) // 1000 for time in times}))
 
     def breach(self):
         repair = self.record and LedgerRepair(
@@ -74,6 +89,7 @@ class _Row(NamedTuple):
             anchored_at=self.anchored_at // 1000,
             order=self.number,
             current_anchor_verified=True,
+            raised=self.raised_at(),
         )
         return LedgerBreach(
             lineage=self.lineage,
@@ -84,34 +100,30 @@ class _Row(NamedTuple):
 
 
 class Account:
-    """``known`` gives milliseconds since 1970 that have surely come."""
-
-    def __init__(self, rules, store, *, known):
+    def __init__(self, rules, store):
         self._rules = rules
         self._store = store
         self._composed = None
-        self._keep_profile(known() // 1000)
 
-    def _keep_profile(self, now):
+    def begin(self, db, now):
         """Remember the rules about repairs, if they are others than the last time.
 
         An excess counts by the rules of its time. New ones must not clear it.
         """
-        raw = self._rules.policy.ambient
+        now, raw = now // 1000, self._rules.policy.ambient
         query = """SELECT number, since, body FROM ambient_profiles
                    ORDER BY number DESC LIMIT 1"""
-        with self._store.write() as db:
-            # Such a time came from a wrong clock, so those rules never counted.
-            db.execute("DELETE FROM ambient_profiles WHERE since > ?", (now,))
-            last = db.execute(query).fetchone()
-            if last is not None and _essence(last[2]) == _essence(raw):
-                return
-            if last is not None and last[1] == now:
-                # The one before did not last a second.
-                db.execute("DELETE FROM ambient_profiles WHERE number = ?", (last[0],))
-            db.execute(
-                "INSERT INTO ambient_profiles (since, body) VALUES (?, ?)", (now, raw)
-            )
+        # Such a time came from a wrong clock, so those rules never counted.
+        db.execute("DELETE FROM ambient_profiles WHERE since > ?", (now,))
+        last = db.execute(query).fetchone()
+        if last is not None and _essence(last[2]) == _essence(raw):
+            return
+        if last is not None and last[1] == now:
+            # The one before did not last a second.
+            db.execute("DELETE FROM ambient_profiles WHERE number = ?", (last[0],))
+        db.execute(
+            "INSERT INTO ambient_profiles (since, body) VALUES (?, ?)", (now, raw)
+        )
 
     @staticmethod
     def _earlier(db):
@@ -144,8 +156,10 @@ class Account:
             _Row(*row)
             for row in db.execute(
                 """SELECT b.anchor, b.lineage_id, b.entry_class, b.entered_at,
-                          r.number, r.anchor, r.anchored_at, r.repairer, r.facts,
-                          r.raised_at
+                          b.rule, r.number, r.anchor, r.anchored_at, r.repairer,
+                          r.facts, (SELECT group_concat(raised_at)
+                                    FROM harm_raised AS h
+                                    WHERE h.breach_id = r.breach_id)
                    FROM breaches AS b LEFT JOIN reconciled AS r
                        ON r.breach_id = b.breach_id AND r.anchor IS NOT NULL
                    ORDER BY b.number"""
@@ -158,7 +172,7 @@ class Account:
             "reproduction_at_idle": self._reproduction(rows, start * 1000),
             **compose_ambient_ledger(
                 self._rules.policy.ambient,
-                tuple(row.breach() for row in rows),
+                tuple(row.breach() for row in rows if row.rule is None),
                 evaluated_at=now // 1000,
                 earlier_profiles=self._earlier(db),
             ),
@@ -170,9 +184,13 @@ class Account:
 
         KTP-REPAIR says what to measure and gives no formula. This one is ours.
         """
-        entered = Counter(row.entry_class for row in rows if row.entered_at >= start)
-        raised = sum((row.raised_at or 0) >= start for row in rows)
-        further = entered[AWAY] + raised
+        recent = [row for row in rows if row.entered_at >= start]
+        entered = Counter(row.entry_class for row in recent)
+        raised = sum(
+            any(time * 1000 >= start for time in row.raised_at()) for row in rows
+        )
+        broken = sum(row.rule is not None for row in recent)
+        further = entered[AWAY] + raised + broken
         found = Fraction(further, max(_FEWEST, entered.total(), further))
         if not found:
             return 0

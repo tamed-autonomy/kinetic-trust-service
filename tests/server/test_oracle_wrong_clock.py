@@ -1,8 +1,10 @@
 """What a wrong clock can do to the breaches of a zone: nothing that lasts."""
 
 import unittest
+from unittest.mock import patch
 
 from kinetic_trust_service.server.common.records import write_time
+from kinetic_trust_service.server.oracle import dates
 
 from .oracle import DAY, OPERATOR, OTHER
 from .repairing import AUTHORITY, CUSTOMER, OWNER
@@ -31,8 +33,9 @@ class WrongClockCase(ClosingCase):
     def times(self):
         """Return every time that the Oracle has stored for a breach."""
         with self.store.read() as db:
-            query = """SELECT b.breached_at, b.entered_at, r.anchored_at, r.raised_at
-                       FROM breaches AS b LEFT JOIN reconciled AS r USING (breach_id)"""
+            query = """SELECT b.breached_at, b.entered_at, r.anchored_at, h.raised_at
+                       FROM breaches AS b LEFT JOIN reconciled AS r USING (breach_id)
+                       LEFT JOIN harm_raised AS h USING (breach_id)"""
             return [time for row in db.execute(query) for time in row if time]
 
     def profiles(self):
@@ -107,12 +110,193 @@ class Storing(WrongClockCase):
         self.assertEqual((found["open"], found["stopped"]), (1, False))
         self.assertTrue(self.repair().reentry_eligible)
         self.assertFalse(self.repair(OTHER).reentry_eligible)
-        record = self.records()[-1]["content"]
-        self.assertEqual(record["event"], "times_corrected")
+        (record,) = (
+            record["content"]
+            for record in self.records()
+            if record["content"]["event"] == "times_corrected"
+        )
         self.assertEqual(len(record["breaches"]), 2)
         # Once is enough.
         self.work()
         self.assertEqual(self.events().count("times_corrected"), 1)
+
+    def test_harm_that_was_raised_in_the_future_was_raised_now(self):
+        order = self.took_part(("harm", AUTHORITY, {}))
+        self.verify(route_followed=True)
+        self.confirm()
+        right = self.now
+        self.now += DAY
+        self.say(order, "harm", AUTHORITY, **UNREPAIRED)
+        self.now = right + 5000
+        self.assertGreater(max(self.times()), self.now)
+        self.open()
+        self.assertLessEqual(max(self.times()), self.now)
+        self.assertIsNotNone(self.knowledge.account())
+
+    def test_what_an_agent_was_in_the_future_keeps_its_order(self):
+        """Each registration stays, because a breach can belong to it. One from just
+        before now makes room, and only then."""
+        for later, change in ((0, -4), (3, -1), (4, 0)):
+            with self.subTest(later=later):
+                self.setUp()
+                self.keep_order(later, change)
+
+    def keep_order(self, later, moved):
+        def change(owner):
+            changes = {"metadata": {"owner": owner}}
+            self.knowledge.agents.change(OTHER, changes, by=OPERATOR)
+            self.now += 5000
+
+        def dates():
+            with self.store.read() as db:
+                query = """SELECT json_extract(body, '$.metadata.owner'), registered_at,
+                               until FROM former_agents ORDER BY registered_at"""
+                former = db.execute(query).fetchall()
+                query = "SELECT registered_at, since FROM agents WHERE agent_id = ?"
+                return former, db.execute(query, (OTHER,)).fetchone()
+
+        first = self.now
+        self.now += 5000
+        right = self.now
+        change("team-0")
+        self.now += YEAR
+        for owner in ("team-1", "team-2", "team-3"):
+            change(owner)
+        self.now = now = right + later
+        self.open()
+        former, present = dates()
+        self.assertEqual(
+            former,
+            [
+                ("team-others", first, right + moved),
+                ("team-0", right + moved, now - 3),
+                ("team-1", now - 3, now - 2),
+                ("team-2", now - 2, now - 1),
+            ],
+        )
+        self.assertEqual(present, (first, now - 1))
+        self.now += 5000
+        self.open()
+        self.assertEqual(dates(), (former, present))
+
+    def test_the_record_names_only_what_was_in_the_future(self):
+        self.now += 5000
+        right = self.now
+        near = self.enter()
+        self.now += YEAR
+        late = self.enter()
+        self.now = right
+        self.open()
+        content = self.records()[-1]["content"]
+        self.assertEqual(
+            content,
+            {
+                "event": "times_corrected",
+                "breaches": [late],
+                "agents": [],
+                "count": {"breaches": 1, "agents": 0},
+            },
+        )
+        self.assertNotIn(near, content["breaches"])
+        self.assertLess(max(self.times()), right)
+
+    def test_the_record_names_no_more_than_fit(self):
+        """Otherwise the program could not start any more."""
+        right = self.now
+        self.now += YEAR
+        names = [self.enter() for _ in range(3)]
+        self.now = right + 5000
+        with patch.object(dates, "MOST_NAMED", 2):
+            self.open()
+        content = self.records()[-1]["content"]
+        self.assertEqual(content["breaches"], sorted(names)[:2])
+        self.assertEqual(content["count"], {"breaches": 3, "agents": 0})
+        self.assertLess(max(self.times()), self.now)
+
+    def test_who_asks_in_that_moment_changes_no_account(self):
+        """Somebody can still read what was there before, and store it afterwards."""
+        self.declare(("key-5", OTHERS[1]))
+        self.knowledge.breaches.withdraw(self.breach, "Another one", by=OPERATOR)
+        first, second = self.enter(), self.enter(OTHER)
+        self.close(first)
+        self.others_repair(second, harmed=AUTHORITY)
+        self.now += 2 * DAY
+        self.wrong(5000)
+        self.open(changed("repair/criticality", 1.01))
+        account = self.knowledge._account
+        with self.store.read() as db:
+            before = account.ledger(db, now=self.now, owners=())
+            self.set_right()
+            self.assertEqual(account.ledger(db, now=self.now, owners=()), before)
+        self.assertEqual(self.ambient().metrics.banked_excess, 1)
+
+    def test_that_is_done_once(self):
+        self.open()
+        with patch.object(self.store, "write", side_effect=AssertionError):
+            self.knowledge.settle()
+
+    def test_the_present_registration_has_no_date_in_the_future(self):
+        """An older version did not keep until when the one before it counted."""
+        right = self.now
+        self.now += YEAR
+        changes = {"metadata": {"owner": "team-1"}}
+        self.knowledge.agents.change(OTHER, changes, by=OPERATOR)
+        with self.store.write() as db:
+            db.execute("UPDATE former_agents SET until = NULL")
+        self.now = right + 5000
+        self.open()
+        with self.store.read() as db:
+            query = "SELECT since FROM agents WHERE agent_id = ?"
+            (since,) = db.execute(query, (OTHER,)).fetchone()
+        self.assertEqual(since, self.now - 1)
+
+    def test_the_order_is_right_before_anything_new_comes(self):
+        """With time servers, a program that starts trusts its clock only later."""
+        right = self.now
+        self.now += YEAR
+
+        def change(owner):
+            changes = {"metadata": {"owner": owner}}
+            self.knowledge.agents.change(OTHER, changes, by=OPERATOR)
+
+        change("team-1")
+        self.now = right + 5000
+        self.clock.distrust()
+        self.open()
+        self.clock.trust()
+        self.now += 5000
+        at = self.now
+        change("team-2")
+        self.now += 5000
+        name = self.enter(OTHER, late=self.now - at)
+        self.assertEqual(self.listed(name)["terminator"], "team-2")
+
+    def test_who_was_registered_in_the_future_can_be_removed_before_anybody_looks(self):
+        new = "agent:guarantor:7gen:optimized:00000001"
+        right = self.now
+        self.now += YEAR
+        self.register(agent_id=new, lineage_id="lineage-3")
+        self.knowledge.agents.remove(new, by=OPERATOR)
+        self.now = right + 5000
+        self.open()
+        with self.store.read() as db:
+            query = "SELECT registered_at, until FROM former_agents"
+            (found,) = db.execute(query).fetchall()
+        self.assertEqual(found, (self.now - 1, self.now - 1))
+
+    def test_nobody_amends_a_repair_before_it_was_anchored(self):
+        """Library would refuse such an account, and every action with it."""
+        order = self.took_part(("harm", AUTHORITY, {}))
+        self.now += 60_000
+        self.verify(route_followed=True)
+        self.confirm()
+        self.now -= 50_000
+        self.open()
+        self.say(order, "harm", AUTHORITY, **UNREPAIRED)
+        for wait in (5000, 60_000):
+            self.now += wait
+            self.work()
+            self.assertIsNotNone(self.knowledge.account())
 
     def test_only_a_trusted_clock_corrects_anything(self):
         before = self.times()

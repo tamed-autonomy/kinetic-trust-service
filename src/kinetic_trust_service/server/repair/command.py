@@ -54,24 +54,30 @@ def _make_key(options):
 
 def _show(order):
     """Print everything that the signature is about."""
-    breach = order["breach"]
+    breach, change = order["breach"], order.get("amendment")
     print(f"The order {plain(order['order_id'])} for the repair of a breach:")
     for title, value in (
         ("breach", breach["breach_id"]),
         ("record", breach["anchor"]),
-        ("agent", breach["agent_id"]),
+        ("rules of" if change else "agent", breach["agent_id"]),
         ("lineage", breach["lineage_id"]),
         ("kind", breach["entry_class"]),
         ("when", breach["breached_at"]),
         ("what happened", breach["reason"]),
         ("zone", order["zone_id"]),
         ("route to follow", order["route"]),
-        ("answers for the agent", order["seeker"]),
+        (f"answers for the {'rules' if change else 'agent'}", order["seeker"]),
         ("verifies the repair", order["verifier"]),
         ("ordered at", moment(order["issued_at"])),
         ("random number", order["nonce"]),
     ):
         print(f"  {title}: {plain(value)}")
+    if change:
+        print(f"  what has changed in them: {plain(change['text'])}")
+        for when in ("before", "after"):
+            print(f"  digest of the rules {when}: {change[when]}")
+        for anchor in change["cites"]:
+            print(f"  after the repair: {anchor}")
     for person, names in order["affected"].items():
         print(f"  affected: {plain(person)}")
         for name in names:

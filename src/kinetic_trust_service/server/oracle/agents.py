@@ -19,7 +19,7 @@ from ..common.refusal import Refusal
 from ..common.sources import lineage_of
 from .entries import bad, checked, unknown_agent
 
-__all__ = ["AGENT_TABLES", "AGENT_VERSIONS", "Agents", "draft"]
+__all__ = ["AGENT_ENDS", "AGENT_TABLES", "AGENT_VERSIONS", "Agents", "draft"]
 
 AGENT_TABLES = (
     """CREATE TABLE agents (
@@ -42,8 +42,11 @@ AGENT_TABLES = (
 # ones, with its own first moment. Without a value nothing has changed.
 AGENT_VERSIONS = ("ALTER TABLE agents ADD COLUMN since INTEGER",)
 
-_KEEP = """INSERT OR REPLACE INTO former_agents
-           SELECT agent_id, coalesce(since, registered_at), body FROM agents
+# Until when a former registration counted. Without a value nobody knows.
+AGENT_ENDS = ("ALTER TABLE former_agents ADD COLUMN until INTEGER",)
+
+_KEEP = """INSERT OR REPLACE INTO former_agents (agent_id, registered_at, body, until)
+           SELECT agent_id, coalesce(since, registered_at), body, ? FROM agents
            WHERE agent_id = ?"""
 
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -170,9 +173,12 @@ class Agents:
         return found and read_object(found[0].encode())
 
     @staticmethod
-    def find_then(db, agent, moment):
+    def find_then(db, agent, moment, *, owner=None, lineage=None):
         """Return the registration that an agent had at a moment, or the closest one.
-        The operator can have changed or removed it since."""
+        The operator can have changed or removed it since.
+
+        One with this ``owner`` and this ``lineage`` comes first, if somebody knows them.
+        """
         found = db.execute(
             """SELECT body FROM (
                    SELECT agent_id, coalesce(since, registered_at) AS start, body,
@@ -180,11 +186,30 @@ class Agents:
                    FROM agents
                    UNION ALL SELECT agent_id, registered_at, body, 1
                    FROM former_agents
-               ) WHERE agent_id = ?1
-               ORDER BY start <= ?2 DESC, abs(start - ?2), former LIMIT 1""",
-            (agent, moment),
+               ) WHERE agent_id = :agent
+               ORDER BY json_extract(body, '$.lineage_id') = :lineage
+                   AND json_extract(body, '$.metadata.owner') = ifnull(
+                       :owner, json_extract(body, '$.metadata.owner')) DESC,
+                   start <= :moment DESC, abs(start - :moment), former LIMIT 1""",
+            {"agent": agent, "moment": moment, "owner": owner, "lineage": lineage},
         ).fetchone()
         return found and read_object(found[0].encode())
+
+    @staticmethod
+    def during(db, start, end):
+        """Return the name, the owner and the lineage of each agent that was registered
+        at some moment from ``start`` to before ``end``, and when that began."""
+        members = """agent_id, json_extract(body, '$.metadata.owner'),
+                     json_extract(body, '$.lineage_id')"""
+        return db.execute(
+            f"""SELECT {members}, coalesce(since, registered_at) FROM agents
+                WHERE coalesce(since, registered_at) < :end
+                UNION ALL
+                SELECT {members}, registered_at FROM former_agents
+                WHERE registered_at < :end AND until > :start
+                ORDER BY 1, 4""",
+            {"start": start, "end": end},
+        ).fetchall()
 
     @staticmethod
     def owners(db):
@@ -288,7 +313,7 @@ class Agents:
             with checked():
                 for name in changes:
                     _CHANGING[name](after[name])
-            db.execute(_KEEP, (agent,))
+            db.execute(_KEEP, (self._now(), agent))
             db.execute(
                 "UPDATE agents SET body = ?, owner = ?, since = ? WHERE agent_id = ?",
                 (
@@ -307,7 +332,7 @@ class Agents:
         with self._store.write() as db:
             if self.find(db, agent) is None:
                 raise unknown_agent()
-            db.execute(_KEEP, (agent,))
+            db.execute(_KEEP, (self._now(), agent))
             db.execute("DELETE FROM agents WHERE agent_id = ?", (agent,))
             self._ended(db, agent)
             self._tell(db, agent)

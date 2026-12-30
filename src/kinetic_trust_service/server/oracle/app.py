@@ -21,7 +21,12 @@ from ..common.turns import Turns
 from ..common.web import Refusal, Response, Route, json_response
 from ..repair.review import LARGEST_STATEMENT
 from .entries import bad, checked, unknown_agent
-from .evidence import KNOWLEDGE_TABLES, RECONCILING_TABLES, Knowledge
+from .evidence import (
+    AMENDING_TABLES,
+    KNOWLEDGE_TABLES,
+    RECONCILING_TABLES,
+    Knowledge,
+)
 from .facts import Facts
 from .measuring import MEASURING_TABLES, Measuring
 from .proofs import LONGEST_PROOF, PROOF_TABLES, Proofs
@@ -36,6 +41,7 @@ UPGRADES = (
     (*MEASURING_TABLES, *PROOF_TABLES),
     REPAIR_TABLES,
     RECONCILING_TABLES,
+    AMENDING_TABLES,
 )
 
 # An agent can have a history of 500 acts.
@@ -179,8 +185,12 @@ class Oracle:
     async def _enter(self, function, *arguments, request):
         """Store what the operator says, with who said it."""
         self._check_time()
-        by = request.caller.ktp_id
-        return await asyncio.to_thread(function, *arguments, by=by)
+
+        def enter():
+            self.knowledge.settle()
+            return function(*arguments, by=request.caller.ktp_id)
+
+        return await asyncio.to_thread(enter)
 
     async def _work(self, function, *arguments, **more):
         """Do what others rely on, if nothing at all is wrong with this program."""
@@ -188,6 +198,7 @@ class Oracle:
         def work():
             if self.program.problems():
                 raise Refusal(503, "UNAVAILABLE", "The Oracle cannot do this now")
+            self.knowledge.settle()
             return function(*arguments, **more)
 
         return await asyncio.to_thread(work)

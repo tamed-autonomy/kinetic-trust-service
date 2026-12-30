@@ -4,7 +4,7 @@ import json
 from hashlib import sha256
 from pathlib import Path
 
-__all__ = ["SUITES", "Suite", "official"]
+__all__ = ["SUITES", "Suite", "cases_of", "official"]
 
 _PLACE = Path(__file__).with_name("cases")
 # The digest of each file in the release. Nobody may adapt a case to the server.
@@ -27,6 +27,10 @@ _PINS = {
     ),
     "core-levels-v1": (
         "39738d5f119d69607deb3f84a5797dcdd9e1fea9824980d9e81fc150cfcc415b",
+        "vectors",
+    ),
+    "breach-reconciliation-v1": (
+        "4fe56f6d23d8f305de1582b4992139e6c0d1254222852d8465596ca080e1a6e5",
         "vectors",
     ),
 }
@@ -60,3 +64,8 @@ def official(suite, *names):
         return test
 
     return mark
+
+
+def cases_of(test):
+    """Return the official cases of the running test, in the order of its marks."""
+    return [case for _, _, case in getattr(test, test._testMethodName).official]

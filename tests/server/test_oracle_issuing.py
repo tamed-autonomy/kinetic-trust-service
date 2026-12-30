@@ -155,6 +155,21 @@ class Allowing(WorkingCase):
                     reply = await self.ask(method, path, body, kind=kind)
                     self.assertEqual(reply.status_code == 403, kind not in allowed)
 
+    async def test_the_dates_are_in_order_before_anything_counts(self):
+        """With time servers, a program that starts trusts its clock only later. Whoever
+        asks can be faster than its next look."""
+        await self.begin()
+        for path, body, kind in (
+            (AGENTS, registration(), "operator"),
+            (PROOFS, self.wish(), "agent"),
+        ):
+            with (
+                self.subTest(path=path),
+                patch.object(self.oracle.knowledge, "settle") as settle,
+            ):
+                await self.ask("POST", path, body, kind=kind)
+                settle.assert_called()
+
     async def test_nothing_is_signed_without_the_flight_recorder(self):
         await self.begin(recorder=False, pep=False)
         await self.prepare_agent()
