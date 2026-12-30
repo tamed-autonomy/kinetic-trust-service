@@ -282,11 +282,12 @@ class Closings:
         Library accepts no repair with somebody ``silent`` without the route.
         """
         now, entered = self._now(), {}
+        bound = breach["rule"] and self._broken.bound(db, breach, order)
         for person in silent:
             if person == order["seeker"]:
                 # They were there, because they acknowledged the breach.
                 continue
-            for agent in self._asked_of(db, breach, order, person):
+            for agent in self._asked_of(db, breach, order, person, bound):
                 (lineage,) = nonattendance_breach_lineages(
                     seeking_lineage=breach["lineage_id"],
                     seeker_attended=True,
@@ -314,20 +315,18 @@ class Closings:
                 )
         return list(entered.values())
 
-    def _asked_of(self, db, breach, order, person):
+    def _asked_of(self, db, breach, order, person, bound):
         """Return each agent for which somebody has to take part, as it was registered
-        when that became their duty."""
+        when that became their duty. ``bound`` says that for a breach of the rules."""
         names = agents_of(order["affected"], person)
         if not breach["rule"]:
             at = read_time(breach["breached_at"])
             return [self._agent_of(db, name, at) for name in names]
         # The agent can have another owner and another lineage by now.
         found = [
-            self._agent_of(db, name, at)
-            for (owner, _), (name, at) in sorted(
-                self._broken.bound(db, breach, order["affected"]).items()
-            )
-            if owner == person and name in names
+            self._agent_of(db, name, at, owner=owner, lineage=lineage)
+            for (owner, lineage), (name, at) in sorted(bound.items())
+            if owner == person
         ]
         if {agent["agent_id"] for agent in found} != set(names):
             raise conflict(
@@ -411,49 +410,6 @@ class Closings:
         )
         for each in {agent, *Agents.in_lineage(db, lineage)}:
             self._ended(db, each)
-
-    def correct(self):
-        """Bring back to now every time that a wrong clock has put into the future.
-
-        That can happen without time servers, until an operator sets the clock back.
-        Library refuses an account in which something has not happened yet.
-        """
-        if not self._clock.read().healthy:
-            return
-        now, moments = self._now(), ("breached_at", "entered_at")
-        late = "SELECT breach_id FROM {} WHERE max({}, {}) > ?"
-        queries = (
-            late.format("breaches", *moments),
-            late.format("reconciled", "anchored_at", "0"),
-            late.format("harm_raised", "raised_at", "0"),
-            late.format("reconciled", "json_extract(facts, '$.since')", "0"),
-        )
-        with self._store.read() as db:
-            names = {name for each in queries for (name,) in db.execute(each, (now,))}
-            agents, rules = Agents.late(db, now), self._broken.since(db) > now
-        if not names and not agents and not rules:
-            return
-        with self._store.write() as db:
-            for table, columns in (
-                ("breaches", moments),
-                ("reconciled", ("anchored_at",)),
-                ("harm_raised", ("raised_at",)),
-            ):
-                for column in columns:
-                    db.execute(
-                        f"UPDATE {table} SET {column} = ?1 WHERE {column} > ?1", (now,)
-                    )
-            db.execute(
-                """UPDATE reconciled SET facts = json_set(facts, '$.since', ?1)
-                   WHERE json_extract(facts, '$.since') > ?1""",
-                (now,),
-            )
-            Agents.correct(db, now)
-            # In the same moment, so that no breach gets under other rules.
-            self._broken.correct(db, now)
-            content = {"event": "times_corrected", "breaches": sorted(names)}
-            content["agents"] = agents
-            self._put(db, new_record("system_event", at=now, content=content))
 
     def forget(self):
         """Remove who took part in old repairs, and what they said.

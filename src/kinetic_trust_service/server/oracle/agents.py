@@ -173,9 +173,12 @@ class Agents:
         return found and read_object(found[0].encode())
 
     @staticmethod
-    def find_then(db, agent, moment):
+    def find_then(db, agent, moment, *, owner=None, lineage=None):
         """Return the registration that an agent had at a moment, or the closest one.
-        The operator can have changed or removed it since."""
+        The operator can have changed or removed it since.
+
+        One with this ``owner`` and this ``lineage`` comes first, if somebody knows them.
+        """
         found = db.execute(
             """SELECT body FROM (
                    SELECT agent_id, coalesce(since, registered_at) AS start, body,
@@ -183,9 +186,12 @@ class Agents:
                    FROM agents
                    UNION ALL SELECT agent_id, registered_at, body, 1
                    FROM former_agents
-               ) WHERE agent_id = ?1
-               ORDER BY start <= ?2 DESC, abs(start - ?2), former LIMIT 1""",
-            (agent, moment),
+               ) WHERE agent_id = :agent
+               ORDER BY json_extract(body, '$.lineage_id') = :lineage
+                   AND json_extract(body, '$.metadata.owner') = ifnull(
+                       :owner, json_extract(body, '$.metadata.owner')) DESC,
+                   start <= :moment DESC, abs(start - :moment), former LIMIT 1""",
+            {"agent": agent, "moment": moment, "owner": owner, "lineage": lineage},
         ).fetchone()
         return found and read_object(found[0].encode())
 
@@ -204,44 +210,6 @@ class Agents:
                 ORDER BY 1, 4""",
             {"start": start, "end": end},
         ).fetchall()
-
-    @staticmethod
-    def late(db, now):
-        """Return the agents with a date that is later than now."""
-        rows = db.execute(
-            """SELECT agent_id FROM agents WHERE registered_at > ?1
-               UNION SELECT agent_id FROM former_agents
-               WHERE max(registered_at, ifnull(until, 0)) > ?1 ORDER BY 1""",
-            (now,),
-        )
-        return [agent for (agent,) in rows]
-
-    @staticmethod
-    def correct(db, now):
-        """Bring back to now every date of an agent that is later."""
-        former = {}
-        query = """SELECT registered_at FROM former_agents
-                   WHERE agent_id = ? ORDER BY registered_at DESC"""
-        for agent in Agents.late(db, now):
-            former[agent] = [start for (start,) in db.execute(query, (agent,))]
-        for table, column in (
-            ("agents", "registered_at"),
-            ("agents", "since"),
-            ("former_agents", "until"),
-        ):
-            db.execute(f"UPDATE {table} SET {column} = ?1 WHERE {column} > ?1", (now,))
-        for agent, starts in former.items():
-            # They keep their order, and each has a first moment of its own.
-            dates, latest = [], now
-            for start in starts:
-                dates.append((min(start, latest), agent, start))
-                latest = dates[-1][0] - 1
-            # The oldest one first, so that no two have the same one in between.
-            db.executemany(
-                """UPDATE former_agents SET registered_at = ?
-                   WHERE agent_id = ? AND registered_at = ?""",
-                reversed(dates),
-            )
 
     @staticmethod
     def owners(db):

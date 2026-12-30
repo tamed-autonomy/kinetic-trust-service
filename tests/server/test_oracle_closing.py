@@ -615,6 +615,12 @@ class Amending(ClosingCase):
         self.assertEqual(found.readiness_after, closed)
         self.assertEqual(self.ceiling(), self.reduced(".4"))
 
+    def test_who_says_later_that_nothing_remains_raises_no_cost(self):
+        self.confirm()
+        self.say(self.placed, "harm", CUSTOMER)
+        self.assertIs(self.dearer, False)
+        self.assertEqual(self.ceiling(), self.reduced(".25"))
+
     def test_nothing_that_somebody_says_later_costs_less(self):
         self.confirm()
         self.say(self.placed, "harm", CUSTOMER, unrepaired=True)

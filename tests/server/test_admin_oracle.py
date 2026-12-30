@@ -239,6 +239,7 @@ class RepairingABreach(AskingTheOracle, RepairingCase):
     async def test_from_the_breach_to_what_everybody_says(self):
         await self.break_a_rule()
         printed = await self.listed()
+        self.assertIn(f"{self.name}  {AGENT}\n", printed)
         self.assertIn(f"no key counts now for: {CUSTOMER}", printed)
         self.assertIn("no repair is ordered", printed)
         public = self.make_key(CUSTOMER)

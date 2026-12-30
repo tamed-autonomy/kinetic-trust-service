@@ -205,6 +205,8 @@ class RepairCommands(RepairCase):
             *(self.order[name] for name in names),
             issued_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
             f"  zone: {self.order['zone_id']}\n",
+            f"  agent: {breach['agent_id']}\n",
+            f"  answers for the agent: {self.order['seeker']}\n",
             f"affected: {CUSTOMER}\n",
             # Each on a line of its own, because a name can have a comma in it.
             f"affected: team-others\n    for: {OTHER}\n    for: agent:b, for x\n",

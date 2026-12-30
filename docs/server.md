@@ -216,8 +216,10 @@ ktp-admin clock reset /srv/ktp/oracle
 
 Do this only after such a mistake. The stored time is what keeps expired rights from
 becoming valid again. If the program has made a signing key in the meantime, replace
-it. Breaches and repairs that the Oracle has stored with a time in the future get the
-present time when it starts again, and the Flight Recorder hears which ones.
+it. When the Oracle starts again and trusts its clock, it brings back to now every date
+in the future that it has stored for a breach, a repair, an agent or the rules. They keep
+their order. So each breach still belongs to the rules and to the owner of its time. The
+Flight Recorder hears which breaches and which agents have another date now.
 
 To see what a program needs, ask it. `--as` names your own directory with `secret`,
 `tls.key` and `tls.pem`:
@@ -743,9 +745,10 @@ It keeps which breaches led to this. Each breach counts for the rules under whic
 happened, whatever you declare later. So breaches under two sets of rules do not add up,
 and the same breaches do not break the next rules as well. If some show only after a
 change, they still break the rules of their time. A new breach under rules that are broken
-already belongs to that. How many it takes, and in which time, always follows from the
-rules of now. KTP-REPAIR does not say what counts if the rules change in between, so this
-is a choice of these programs.
+already belongs to that. How many it takes follows from the rules of their time, as
+KTP-REPAIR says, and the time that counts from the rules of now. KTP-REPAIR does not say
+what counts if the rules change in between, so this is a choice of these programs. Rules
+count from the moment in which the Oracle has started with them and trusts its clock.
 
 A tier is different: one that begins or rises after a change counts against the new rules,
 with all breaches behind it.
@@ -759,9 +762,10 @@ rule at the same time.
 
 Nobody can withdraw a breach of the rules while the breaches that led to it still stand.
 If some of those never happened, withdraw them first. For a class, fewer than `recurrence`
-must be left. For a tier it must be none, because nobody can say which of them made the
-difference, and while the tier goes on those that came later count as well. That the
-pattern is over, or the tier, repairs nothing.
+must be left. The rules were never broken then, and nobody can order a repair of them any
+more: withdraw this breach too. For a tier it must be none, because nobody can say which
+of them made the difference, and while the tier goes on those that came later count as
+well. That the pattern is over, or the tier, repairs nothing.
 
 The status page warns until the rules are repaired. That takes other rules, and
 [a repair](#the-repair-of-a-breach) with these differences:
@@ -786,7 +790,8 @@ The status page warns until the rules are repaired. That takes other rules, and
 5. Everybody is asked whom the broken rules bound: the owner of each agent that was
    registered at some time between the breach of the rules and their change, or whose
    breach led to it. Rules are broken with the last breach that it takes, even if the
-   Oracle hears of that much later, and by a tier when the Oracle sees that. It does not
+   Oracle hears of that much later, and by a tier when the Oracle sees that. If you go
+   back to rules after their repair, they are broken again from that moment. It does not
    matter if that agent is gone since, or has another owner.
    Who came only after the change is not asked. As with every agent that was harmed, **an
    owner who does not answer commits a breach**, once the verifier confirms that the route

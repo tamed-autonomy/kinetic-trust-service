@@ -232,6 +232,19 @@ class TheZone(ClosingCase):
         self.now += 9 * DAY
         self.assertEqual(self.reproduction(), 0)
 
+    def test_the_time_that_counts_for_that_has_an_exact_start(self):
+        """It is the first moment of the oldest window."""
+        for late, found in ((-1, {"n": "1", "d": "5"}), (0, 0)):
+            with self.subTest(late=late):
+                self.setUp()
+                placed = self.close(self.enter())
+                self.now += DAY - self.now % DAY
+                first = self.now
+                self.enter(entry_class=AWAY)
+                self.say(placed, "harm", AUTHORITY, **UNREPAIRED)
+                self.now = first + 8 * DAY + late
+                self.assertEqual(self.reproduction(), found)
+
     def test_many_breaches_are_compared_with_their_number(self):
         for _ in range(11):
             self.enter()

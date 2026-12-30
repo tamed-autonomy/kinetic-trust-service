@@ -21,6 +21,7 @@ from .breaches import BREACH_SHARES, BREACH_TABLES, Breaches
 from .broken_rules import RULE_TABLES, BrokenRules
 from .closing import CLOSING_TABLES, RAISE_TABLES, Closings
 from .costs import wire_share, wire_standing
+from .dates import Dates
 from .entries import checked
 from .readings import Readings
 from .repairs import Repairs
@@ -59,7 +60,8 @@ def _shown(number):
 class Knowledge:
     """``put`` stores a record with a change, and ``people`` are those who can sign for
     a repair. After ``kept_days`` nobody needs to know any more who took part in one.
-    ``hears`` are watchers of the outbox, and ``jobs`` need a turn now and then."""
+    ``hears`` are watchers of the outbox, and ``jobs`` need a turn now and then. Call
+    ``settle`` before anything that needs the time."""
 
     def __init__(self, rules, store, *, put, clock, people, kept_days):
         self._rules = rules
@@ -109,10 +111,15 @@ class Knowledge:
             closings=self.closings,
             broken=self.broken,
         )
-        self._account = Account(rules, store, known=clock.known)
+        self._account = Account(rules, store)
+        self._dates = Dates(
+            store, put=put, clock=clock, hears=(self.broken.begin, self._account.begin)
+        )
+        self.settle = self._dates.settle
+        self.settle()
         self.hears = (self.breaches.confirmed, self.closings.confirmed)
         self.jobs = (
-            *(self.closings.correct, self.broken.look),
+            *(self.settle, self.broken.look),
             *(self.closings.forget, self.soul.forget),
         )
         self.assessments = Assessments(

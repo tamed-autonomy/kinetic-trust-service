@@ -1,6 +1,7 @@
 """What a wrong clock can do to the breaches of a zone: nothing that lasts."""
 
 import unittest
+from unittest.mock import patch
 
 from kinetic_trust_service.server.common.records import write_time
 
@@ -127,13 +128,19 @@ class Storing(WrongClockCase):
         self.say(order, "harm", AUTHORITY, **UNREPAIRED)
         self.now = right + 5000
         self.assertGreater(max(self.times()), self.now)
-        self.work()
+        self.open()
         self.assertLessEqual(max(self.times()), self.now)
         self.assertIsNotNone(self.knowledge.account())
 
     def test_what_an_agent_was_in_the_future_keeps_its_order(self):
-        """Each registration stays, because a breach can belong to it."""
+        """Each registration stays, because a breach can belong to it. One from just
+        before now makes room, and only then."""
+        for later, change in ((0, -4), (3, -1), (4, 0)):
+            with self.subTest(later=later):
+                self.setUp()
+                self.keep_order(later, change)
 
+    def keep_order(self, later, moved):
         def change(owner):
             changes = {"metadata": {"owner": owner}}
             self.knowledge.agents.change(OTHER, changes, by=OPERATOR)
@@ -154,35 +161,91 @@ class Storing(WrongClockCase):
         self.now += YEAR
         for owner in ("team-1", "team-2", "team-3"):
             change(owner)
-        # Back to the very moment in which the agent changed for the first time.
-        self.now = right
-        self.work()
-        former, now = dates()
+        self.now = now = right + later
+        self.open()
+        former, present = dates()
         self.assertEqual(
             former,
             [
-                ("team-others", first, right),
-                ("team-0", right - 2, right),
-                ("team-1", right - 1, right),
-                ("team-2", right, right),
+                ("team-others", first, right + moved),
+                ("team-0", right + moved, now - 3),
+                ("team-1", now - 3, now - 2),
+                ("team-2", now - 2, now - 1),
             ],
         )
-        self.assertEqual(now, (first, right))
+        self.assertEqual(present, (first, now - 1))
         self.now += 5000
-        self.work()
-        self.assertEqual(dates(), (former, now))
+        self.open()
+        self.assertEqual(dates(), (former, present))
+
+    def test_the_record_names_only_what_was_in_the_future(self):
+        self.now += 5000
+        right = self.now
+        near = self.enter()
+        self.now += YEAR
+        late = self.enter()
+        self.now = right
+        self.open()
+        content = self.records()[-1]["content"]
+        self.assertEqual(
+            content, {"event": "times_corrected", "breaches": [late], "agents": []}
+        )
+        self.assertNotIn(near, content["breaches"])
+        self.assertLess(max(self.times()), right)
+
+    def test_that_is_done_once(self):
+        self.open()
+        with patch.object(self.store, "write", side_effect=AssertionError):
+            self.knowledge.settle()
+
+    def test_the_present_registration_has_no_date_in_the_future(self):
+        """An older version did not keep until when the one before it counted."""
+        right = self.now
+        self.now += YEAR
+        changes = {"metadata": {"owner": "team-1"}}
+        self.knowledge.agents.change(OTHER, changes, by=OPERATOR)
+        with self.store.write() as db:
+            db.execute("UPDATE former_agents SET until = NULL")
+        self.now = right + 5000
+        self.open()
+        with self.store.read() as db:
+            query = "SELECT since FROM agents WHERE agent_id = ?"
+            (since,) = db.execute(query, (OTHER,)).fetchone()
+        self.assertEqual(since, self.now - 1)
+
+    def test_the_order_is_right_before_anything_new_comes(self):
+        """With time servers, a program that starts trusts its clock only later."""
+        right = self.now
+        self.now += YEAR
+
+        def change(owner):
+            changes = {"metadata": {"owner": owner}}
+            self.knowledge.agents.change(OTHER, changes, by=OPERATOR)
+
+        change("team-1")
+        self.now = right + 5000
+        self.clock.distrust()
+        self.open()
+        self.clock.trust()
+        self.now += 5000
+        at = self.now
+        change("team-2")
+        self.now += 5000
+        name = self.enter(OTHER, late=self.now - at)
+        self.assertEqual(self.listed(name)["terminator"], "team-2")
 
     def test_who_was_registered_in_the_future_can_be_removed_before_anybody_looks(self):
         new = "agent:guarantor:7gen:optimized:00000001"
         right = self.now
         self.now += YEAR
         self.register(agent_id=new, lineage_id="lineage-3")
-        self.now = right + 5000
         self.knowledge.agents.remove(new, by=OPERATOR)
-        self.work()
+        self.now = right + 5000
+        self.open()
         with self.store.read() as db:
-            (found,) = db.execute("SELECT registered_at FROM former_agents").fetchall()
-        self.assertEqual(found, (self.now,))
+            query = "SELECT registered_at, until FROM former_agents"
+            (found,) = db.execute(query).fetchall()
+        self.assertEqual(found, (self.now - 1, self.now - 1))
 
     def test_nobody_amends_a_repair_before_it_was_anchored(self):
         """Library would refuse such an account, and every action with it."""
@@ -191,6 +254,7 @@ class Storing(WrongClockCase):
         self.verify(route_followed=True)
         self.confirm()
         self.now -= 50_000
+        self.open()
         self.say(order, "harm", AUTHORITY, **UNREPAIRED)
         for wait in (5000, 60_000):
             self.now += wait

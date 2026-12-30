@@ -96,34 +96,30 @@ class _Row(NamedTuple):
 
 
 class Account:
-    """``known`` gives milliseconds since 1970 that have surely come."""
-
-    def __init__(self, rules, store, *, known):
+    def __init__(self, rules, store):
         self._rules = rules
         self._store = store
         self._composed = None
-        self._keep_profile(known() // 1000)
 
-    def _keep_profile(self, now):
+    def begin(self, db, now):
         """Remember the rules about repairs, if they are others than the last time.
 
         An excess counts by the rules of its time. New ones must not clear it.
         """
-        raw = self._rules.policy.ambient
+        now, raw, self._composed = now // 1000, self._rules.policy.ambient, None
         query = """SELECT number, since, body FROM ambient_profiles
                    ORDER BY number DESC LIMIT 1"""
-        with self._store.write() as db:
-            # Such a time came from a wrong clock, so those rules never counted.
-            db.execute("DELETE FROM ambient_profiles WHERE since > ?", (now,))
-            last = db.execute(query).fetchone()
-            if last is not None and _essence(last[2]) == _essence(raw):
-                return
-            if last is not None and last[1] == now:
-                # The one before did not last a second.
-                db.execute("DELETE FROM ambient_profiles WHERE number = ?", (last[0],))
-            db.execute(
-                "INSERT INTO ambient_profiles (since, body) VALUES (?, ?)", (now, raw)
-            )
+        # Such a time came from a wrong clock, so those rules never counted.
+        db.execute("DELETE FROM ambient_profiles WHERE since > ?", (now,))
+        last = db.execute(query).fetchone()
+        if last is not None and _essence(last[2]) == _essence(raw):
+            return
+        if last is not None and last[1] == now:
+            # The one before did not last a second.
+            db.execute("DELETE FROM ambient_profiles WHERE number = ?", (last[0],))
+        db.execute(
+            "INSERT INTO ambient_profiles (since, body) VALUES (?, ?)", (now, raw)
+        )
 
     @staticmethod
     def _earlier(db):
@@ -184,11 +180,12 @@ class Account:
 
         KTP-REPAIR says what to measure and gives no formula. This one is ours.
         """
-        entered = Counter(row.entry_class for row in rows if row.entered_at >= start)
+        recent = [row for row in rows if row.entered_at >= start]
+        entered = Counter(row.entry_class for row in recent)
         raised = sum(
             any(time * 1000 >= start for time in row.raised_at()) for row in rows
         )
-        broken = sum(row.rule is not None and row.entered_at >= start for row in rows)
+        broken = sum(row.rule is not None for row in recent)
         further = entered[AWAY] + raised + broken
         found = Fraction(further, max(_FEWEST, entered.total(), further))
         if not found:

@@ -92,6 +92,8 @@ class Clock:
 
     def trust(self):
         self._last = None
+        # A program does this before anything else.
+        self._test.knowledge.settle()
 
     @property
     def healthy(self):

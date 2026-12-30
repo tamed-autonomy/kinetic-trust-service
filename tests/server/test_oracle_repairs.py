@@ -7,9 +7,8 @@ from unittest.mock import patch
 from kinetic_trust_service.server.common.people import read_people
 from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.common.rules import digest
-from kinetic_trust_service.server.oracle.account import Account
 from kinetic_trust_service.server.oracle.breaches import Breaches
-from kinetic_trust_service.server.oracle.broken_rules import BrokenRules
+from kinetic_trust_service.server.oracle.dates import Dates
 
 from .oracle import AGENT, NOW, OPERATOR, OTHER, registration
 from .repairing import (
@@ -90,9 +89,8 @@ class FromBefore(BreachCase):
             return super().know(put)
         # The first time, there is no place for the rules yet.
         with (
-            patch.object(Account, "_keep_profile"),
+            patch.object(Dates, "settle"),
             patch.object(Breaches, "_keep_shares"),
-            patch.object(BrokenRules, "correct"),
         ):
             return super().know(put)
 
@@ -129,7 +127,7 @@ class FromTheFirstRepairs(FromBefore):
     def know(self, put):
         if len(self.UPGRADES) == len(BreachCase.UPGRADES):
             return BreachCase.know(self, put)
-        with patch.object(BrokenRules, "correct"):
+        with patch.object(Dates, "settle"):
             return BreachCase.know(self, put)
 
     def test_an_older_breach_stays_open_and_can_only_be_entered_again(self):

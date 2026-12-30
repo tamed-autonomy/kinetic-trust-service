@@ -1,12 +1,15 @@
 """The breaches in the zone, and what they mean for the agents."""
 
 import unittest
+from unittest.mock import patch
 
+import rfc8785
 from kinetic_trust_library.v3.api import ValidationError
 from kinetic_trust_library.v3.wire_precision import wire_floor
 
 from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.common.sources import Sources
+from kinetic_trust_service.server.oracle import breaches
 
 from .oracle import AGENT, NOW, OPERATOR, OTHER, KnowledgeCase
 from .zone import REPORT, zone_rules
@@ -418,10 +421,20 @@ class Entering(BreachCase):
         self.assertTrue(self.repair().reentry_eligible)
         self.assertEqual(self.ambient().pressure_floor, 0)
 
+    def test_the_names_of_the_affected_have_a_largest_size(self):
+        """An order has all of them, and everybody signs it."""
+        name = "Example Customer Ltd"
+        size = len(rfc8785.dumps({name: [name]}))
+        with patch.object(breaches, "LONGEST_NAMES", size):
+            self.enter(affected=[name])
+        with patch.object(breaches, "LONGEST_NAMES", size - 1):
+            self.refused(400, "too long", self.enter, affected=[name])
+
     def test_only_a_known_breach_can_be_withdrawn(self):
         name = self.enter()
         withdraw = self.knowledge.breaches.withdraw
-        self.refused(404, "no such breach", withdraw, "breach-1", "x", by=OPERATOR)
+        for unknown in ("breach-1", [name], None):
+            self.refused(404, "no such breach", withdraw, unknown, "x", by=OPERATOR)
         self.refused(400, "reason", withdraw, name, "", by=OPERATOR)
 
     def test_the_operator_sees_every_breach(self):

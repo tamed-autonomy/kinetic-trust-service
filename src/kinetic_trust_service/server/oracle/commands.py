@@ -247,9 +247,8 @@ def _breach_order(options):
         "breach_id": options.breach,
         "verifier": options.verifier,
         "replace": options.replace,
+        "amendment": options.amendment,
     }
-    if options.amendment is not None:
-        body["amendment"] = options.amendment
     order = _ask(options, "POST", "/v1/breaches/order", body)
     write_public(options.out, json.dumps(order, indent=2).encode())
     people = ", ".join((order["seeker"], *order["affected"], order["verifier"]))
