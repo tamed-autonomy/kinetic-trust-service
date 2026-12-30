@@ -19,7 +19,7 @@ from kinetic_trust_service.server.repair.statements import STATEMENT, check_stat
 from .oracle import OTHER
 from .repairing import CUSTOMER, OWNER
 from .test_admin import Commands
-from .test_repair_statements import ORDER
+from .test_repair_statements import AMENDING, ORDER
 from .zone import PASSPHRASE
 
 
@@ -212,6 +212,24 @@ class RepairCommands(RepairCase):
             self.assertIn(text, printed)
         self.assertIn("You do not take part", printed)
         self.assertFalse(out.exists())
+
+    def test_everybody_sees_how_the_rules_have_changed(self):
+        self.order["amendment"] = AMENDING["amendment"]
+        self.order["breach"] = {**self.order["breach"], "agent_id": "zone:test"}
+        self.write(self.order)
+        printed = self.sign("harm", CUSTOMER, "--unrepairable")
+        change = self.order["amendment"]
+        for text in (
+            "  rules of: zone:test\n",
+            f"  answers for the rules: {OWNER}\n",
+            f"  what has changed in them: {change['text']}\n",
+            f"  digest of the rules before: {change['before']}\n",
+            f"  digest of the rules after: {change['after']}\n",
+            *(f"  after the repair: {anchor}\n" for anchor in change["cites"]),
+        ):
+            self.assertIn(text, printed)
+        self.assertNotIn("agent:", printed)
+        self.assertIn(self.order["amendment"]["text"], printed)
 
     def test_an_order_cannot_change_what_the_screen_shows(self):
         self.order["breach"] = {**self.order["breach"], "reason": "\x1b[2K\u0430"}

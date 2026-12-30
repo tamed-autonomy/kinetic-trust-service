@@ -19,7 +19,7 @@ from kinetic_trust_service.server.common.signing_key import open_signing_key
 from kinetic_trust_service.server.repair.command import main as repair
 
 from .oracle import OTHER, registration
-from .repairing import CUSTOMER, OWNER, VERIFIER
+from .repairing import AUTHORITY, CUSTOMER, OWNER, VERIFIER
 from .test_admin import Commands
 from .test_oracle import OracleCase, RepairingCase
 from .zone import (
@@ -145,6 +145,7 @@ class TellingWhatOthersSay(AskingTheOracle):
         printed = await self.command(self.do, "breach", "list")
         self.assertIn("There is no open breach.\n", printed)
         self.assertIn("Its capacity: 4.", printed)
+        self.assertIn("this tier of KTP-REPAIR: normal.", printed)
         self.assertIn("breach index 0, excess 0, pressure on every agent 0,", printed)
         printed = await self.command(
             self.do, "breach", "enter", AGENT, "misattestation",
@@ -186,7 +187,7 @@ class RepairingABreach(AskingTheOracle, RepairingCase):
     def prepare(self):
         """Those whom the operator knows make their keys before."""
         people = {}
-        for person in (OWNER, VERIFIER):
+        for person in (OWNER, VERIFIER, AUTHORITY):
             people |= json.loads(self.make_key(person).read_text())
         for entry in people.values():
             entry["verifies"] = entry["person"] == VERIFIER
@@ -203,11 +204,11 @@ class RepairingABreach(AskingTheOracle, RepairingCase):
         self.repair(self.do, "key", *words)
         return public
 
-    async def order(self, *, check=None, text=()):
+    async def order(self, *, check=None, text=(), more=()):
         self.placed = self.desk / f"order-{len(list(self.desk.iterdir()))}.json"
         return await self.command(
             check or self.do, "breach", "order", self.name,
-            "--verifier", VERIFIER, "--out", self.placed, text=text,
+            "--verifier", VERIFIER, "--out", self.placed, *more, text=text,
         )  # fmt: skip
 
     async def say(self, person, kind, *more):
@@ -223,14 +224,17 @@ class RepairingABreach(AskingTheOracle, RepairingCase):
 
     async def break_a_rule(self, affected=CUSTOMER):
         await self.register()
+        await self.enter(affected)
+        (breach,) = self.oracle.knowledge.breaches.listed()
+        self.name = breach["breach_id"]
+        await self.until(self.anchor)
+
+    async def enter(self, affected):
         await self.command(
             self.do, "breach", "enter", AGENT, "misattestation",
             "--at", f"{self.day(-1)}T08:00:00Z", "--affected", affected,
             "--reason", "It said that it had asked",
         )  # fmt: skip
-        (breach,) = self.oracle.knowledge.breaches.listed()
-        self.name = breach["breach_id"]
-        await self.until(self.anchor)
 
     async def test_from_the_breach_to_what_everybody_says(self):
         await self.break_a_rule()
@@ -269,14 +273,14 @@ class RepairingABreach(AskingTheOracle, RepairingCase):
     def closed(self):
         return self.oracle.knowledge.repairs.listed()[0]["closed"]
 
-    async def verify(self, *more):
+    async def verify(self, *more, name="review"):
         """Send the review to the verifier, and hand in what they sign."""
-        review = self.desk / "review.json"
+        review = self.desk / f"{name}.json"
         printed = await self.command(
             self.do, "breach", "review", self.name, "--out", review
         )
         self.assertIn(f"Send it to: {VERIFIER}", printed)
-        out, key = self.desk / "verified.json", self.desk / "Verifier-Ltd.key"
+        out, key = self.desk / f"{name}-verified.json", self.desk / "Verifier-Ltd.key"
         words = ("verify", review, "--key", key, "--out", out, *more)
         await asyncio.to_thread(self.repair, self.do, *words)
         printed = await self.command(self.do, "breach", "statement", out)
@@ -298,6 +302,45 @@ class RepairingABreach(AskingTheOracle, RepairingCase):
             f"Not to take part is another breach: {new['breach_id']}", printed
         )
         self.assertIn(new["breach_id"], await self.listed())
+
+    def broken(self):
+        """Return the breach of the rules as soon as the chain has it."""
+        found = [
+            each for each in self.oracle.knowledge.repairs.listed() if each["rule"]
+        ]
+        return found and found[0]["anchor"] and found[0]
+
+    async def test_rules_under_which_breaches_recur_are_repaired_by_others(self):
+        await self.break_a_rule(affected=AUTHORITY)
+        await self.order()
+        await self.say(OWNER, "seek", "--until", self.day(3))
+        await self.say(OWNER, "acknowledge")
+        await self.say(AUTHORITY, "harm", "--remains", "One report is lost")
+        await self.verify()
+        await self.until(self.closed)
+        for _ in range(2):
+            await self.enter(AUTHORITY)
+        await self.until(self.broken)
+        self.name = self.broken()["breach_id"]
+        printed = await self.listed()
+        self.assertIn(f"{self.name}  the rules of {AUTHORITY}\n", printed)
+        self.assertIn("3 breaches of the class misattestation", printed)
+        await self.order(check=self.refused, text=("amendment: says what has changed",))
+        text = "An agent has to show whom it asked"
+        words = {"more": ("--amendment", text)}
+        await self.order(check=self.refused, text=("the same rules",), **words)
+        # A start with another declaration does this.
+        self.oracle.knowledge.broken._rules.definition = "sha256:" + "f" * 64
+        printed = await self.order(**words)
+        self.assertIn(f"Send it to: {AUTHORITY}, {OWNER}, {VERIFIER}", printed)
+        await self.say(AUTHORITY, "seek", "--until", self.day(3))
+        await self.say(AUTHORITY, "acknowledge")
+        await self.say(OWNER, "harm", "--remains", "None")
+        await self.verify(name="other")
+        await self.until(lambda: self.broken()["closed"])
+        self.assertNotIn(self.name, await self.listed())
+        printed = await self.command(self.do, "breach", "list", "--all")
+        self.assertRegex(printed, "closed at .*, by other rules\n")
 
     async def test_a_review_replaces_no_file(self):
         await self.break_a_rule()
@@ -338,7 +381,7 @@ class RepairingABreach(AskingTheOracle, RepairingCase):
         found = {
             "breach_id": "breach-1", "agent_id": AGENT, "anchor": None,
             "entry_class": "misattestation", "breached_at": "x", "reason": "y",
-            "terminator": OWNER, "without_key": [], "closed": None,
+            "terminator": OWNER, "without_key": [], "closed": None, "rule": None,
             "repair": {
                 "order_id": "repair-1", "verifier": VERIFIER, "issued_at": "z",
                 "seek": "yesterday", "acknowledged": False, "absent": True,

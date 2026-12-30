@@ -257,6 +257,20 @@ class Tiers(RuleCase):
         self.assertEqual(len(self.look()), 1)
         self.assertEqual(self.changes(), [("normal", "reserve-gone")])
 
+    def test_the_operator_is_told_until_the_zone_has_recovered(self):
+        def told():
+            found = self.knowledge.warnings_of_breaches()
+            return [each for each in found if "tier" in each]
+
+        self.assertEqual(told(), [])
+        self.enter_tier()
+        (found,) = told()
+        self.assertRegex(
+            found, "in the tier reserve-gone of KTP-REPAIR.* 7 whole windows"
+        )
+        self.leave_tier()
+        self.assertEqual(told(), [])
+
     def test_the_end_of_a_tier_repairs_no_rule(self):
         self.enter_tier()
         self.look()

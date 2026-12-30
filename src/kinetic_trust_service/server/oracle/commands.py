@@ -190,6 +190,7 @@ def _print_account(account):
     if account is None:
         print("Library refuses the account of this zone. The status says more.")
         return
+    print(f"The zone is in this tier of KTP-REPAIR: {account['tier']}.")
     print(
         f"The zone has {account['open']} to repair. Change in this window: "
         f"{account['change_of_open']:+}. Its capacity: {account['capacity']}."
@@ -210,12 +211,16 @@ def _breach_list(options):
         closed = breach["closed"]
         if closed and not options.all:
             continue
-        print(f"{breach['breach_id']}  {breach['agent_id']}")
+        rules = "the rules of " if breach["rule"] else ""
+        print(f"{breach['breach_id']}  {rules}{breach['agent_id']}")
         # Who took part, and what happened, is forgotten after a while.
         reason = breach["reason"] or "forgotten"
         print(f"  {breach['entry_class']}, {breach['breached_at']}: {reason}")
         if closed is None:
             _print_repair(breach)
+            continue
+        if breach["rule"]:
+            print(f"  closed at {closed['at']}, by other rules")
             continue
         print(
             f"  closed at {closed['at']}: the standing is at most {closed['ceiling']}. "
@@ -243,6 +248,8 @@ def _breach_order(options):
         "verifier": options.verifier,
         "replace": options.replace,
     }
+    if options.amendment is not None:
+        body["amendment"] = options.amendment
     order = _ask(options, "POST", "/v1/breaches/order", body)
     write_public(options.out, json.dumps(order, indent=2).encode())
     people = ", ".join((order["seeker"], *order["affected"], order["verifier"]))
@@ -255,8 +262,8 @@ def _breach_statement(options):
     print(f"Entered: {found['kind']}, by {found['person']}.")
     if found["kind"] == "verify":
         print(
-            "The breach closes when the Flight Recorder has this. Then the agent needs "
-            "a new readiness test for each action."
+            "The breach closes when the Flight Recorder has this. An agent that "
+            "committed it then needs a new readiness test for each action."
         )
     for name in found["new_breaches"]:
         print(f"Not to take part is another breach: {name}")
@@ -428,6 +435,11 @@ def _add_breaches(subject, asking):
         "--replace",
         action="store_true",
         help="end the order that there is, with all statements about it",
+    )
+    found.add_argument(
+        "--amendment",
+        metavar="TEXT",
+        help="what has changed in the rules, if those are what is broken",
     )
     found.add_argument("--out", type=Path, required=True, help="for all who take part")
     found = asking(

@@ -256,6 +256,12 @@ class Knowledge:
                 "breaches come faster than this zone has shown that it can repair. "
                 f"Change of the open ones in this window: {account['change_of_open']:+}"
             )
+        if account["tier"] != "normal":
+            found.append(
+                f"the zone is in the tier {account['tier']} of KTP-REPAIR, until its "
+                "repairs have kept up as rules.repair.recovery wants for "
+                f"{self._rules.repair['windows']} whole windows"
+            )
         if account["pressure"]:
             found.append(
                 f"breaches add {account['pressure']} to the pressure on every agent, "

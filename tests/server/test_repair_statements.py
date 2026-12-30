@@ -41,9 +41,20 @@ ORDER = {
     "issued_at": NOW,
 }
 
+# The repair of rules that are broken themselves.
+AMENDING = {
+    **ORDER,
+    "amendment": {
+        "text": "An agent asks a person before it writes more than ten reports a day",
+        "before": "sha256:" + "2" * 64,
+        "after": "sha256:" + "3" * 64,
+        "cites": ["sha256:" + "4" * 64, "sha256:" + "5" * 64],
+    },
+}
 
-def changed(path, value):
-    body = copy.deepcopy(ORDER)
+
+def changed(path, value, order=ORDER):
+    body = copy.deepcopy(order)
     *parents, last = path.split(".")
     part = body
     for name in parents:
@@ -98,6 +109,25 @@ class Orders(unittest.TestCase):
                 ),
             ):
                 check_order(changed(path, value))
+
+    def test_a_change_of_the_rules_is_checked_as_well(self):
+        check_order(AMENDING)
+        for path, value in (
+            ("amendment", []),
+            ("amendment.text", None),
+            ("amendment.text", "two\nlines"),
+            ("amendment.before", "sha256:2"),
+            ("amendment.after", 3),
+            ("amendment.cites", []),
+            ("amendment.cites", "sha256:" + "4" * 64),
+            ("amendment.cites", ["sha256:4"]),
+            ("amendment.extra", 1),
+        ):
+            with (
+                self.subTest(path=path, value=value),
+                self.assertRaisesRegex(DeclarationRefused, "no order .*amendment"),
+            ):
+                check_order(changed(path, value, AMENDING))
 
     def test_a_text_is_one_that_can_be_signed(self):
         for text in ("\udce9", "a\ud800b"):
