@@ -764,6 +764,9 @@ ktp-admin breach enter /srv/ktp/zone --as ~/ktp-operator AGENT_ID act-outside-de
   --at 2027-01-15T08:00:00Z --affected zone:example --reason 'What happened'
 ```
 
+The Oracle also enters one by itself, if the enforcement point finds
+[something that was done after a refusal](#what-was-really-done).
+
 **An open breach stops every agent of its lineage. It stops the whole zone too, as long
 as the zone has not repaired any breach in the time that counts.** That time is
 `windows` times `window_seconds` in `rules.repair`, a week in the draft. A breach ends
@@ -1194,8 +1197,10 @@ ktp-enforce create /srv/ktp/pep --zone /srv/ktp/zone
 ktp-enforce run /srv/ktp/pep --zone /srv/ktp/zone
 ```
 
-It has two pages of its own. `POST /v1/stops` is for the Oracle, and `GET
-/v1/requests/{request_id}` tells an agent what came of an earlier request. Everything
+It has four pages of its own. `POST /v1/stops` is for the Oracle, `GET
+/v1/requests/{request_id}` tells an agent what came of an earlier request, and
+`GET /v1/bypasses` and `POST /v1/bypasses/close` are about
+[what nobody permitted](#what-was-really-done). Everything
 else is a request for an action, whatever its method and its path. An action that the
 operator [declared](#the-rules) can be done, and any other is refused and
 [recorded](#what-a-refused-agent-hears).
@@ -1291,6 +1296,88 @@ decision about the readiness test. Those of the same names inside the signed par
 others: `request-binding.md` puts a label before the bytes. The RFC wants both kinds
 kept apart.
 
+### What was really done
+
+A decision only says what was decided. KTP-CORE wants a second record that says what was
+seen at the place where actions are done. So when the Flight Recorder has confirmed a
+permission, the enforcement point reads the report again, and records a `system_event`
+with the `event` `execution_observed`. It names the decision and its `record_hash`, and
+has an `evidence_state`:
+
+| State | Meaning |
+|---|---|
+| `effect_confirmed` | The report is there, exactly as it was permitted |
+| `dispatched` | It was written, but by now it is gone or different |
+
+**A refusal gets no such record.** By KTP-CORE it is unverified then, which is not the
+same as "it was not done". A permission whose record was still on its way when you updated
+from an older version gets none either. The same program that wrote the report also looks
+at it, so this is no word of somebody else.
+
+**What nobody permitted.** All the time, this program also compares the reports with the
+decisions. If somebody has changed `state.db` in another way, it finds one of these:
+
+| Kind | What the data shows |
+|---|---|
+| `refused` | A report that names a refused decision |
+| `undecided` | A report that names no decision which this program knows |
+| `changed` | A report that is not what its decision permitted, or a second one for it |
+| `deleted` | A permitted report that is gone |
+
+Each one is recorded as a failure (`bypass_found`), **and until somebody has closed the
+case, every action is refused**, also one that was asked for before. If nothing else
+stands against an attempt, its record has the reason `BYPASS_OPEN`. Its request ID is used
+up then. The records of what was found name the report and its digest, but not what it
+says.
+
+KTP-CORE names two kinds of a bypass: something was done after a refusal, or without any
+decision where no enforcement point stands. The first is `refused`. That the other three
+are of the second kind is this package's own reading, because whoever writes to the file
+goes where no enforcement point stands.
+
+- **`refused`:** KTP-CORE makes it a breach of that agent. The enforcement point tells the
+  Oracle, which enters `act-outside-decision` with the time of the refusal. That closes
+  the case, and [the breach restricts](#breaches) instead. Until the Oracle has answered,
+  you cannot close it. If it knows no such agent, or cannot read what is noted here, the
+  case is yours. Each further report is a further breach, also if the first one is over.
+- **The others:** nobody knows who did it. Find it out. If it was an agent, enter the
+  breach yourself. Then close the case:
+
+```bash
+ktp-admin bypass list /srv/ktp/zone --as ~/ktp-operator
+ktp-admin bypass close /srv/ktp/zone --as ~/ktp-operator 3 --reason 'What it was'
+```
+
+This changes nothing in the data. A case that is closed does not come again, as long as
+the report stays as it is. If it was put right and then changed again, that is a new case.
+So is a deleted report that comes back with another row number.
+At most 100 are open at once. A request ID that somebody else has written into the data
+stays used (`REPORT_EXISTS`).
+
+**Whoever can write to `state.db` can deceive this program.** Protect the file.
+
+- They can write any name into it. So they can also make it look as if an agent had gone
+  around its refusal. If you find that out, withdraw the breach.
+- They can change what this program remembers of its decisions. Then only the Flight
+  Recorder still has the truth, and nobody compares the two by themselves.
+- They can stop the program, for example with a value in its own tables that it cannot
+  read.
+- If they change the form of the tables `reports`, `decisions` or `bypasses`, or add a
+  trigger that names one of them, the program answers 503. It records
+  `protected_tables_altered`, and again after each start. Closing does not help then. Stop
+  the program, and give the tables their form again, with the same names, columns and
+  indexes. What the Flight Recorder confirms in between is not noted here: such a
+  permission gets no `execution_observed`, and a report that names such a refusal is
+  `undecided`.
+
+**It takes a while.** Every five seconds, the program looks at 500 reports, or at fewer if
+those have more than 1 MiB together, and at 500 permissions. With 100,000 short reports, a
+round takes about 17 minutes. When the program starts, it begins a new one.
+
+The reports from before this version count as they were when you updated. This program
+does not know the refusals from before, and it forgets each one after the days of
+`authorization_decision`. A report that names one of those is `undecided`.
+
 ### What a refused agent hears
 
 These answers have the form of KTP-ENFORCE, with the header `X-KTP-Veto: true`. For a
@@ -1303,7 +1390,7 @@ sovereignty constraint there is also `X-KTP-Veto-Type`.
 | 403 `SOVEREIGNTY_CONSTRAINT` | A framework forbids the action or has not answered |
 | 403 `TRUST_INSUFFICIENT` | The trust of now is too low for this risk |
 | 403 `TIER_RESTRICTION` | The agent hibernates, or its tier does not permit this |
-| 403 `POLICY_VIOLATION` | Anything else, such as an action that nobody declared, a breach, no readiness test, or a request ID that was used |
+| 403 `POLICY_VIOLATION` | Anything else, such as an action that nobody declared, a breach, no readiness test, a request ID that was used, or [something in the data that nobody permitted](#what-was-really-done) |
 | 503 `ORACLE_UNAVAILABLE` | The Oracle does not answer, or its facts got too old three times before the action could begin |
 
 The agent does not hear the exact reason. The Flight Recorder has it, together with what
@@ -1322,23 +1409,20 @@ Some answers have the form of KTP-TRANSPORT instead. These attempts are recorded
 **These have no record**, because the web server turns them away before the enforcement
 point sees them: whoever has no valid certificate, too many requests, headers that
 occur twice or are too large, a request that follows another declaration, and a wrong
-method or caller on one of the program's own pages. If the program itself cannot work, it
-answers 503 and records nothing, because then it cannot.
+method or caller on one of the program's own pages. If the program itself cannot work, for
+example without a trusted clock, it answers 503 and records nothing.
 
 ### What it cannot do yet
 
 - **Fast decisions.** KTP-ENFORCE names 15 milliseconds as a target. On one Mac, a
-  request takes about 33, of which the facts are 7. The measured agent has a history of
-  500 acts, which is the longest that the Oracle takes.
+  request takes about 43, of which the facts are 14. With five attestations of people
+  behind the agent it takes about 70. The measured agent has a history of 500 acts,
+  which is the longest that the Oracle takes, and it asks without a pause.
 - **Stop work that has begun.** An action here is one short write.
 - **Supervision.** An action that needs a person is refused.
 - **Sign a refusal with the facts of now.** Library makes a geometry only of the
   evaluation behind a proof. `decision-geometry.md` wants the inputs that were
   evaluated last.
-- **Observe what was done.** KTP-CORE asks for an observation that is bound to the
-  decision. Without it, a decision is not verified in the sense of the RFC. Here
-  `outcome` is the program's own word: it writes the report and the record in one
-  transaction.
 - **Limit what one agent writes in a day.** The record of a request without a proof has
   about 1 KiB, and one of an action that was done has about 25. An agent that uses its
   limit of 200 requests in 10 seconds without a break makes some gigabytes of records a
@@ -1385,8 +1469,8 @@ async with Agent(identity, declaration) as agent:
   After a refusal it gets a new one.
 - It does one thing at a time, because the enforcement point takes one request of an
   agent at a time.
-- `Refused` means that nothing was done. `remedy` and `wait` say what to do, if that is
-  known.
+- `Refused` means that the answer was no. It says what was decided, and KTP-CORE wants no
+  more to be read into it. `remedy` and `wait` say what to do, if that is known.
 - After a lost answer it asks what came of the request, and sends it once more if
   nothing did. If it is still not known, that is `Unknown`. Ask with
   `agent.result(request_id)` ten seconds later.
@@ -1523,6 +1607,9 @@ program stops, it takes no new request and gives the running ones ten seconds.
   well. What people outside the zone sign is a `system_event` here.
 - KTP-CORE does not say how somebody finds that an attestation is false if nobody has
   withdrawn it. Here such a decision names the attestation itself.
+- KTP-CORE records what was done without any decision against the enforcement level of the
+  zone. That belongs to the zone types of KTP-ZONES, which this server does not have. So its
+  records name no level.
 - KTP-REPAIR keeps a reconciliation open to those whom the breach affected, and names no
   end. Here nobody can add anything after the days of `reconciliation`, because the names
   are gone then.

@@ -13,12 +13,12 @@ import rfc8785
 from kinetic_trust_library.v3.api import AuthenticatedReadinessContext
 
 from ..common.documents import read_object
+from ..common.entries import bad, checked, unknown, unknown_agent
 from ..common.forms import WORDS, check_object, check_text
 from ..common.records import new_record, write_time
 from ..common.rules import digest
 from ..common.refusal import Refusal
 from .assessor import ATTESTATION, INSTRUCTIONS
-from .entries import bad, checked, unknown, unknown_agent
 
 __all__ = ["ASSESSMENT_TABLES", "Assessments"]
 

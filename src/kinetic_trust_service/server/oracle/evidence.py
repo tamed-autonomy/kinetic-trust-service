@@ -12,6 +12,7 @@ from kinetic_trust_library.v3.native_envelope import declared_supervision_floor
 
 from ..common.calendar import Calendar
 from ..common.documents import read_object
+from ..common.entries import checked
 from ..common.records import new_record
 from ..common.sources import Evidence, Roots, Sources, chosen_root
 from .account import ACCOUNT_TABLES, PROFILE_CHANGES, Account
@@ -19,10 +20,10 @@ from .agents import AGENT_ENDS, AGENT_TABLES, Agents
 from .assessments import ASSESSMENT_TABLES, Assessments
 from .breaches import BREACH_SHARES, BREACH_TABLES, Breaches
 from .broken_rules import RULE_TABLES, BrokenRules
+from .bypassed import Bypassed
 from .closing import CLOSING_TABLES, RAISE_TABLES, Closings
 from .costs import wire_share, wire_standing
 from .dates import Dates
-from .entries import checked
 from .readings import Readings
 from .repairs import Repairs
 from .soul import SOUL_TABLES, Soul
@@ -127,6 +128,13 @@ class Knowledge:
             breaches=self.breaches,
             calendar=self.calendar,
             kept_days=kept_days,
+        )
+        self.bypassed = Bypassed(
+            rules,
+            store,
+            now=now,
+            breaches=self.breaches,
+            agent_of=self.agents.find_then,
         )
         self._account = Account(rules, store)
         self._dates = Dates(

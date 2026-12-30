@@ -128,6 +128,7 @@ class Allowing(OracleCase):
             ("POST", f"{ATTESTATIONS}/case"): ("operator",),
             ("POST", f"{ATTESTATIONS}/statement"): ("operator", "attestor"),
             ("POST", "/v1/date"): ("operator",),
+            ("POST", "/v1/bypasses"): ("pep",),
             ("POST", f"{FEED}/readings"): ("sensor",),
             ("POST", f"{FEED}/readings/batch"): ("sensor",),
         }

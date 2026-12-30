@@ -13,11 +13,11 @@ from kinetic_trust_library.agent_identity import agent_uri_allows, validate_agen
 from kinetic_trust_library.v3.software_por import score_software_resilience
 
 from ..common.documents import read_object
+from ..common.entries import bad, checked, unknown_agent
 from ..common.forms import WORDS, check_number, check_object, check_text
 from ..common.records import new_record, write_time
 from ..common.refusal import Refusal
 from ..common.sources import lineage_of
-from .entries import bad, checked, unknown_agent
 
 __all__ = ["AGENT_ENDS", "AGENT_TABLES", "AGENT_VERSIONS", "Agents", "draft"]
 

@@ -38,6 +38,10 @@ _PINS = {
         "8fe96541b3b5986d91d2731cbfd839d0887051f1046e83535b55b92da22b364c",
         *("schema_cases", "projection_cases", "selection_cases"),
     ),
+    "execution-observation-v1": (
+        "d533840d2bb68c94ca7098e049d0eeb570ba44b569fed842f6351f080ef68221",
+        "vectors",
+    ),
 }
 
 

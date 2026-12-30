@@ -320,6 +320,14 @@ class Stopping(WorkingCase):
             "reason": "It said that it had asked",
         }
 
+    def bypass(self):
+        return {
+            "bypass_id": "bypass-1",
+            "decision_id": "decision-1",
+            "agent_id": AGENT,
+            "decided_at": self.at(),
+        }
+
     async def test_whatever_restricts_is_told_at_once(self):
         await self.begin()
         proof = await self.issue()
@@ -331,6 +339,7 @@ class Stopping(WorkingCase):
             ("proof_revoked", AGENT, "DELETE", f"{PROOFS}/{proof['proof_id']}"),
             ("soul_vetoed", None, "POST", SOUL, self.soul("veto")),
             ("breach_entered", None, "POST", BREACHES, self.breach()),
+            ("breach_entered", None, "POST", "/v1/bypasses", self.bypass(), "pep"),
             ("test_suspended", AGENT, "POST", f"{ASSESSMENTS}/suspend", suspension),
             ("agent_changed", AGENT, "PATCH", page, {"assurance_level": 2}),
             ("agent_removed", AGENT, "DELETE", page),
@@ -339,7 +348,8 @@ class Stopping(WorkingCase):
         ):
             with self.subTest(event=event):
                 self.stops.clear()
-                self.assertEqual(await self.change(*change), "complete")
+                *change, kind = change if change[-1] == "pep" else (*change, "operator")
+                self.assertEqual(await self.change(*change, kind=kind), "complete")
                 self.assertEqual(self.stops, [{"event": event, "agent_id": agent}])
 
     async def test_what_restricts_nobody_is_not_told(self):

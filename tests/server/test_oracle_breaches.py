@@ -341,6 +341,12 @@ class Entering(BreachCase):
             },
         )
 
+    def test_a_breach_from_before_1970(self):
+        """Library counts from then on."""
+        late = self.now + 1
+        self.refused(400, "breached_at: .* 1970", self.enter, late=late)
+        self.enter(late=self.now)
+
     def test_the_owner_of_an_agent_that_was_harmed_is_a_party(self):
         """KTP-REPAIR names each party by the terminator of its chain."""
         self.enter(affected=[OTHER, "customer 12"])
@@ -486,6 +492,82 @@ class Entering(BreachCase):
         with self.assertRaises(OSError):
             self.knowledge.breaches.withdraw(name, "x", by=OPERATOR)
         self.assertEqual(len(self.knowledge.breaches.listed()), 1)
+
+
+class ActingAfterARefusal(BreachCase):
+    """The enforcement point has found something that a refused agent did."""
+
+    PEP = "pep:zone:test:pep-1"
+
+    def tell(self, name="bypass-1", agent=AGENT, *, late=0, **changes):
+        body = {
+            "bypass_id": name,
+            "decision_id": "decision-1",
+            "agent_id": agent,
+            "decided_at": write_time(self.now - late),
+            **changes,
+        }
+        return self.knowledge.bypassed.enter(body, by=self.PEP)
+
+    def test_it_is_a_breach_of_the_agent(self):
+        name = self.tell(late=5000)
+        (breach,) = self.knowledge.breaches.listed()
+        self.assertEqual(
+            {k: breach[k] for k in ("breach_id", "agent_id", "entry_class", "parties")},
+            {
+                "breach_id": name,
+                "agent_id": AGENT,
+                "entry_class": ENTRY,
+                "parties": {"zone:test": ["zone:test"]},
+            },
+        )
+        self.assertEqual(breach["breached_at"], write_time(self.now - 5000))
+        self.assertIn("decision-1", breach["reason"])
+        self.assertEqual(self.records()[-1]["content"]["by"], self.PEP)
+        self.assertFalse(self.repair().reentry_eligible)
+
+    def test_it_is_told_twice(self):
+        """The answer can be lost, and the operator can have taken it back since."""
+        name = self.tell()
+        self.assertEqual(self.tell(), name)
+        self.knowledge.breaches.withdraw(name, "It was a test", by=OPERATOR)
+        self.open()
+        self.assertEqual(self.tell(), name)
+        self.assertEqual(self.knowledge.breaches.listed(), [])
+
+    def test_the_same_refusal_and_another_act(self):
+        """What became of the first breach does not matter."""
+        first = self.tell()
+        self.knowledge.breaches.withdraw(first, "It was a test", by=OPERATOR)
+        second = self.tell("bypass-2")
+        self.assertNotEqual(first, second)
+        (breach,) = self.knowledge.breaches.listed()
+        self.assertEqual(breach["breach_id"], second)
+
+    def test_a_clock_that_is_a_little_ahead(self):
+        self.tell(late=-2000)
+        (breach,) = self.knowledge.breaches.listed()
+        self.assertEqual(breach["breached_at"], write_time(self.now))
+
+    def test_an_agent_that_is_gone(self):
+        self.knowledge.agents.remove(AGENT, by=OPERATOR)
+        self.now += 5000
+        self.tell(late=6000)
+        self.assertEqual(self.knowledge.breaches.listed()[0]["agent_id"], AGENT)
+
+    def test_what_makes_no_sense(self):
+        unknown = "agent:guarantor:7gen:optimized:00000000"
+        self.refused(404, "no such agent", self.tell, agent=unknown)
+        for text, changes in (
+            ("agent_id", {"agent_id": 5}),
+            ("decision_id", {"decision_id": ""}),
+            ("decision_id", {"decision_id": 5}),
+            ("bypass_id", {"bypass_id": ""}),
+            ("decided_at", {"decided_at": "yesterday"}),
+            ("more", {"more": 1}),
+        ):
+            with self.subTest(changes=changes):
+                self.refused(400, text, self.tell, **changes)
 
 
 if __name__ == "__main__":

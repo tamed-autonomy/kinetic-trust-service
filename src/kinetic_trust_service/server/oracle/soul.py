@@ -10,10 +10,10 @@ import re
 
 import rfc8785
 
+from ..common.entries import bad, check_moment, checked
 from ..common.forms import WORDS, check_object, check_text
 from ..common.records import new_record, write_time
 from ..common.rules import digest
-from .entries import bad, check_moment, checked
 
 __all__ = ["CONSTRAINTS", "SOUL_TABLES", "Soul"]
 

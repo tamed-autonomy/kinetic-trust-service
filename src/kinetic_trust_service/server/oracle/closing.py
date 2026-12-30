@@ -9,13 +9,13 @@ import rfc8785
 from kinetic_trust_library.v3.repair import nonattendance_breach_lineages
 
 from ..common.documents import read_object
+from ..common.entries import conflict
 from ..common.records import new_record, read_time, write_time
 from ..repair.statements import UNDECLARED, UNREPAIRABLE, agents_of, parties_of
 from .account import AWAY, counted
 from .agents import Agents
 from .breaches import parties_in, who_did
 from .costs import DECLARED, project
-from .entries import conflict
 
 __all__ = ["CLOSING_TABLES", "RAISE_TABLES", "Closings"]
 

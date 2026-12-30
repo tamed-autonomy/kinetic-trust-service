@@ -10,10 +10,10 @@ from threading import Lock
 from kinetic_trust_library.v3.sensor_config import effective_stale_threshold
 
 from ..common.certificates import component_id
+from ..common.entries import bad, check_moment, checked, unknown
 from ..common.forms import check_object
 from ..common.records import write_time
 from ..common.refusal import Refusal
-from .entries import bad, check_moment, checked, unknown
 
 __all__ = ["Readings"]
 

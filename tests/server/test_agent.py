@@ -19,6 +19,7 @@ from kinetic_trust_service.server.common.files import write_private
 from kinetic_trust_service.server.common.client import CallFailed, Client, Reply
 from kinetic_trust_service.server.common.turns import Turns
 from kinetic_trust_service.server.enforcement import gate
+from kinetic_trust_service.server.enforcement.target import digests_for
 from kinetic_trust_service.server.common.declaration import (
     load_declaration,
     read_operator_key,
@@ -100,6 +101,18 @@ class AgentCase(ActingCase):
             raise CallFailed("no answer in time")
 
         return patch.object(self.agent._enforcer, "ask", lossy)
+
+    def rewrite(self, change, done):
+        """Change a report as if it was always so. The enforcement point permits nothing
+        any more if it finds one that is not what it wrote."""
+        name = (done.decision_id,)
+        with self.enforcer.program.store.write() as db:
+            db.execute(f"UPDATE reports SET {change} WHERE decision_id = ?", name)
+            (found,) = digests_for(db, *name)
+            query = "UPDATE decisions SET report_digest = ? WHERE decision_id = ?"
+            db.execute(query, (found, *name))
+        self.enforcer.bypasses.look()
+        self.assertIsNone(self.enforcer.bypasses.problem())
 
 
 class Acting(AgentCase):
@@ -429,8 +442,7 @@ class Repeating(AgentCase):
 
     async def test_the_same_action_with_other_content(self):
         await self.begin()
-        with self.enforcer.program.store.write() as db:
-            db.execute("UPDATE reports SET parameters = '{}'")
+        self.rewrite("parameters = '{}'", self.done)
         with self.losing(False):
             with self.assertRaisesRegex(ValueError, "report-1 is the name of"):
                 await self.agent.act(*WRITE, request_id="report-1")
@@ -438,8 +450,8 @@ class Repeating(AgentCase):
     async def test_the_name_in_an_old_replay_domain(self):
         """The operator started again with all names, so this is a new request."""
         await self.begin()
+        self.rewrite("replay_domain = 'an old one'", self.done)
         with self.enforcer.program.store.write() as db:
-            db.execute("UPDATE reports SET replay_domain = 'an old one'")
             db.execute("UPDATE reservations SET domain = 'an old one'")
         with self.losing(False):
             done = await self.agent.act(*WRITE, request_id="report-1")
@@ -576,16 +588,11 @@ class Losing(AgentCase):
         """Work from before it was done all the same."""
         await self.begin()
         done = await self.agent.act(*WRITE, request_id="report-1")
-        with self.enforcer.program.store.write() as db:
-            db.execute("UPDATE reports SET replay_domain = 'an old one'")
+        self.rewrite("replay_domain = 'an old one'", done)
         old = replace(done, replay_domain="an old one")
         self.assertEqual(await self.agent.result("report-1"), old)
         again = await self.agent.act(*WRITE, request_id="report-2")
-        with self.enforcer.program.store.write() as db:
-            db.execute(
-                "UPDATE reports SET request_id = 'report-1' WHERE decision_id = ?",
-                (again.decision_id,),
-            )
+        self.rewrite("request_id = 'report-1'", again)
         found = await self.agent.result("report-1")
         self.assertEqual(found.decision_id, again.decision_id)
 

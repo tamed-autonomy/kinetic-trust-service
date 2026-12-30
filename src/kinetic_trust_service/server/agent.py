@@ -43,7 +43,9 @@ class Done:
 
 
 class Refused(Exception):
-    """The Oracle or the enforcement point says no, and nothing was done.
+    """The Oracle or the enforcement point says no.
+
+    That is what was decided. Only an observation says what was done.
 
     ``remedy`` says what to do about it, and ``wait`` how many seconds to stay away.
     Both can be None.

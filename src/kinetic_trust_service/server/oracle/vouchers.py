@@ -19,12 +19,12 @@ from ..common.attestations import (
     check_attestation,
 )
 from ..common.documents import moment, read_object
+from ..common.entries import bad, checked, conflict, unknown, unknown_agent
 from ..common.people import alike
 from ..common.records import new_record, write_time
 from ..common.rules import digest
 from ..common.sources import Roots, no_credit_reason
 from ..vouch.case import make_case, open_claim
-from .entries import bad, checked, conflict, unknown, unknown_agent
 
 __all__ = ["VOUCHER_TABLES", "Vouchers"]
 

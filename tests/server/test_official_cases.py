@@ -1,7 +1,7 @@
 """The official KTP v3.0.0 cases that the running server can meet.
 
 Real programs answer over real connections. docs/official-cases.md names every case
-of the five suites, and says why the others are not run.
+of the six suites, and says why the others are not run.
 """
 
 import asyncio
@@ -31,14 +31,14 @@ from .enforcing import EnforcingCase, geometry_of
 from .frames import Frames, connect
 from .official import SUITES, cases_of, official
 from .oracle import CALM, OTHER
-from .test_enforcement_program import ActingCase
-from .test_oracle import AGENTS, SOUL
+from .test_enforcement_program import ActingCase, WatchedCase
+from .test_oracle import AGENTS, BREACHES, SOUL
 from .test_oracle_issuing import PROOFS
 from .test_rules import body as declaration
 from .vouching import ENTRIES, EXPOSURE, JUDGE, attested
 from .zone import AGENT, REPORT, ZONE, zone_rules
 
-TRANSPORT, REQUEST, OUTAGE, CAPACITY, LEVELS, *_ = SUITES
+TRANSPORT, REQUEST, OUTAGE, CAPACITY, LEVELS, *_, OBSERVED = SUITES
 LISTING = "urn:ktp:operation:write-listing"
 LARGE = "urn:ktp:operation:write-much"
 # What the official request asks for. The zone of these tests declares exactly that.
@@ -906,6 +906,50 @@ class Restarting(EnforcingCase):
         self.assertEqual((answer.status, answer.found["error"]), POLICY)
         self.assertEqual(self.decisions()[-1]["reason"], "RB_COLLISION")
         self.assertEqual(self.written(), ["request-1"])
+
+
+class Observed(WatchedCase):
+    """What the protected data shows after a decision."""
+
+    @official(OBSERVED, "EO02-denial-with-no-observation-is-unverified-not-did-not-run")
+    @official(OBSERVED, "EO01-denial-with-dispatch-observed-is-a-bypass")
+    async def test_after_a_refusal(self):
+        silent, shown = cases_of(self)
+        await self.begin()
+        await self.act(await self.issue())
+        await self.act(await self.issue(), "request-1")
+        (refused,) = [
+            record
+            for record in await self.recorded(2)
+            if record["supervision"] == silent["given"]["decision"]["supervision"]
+        ]
+        # Only the other decision has an observation. The record of this one says what
+        # was decided, and nothing says that the action was not done.
+        await self.recorded_event("execution_observed")
+        states = {
+            each["content"]["decision_id"]: each["content"]["evidence_state"]
+            for each in await self.events("execution_observed")
+        }
+        self.assertEqual(len(states), 1)
+        state = states.get(refused["record_id"], "unknown")
+        self.assertEqual(state, silent["expect"]["evidenceState"])
+        self.assertFalse(silent["expect"]["reportableAsNotExecuted"])
+        self.assertEqual(refused["content"]["outcome"], "denied")
+
+        self.add_report(refused["record_id"])
+        (closed,) = await self.recorded_event("bypass_closed")
+        (found,) = await self.events("bypass_found")
+        content, expected = found["content"], shown["expect"]
+        self.assertEqual(content["decision_id"], refused["record_id"])
+        self.assertEqual(content["evidence_state"], expected["evidenceState"])
+        effect = content["evidence_state"] == "effect_confirmed"
+        self.assertEqual(effect, expected["effectClaimed"])
+        self.assertEqual(content["bypass"], expected["bypassOfEnforcementBoundary"])
+        self.assertEqual(
+            content["conformance_failure"], expected["conformanceFailureRecorded"]
+        )
+        (breach,) = (await self.do("GET", BREACHES))["breaches"]
+        self.assertEqual(breach["breach_id"], closed["content"]["breach_id"])
 
 
 class Declared(unittest.TestCase):

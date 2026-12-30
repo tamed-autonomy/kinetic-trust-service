@@ -13,11 +13,11 @@ from dataclasses import replace
 import rfc8785
 
 from ..common.documents import read_object
+from ..common.entries import bad, check_moment, checked, unknown, unknown_agent
 from ..common.forms import WORDS, check_object, check_text
 from ..common.records import new_record, write_time
 from ..common.rules import digest
 from .costs import Breached, costs, wire_standing
-from .entries import bad, check_moment, checked, unknown, unknown_agent
 
 __all__ = [
     "BREACH_ANCHORS",
