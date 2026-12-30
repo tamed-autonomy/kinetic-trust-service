@@ -46,6 +46,9 @@ class VoucherCase(KnowledgeCase):
         super().setUp()
         self.register_reporter()
 
+    def change(self, **changes):
+        self.knowledge.agents.change(AGENT, changes, by=OPERATOR)
+
     def register_reporter(self):
         self.register(
             metadata={
@@ -240,6 +243,13 @@ class Entering(VoucherCase):
         self.pass_time(1)
         self.enter(attested(at=NOW + 1))
 
+    def test_who_signs_in_the_second_of_the_registration(self):
+        """A signature has whole seconds, and nothing else was there before."""
+        self.now += 500
+        self.register(agent_id=OTHER)
+        signed = self.enter(attested(self.vouchers.draft(OTHER), at=NOW))
+        self.assertEqual(self.known(OTHER), [(signed["attestation_id"],)])
+
     def test_a_zone_can_take_no_chain_this_long(self):
         rules = copy.deepcopy(JUDGED)
         rules["external_root"]["hop_bound"] = 1
@@ -396,6 +406,21 @@ class Replacing(VoucherCase):
         self.assertEqual(
             self.known(), [("attestation-1", "finding"), ("attestation-2",)]
         )
+
+    def test_what_is_over_already_is_not_overtaken(self):
+        for ending in ("agent_changed", "expired"):
+            with self.subTest(ending):
+                self.setUp()
+                signed = self.enter()
+                self.pass_time(10)
+                self.enter(
+                    attested(name="attestation-2", at=NOW + 10, end_time=NOW + 20)
+                )
+                if ending == "agent_changed":
+                    self.change(metadata={"name": "Somebody else"})
+                self.pass_time(9 if ending == "agent_changed" else 10)
+                self.state(stated(signed, "withdraw-for-cause"))
+                self.assertEqual(self.states(), ["for_cause_pending", ending])
 
     def test_the_order_of_entering_two_files_changes_nothing(self):
         """Otherwise the operator could keep one back, and choose what counts."""
@@ -673,9 +698,6 @@ CAUSE_KIND = "withdraw-for-cause"
 
 class Changing(VoucherCase):
     """Somebody stands behind an agent as they know it."""
-
-    def change(self, **changes):
-        self.knowledge.agents.change(AGENT, changes, by=OPERATOR)
 
     def test_other_software_changes_nothing(self):
         self.enter()
