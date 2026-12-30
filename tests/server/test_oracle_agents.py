@@ -3,7 +3,9 @@
 import unittest
 
 from kinetic_trust_service.server.common.records import write_time
+from kinetic_trust_service.server.common.restored import add_copy
 
+from .issuing import IssuingCase
 from .oracle import NOW, OPERATOR, OTHER, KnowledgeCase, crisis, digest, registration
 from .test_rules import changed
 from .zone import AGENT
@@ -129,6 +131,33 @@ class Registering(KnowledgeCase):
         with self.assertRaises(OSError):
             self.fail_to_record().agents.register(registration(), by=OPERATOR)
         self.assertEqual(self.knowledge.agents.listed(), [])
+
+
+class Sleeping(IssuingCase):
+    def test_a_restored_oracle_does_not_know_whether_a_new_agent_slept(self):
+        """The former one did, also after the agent was removed for a while."""
+        with self.store.write() as db:
+            db.execute("DELETE FROM agents")
+            db.execute("DELETE FROM agent_dormancy")
+        self.register()
+        self.assertIsNone(self.measuring.state(AGENT))
+        self.knowledge.agents.remove(AGENT, by=OPERATOR)
+        with self.store.write() as db:
+            add_copy(
+                db,
+                **dict.fromkeys(("receipts", "waiting", "missing"), []),
+                **dict.fromkeys(("copied_at", "newest", "replay_domain"), 0),
+                **{"was": "oracle:zone:test:oracle-0", "digest": "sha256:a"},
+                **{"lost": None, "at_most": False, "forgotten": False},
+            )
+        self.register()
+        self.assertTrue(self.measuring.state(AGENT).hibernating)
+        # What this one knows itself counts.
+        with self.store.write() as db:
+            db.execute("UPDATE agent_dormancy SET hibernating = 0")
+        self.knowledge.agents.remove(AGENT, by=OPERATOR)
+        self.register()
+        self.assertFalse(self.measuring.state(AGENT).hibernating)
 
 
 class Changing(KnowledgeCase):

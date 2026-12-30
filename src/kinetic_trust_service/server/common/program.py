@@ -8,6 +8,7 @@ files from the operator's directory: ``authority.pem``, ``revoked.pem``,
 
 import asyncio
 import logging
+import re
 import time
 from contextlib import closing, suppress
 from functools import partial
@@ -28,28 +29,59 @@ from .certificates import (
 )
 from .client import Client
 from .clock import TrustedClock, ask_time_server
-from .declaration import load_declaration, read_operator_key
-from .documents import moment
-from .files import FileRefused, read_public, write_public
+from .declaration import DeclarationRefused, load_declaration, read_operator_key
+from .documents import moment, read_object
+from .entries import checked
+from .files import LEAST_ROOM, FileRefused, read_private, read_public, write_public
+from .forms import WORDS, check_number, check_object, check_text
 from .keys import KEY_TABLES, KeyRefused, Keys
 from .outbox import OUTBOX_TABLES, Outbox
+from .records import new_record, read_time, write_time
+from .restored import Restored
 from .sealed import create_secret, load_secret
 from .store import Store
 from .versions import SOFTWARE
 from .web import Limits, Refusal, Route, Server, json_response
 from .witness import NEWEST_RECORD, Unwitnessed, Witness, note_change
 
-__all__ = ["SIGNING_TABLES", "Program", "ProgramRefused", "create_program"]
+__all__ = [
+    "SIGNING_FORGET",
+    "SIGNING_TABLES",
+    "Program",
+    "ProgramRefused",
+    "create_directory",
+    "create_program",
+]
 
 # What the database of a program with ``purposes`` holds first.
 SIGNING_TABLES = (KEY_TABLES, OUTBOX_TABLES)
+# What of that a restored one begins again. It has another name, and the receipts are for
+# the former one. With them, the Flight Recorder would think that it has lost something.
+SIGNING_FORGET = ("DELETE FROM signing_keys", "DELETE FROM receipts")
 
 _LOG = logging.getLogger("kinetic_trust_service.server")
+_NUMBER = re.compile(r"[0-9]{1,15}")
+_DIGEST = re.compile("sha256:[0-9a-f]{64}")
 _LOOK_EVERY = 5
 # This package's choice: with less room a program stops, or somebody should look.
-_LEAST_ROOM = 2**26
 _LITTLE_ROOM = 2**30
+# This package's choice. By KTP-RECOVERY a zone of its lowest level loses an hour of some
+# things and a day of others. After this long, no kind of copy was made in time.
+_LONGEST_WITHOUT_COPY = 25 * 60 * 60 * 1000
+# A copy from later than this was made while the clock was wrong. It says nothing.
+_LONGEST_LEAD = 60 * 1000
 _NO_STANDING = "this program's certificate is revoked or has ended"
+
+
+def _read_note(raw):
+    """Return when a copy was made, and what the Flight Recorder keeps about it."""
+    found = read_object(raw)
+    check_object(found, "note", "at", "number", "digest")
+    at, number, digest = found["at"], found["number"], found["digest"]
+    check_text(at, WORDS, "at")
+    check_number(number, 2**53, "number", lowest=0)
+    check_text(digest, _DIGEST, "digest")
+    return read_time(at), {"at": at, "newest_record": number, "copy": digest}
 
 
 class ProgramRefused(Exception):
@@ -66,6 +98,16 @@ def create_program(directory, zone_directory, *, kind, name, upgrades, passphras
     zone, _ = describe_authority(read_authority(zone_directory / "authority.pem"))
     _, operator = read_operator_key(zone_directory)
     directory = Path(directory)
+    create_directory(directory, passphrase)
+    owner = component_id(kind, zone, name)
+    Store.create(directory / "state.db", owner=owner, upgrades=upgrades)
+    store = Store(directory / "state.db", owner=owner, upgrades=upgrades)
+    with closing(store):
+        store.raise_floor("operator", 1, operator)
+
+
+def create_directory(directory, passphrase=None):
+    """Make the directory of a program, with everything but its database."""
     try:
         directory.mkdir(mode=0o700)
     except FileExistsError:
@@ -73,11 +115,6 @@ def create_program(directory, zone_directory, *, kind, name, upgrades, passphras
     create_secret(directory / "secret", passphrase)
     secret = load_secret(directory / "secret", lambda: passphrase)
     write_public(directory / "tls.csr", create_request(directory / "tls.key", secret))
-    owner = component_id(kind, zone, name)
-    Store.create(directory / "state.db", owner=owner, upgrades=upgrades)
-    store = Store(directory / "state.db", owner=owner, upgrades=upgrades)
-    with closing(store):
-        store.raise_floor("operator", 1, operator)
 
 
 class Program:
@@ -154,6 +191,11 @@ class Program:
             with suppress(RevocationsUnavailable):
                 if not self._has_standing():
                     raise ProgramRefused(_NO_STANDING)
+            self.restored = Restored(
+                self.store, now=self.clock.milliseconds, record=self._note
+            )
+            if kind == "pep":
+                self.restored.check_replay_domain(body["replay_domain"])
             # An old copy stays as it is, so nothing is written before this. Only its
             # tables have the newest form by now.
             self.witness = None
@@ -176,6 +218,7 @@ class Program:
                 )
             for name, edition in self.declaration.editions.items():
                 self.store.raise_floor(name, *edition)
+            self.store.raise_floor("replay_domain", body["replay_domain"])
             self.keys = self.outbox = None
             if purposes:
                 self.outbox = Outbox(
@@ -201,9 +244,10 @@ class Program:
             lambda: None if self.clock.read().healthy else "the clock is not trusted",
             self._check_standing,
             self._check_room,
+            self.restored.problem,
         ]
-        self.advice = [self._warn_of_little_room]
-        self.jobs = [self._remember, self.store.tidy]
+        self.advice = [self._warn_of_little_room, self._warn_without_copies]
+        self.jobs = [self._remember, self._look_for_copies, self.store.tidy]
         self.tasks = [self._look]
         if self.keys is not None:
             self.checks += [self.keys.problem, self.outbox.problem]
@@ -216,6 +260,11 @@ class Program:
             self.tasks.append(self.witness.keep)
         else:
             self.jobs.append(Unwitnessed(self.store, **dates).forget)
+        # Stores a record of what happens here, in a transaction. A program without an
+        # outbox sets its own.
+        self.record = self.outbox and self._put
+        # One whose own chain is broken says here that it has to stay as it is.
+        self.can_record = lambda: True
         # A program that others rely on tells them about a revoked key. This returns
         # headers for the answer to the operator.
         self.tell_revocation = None
@@ -237,13 +286,46 @@ class Program:
 
     def _check_room(self):
         """Without this, every request would fail while the program looks healthy."""
-        if self._room() < _LEAST_ROOM:
+        if self._room() < LEAST_ROOM:
             return "the disk is full"
         return None
 
     def _warn_of_little_room(self):
         if (free := self._room()) < _LITTLE_ROOM:
             return [f"the disk has only {free // 2**20} MiB left"]
+        return []
+
+    def _put(self, db, content):
+        record = new_record(
+            "system_event", at=self.clock.milliseconds(), content=content
+        )
+        self.outbox.put(db, record)
+
+    def _note(self, db, content):
+        self.record(db, content)
+
+    def _look_for_copies(self):
+        """The command that copies this program leaves a note about each copy."""
+        path = self._directory / "copied.json"
+        if not path.exists() or not self.clock.read().healthy or not self.can_record():
+            return
+        try:
+            made_at, content = _read_note(read_private(path))
+        except (DeclarationRefused, FileRefused, ValueError):
+            _LOG.warning("%s cannot be read", path)
+            return
+        latest = self.clock.milliseconds() + _LONGEST_LEAD
+        if not self.store.floor("copy")[0] < made_at <= latest:
+            return
+        with self.store.write() as db:
+            Store.raise_in(db, "copy", made_at, content["copy"])
+            self.record(db, {"event": "copy_made", **content})
+
+    def _warn_without_copies(self):
+        """Only somebody who makes copies hears that one is missing."""
+        at, _ = self.store.floor("copy")
+        if at and self.clock.milliseconds() - at > _LONGEST_WITHOUT_COPY:
+            return [f"the last copy is of {write_time(at)}"]
         return []
 
     def _has_standing(self):
@@ -265,6 +347,7 @@ class Program:
         server = Server(
             [
                 Route("GET", "/v1/health", self._health),
+                *self._restore_routes(),
                 Route(
                     "GET",
                     "/v1/status",
@@ -348,6 +431,7 @@ class Program:
             "version": SOFTWARE["service"],
             "declaration": self._declared(),
             "witness": self.witness and self.witness.start,
+            "restored": self.restored.event(),
         }
 
     def _declared(self):
@@ -429,11 +513,54 @@ class Program:
                 },
                 "revoked_certificates_list": self.revocations.floor[0],
                 "witness": self.witness and self.witness.shown(),
+                "last_copy": self._last_copy(),
                 "problems": problems,
                 "warnings": warnings,
                 **self._key_info(),
             }
         )
+
+    def _last_copy(self):
+        at, digest = self.store.floor("copy")
+        return {"at": write_time(at), "copy": digest} if at else None
+
+    def _restore_routes(self):
+        operator = frozenset({"operator"})
+        return (
+            Route(
+                "GET",
+                "/v1/restored",
+                self._show_restored,
+                callers=operator | {"auditor"},
+            ),
+            Route(
+                "POST",
+                "/v1/restored/confirm",
+                self._confirm_restored,
+                callers=operator,
+            ),
+        )
+
+    async def _show_restored(self, request):
+        query = dict(request.query)
+        after = query.pop("after", "0")
+        if query or not _NUMBER.fullmatch(after):
+            raise Refusal(400, "BAD_REQUEST", "Only after can be given: a number")
+        return json_response({"restored": self.restored.shown(int(after))})
+
+    async def _confirm_restored(self, request):
+        """The clock has to be right, because this has a time, and a record."""
+        if not self.clock.read().healthy:
+            raise Refusal(503, "UNAVAILABLE", "The clock is not trusted now")
+        if not self.can_record():
+            raise Refusal(503, "UNAVAILABLE", "This cannot be recorded now")
+        body = request.json()
+        with checked():
+            check_object(body, "the confirmation", "reason")
+            check_text(body["reason"], WORDS, "reason")
+        by = request.caller.ktp_id
+        await asyncio.to_thread(self.restored.confirm, body["reason"], by=by)
+        return json_response({"restored": self.restored.shown()})
 
     def _key_routes(self):
         operator = frozenset({"operator"})

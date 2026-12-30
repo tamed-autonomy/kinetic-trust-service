@@ -26,6 +26,8 @@ from kinetic_trust_service.server.common.witness import (
     Unwitnessed,
     Witness,
     WitnessRefused,
+    describe_change,
+    name_change,
     note_change,
 )
 
@@ -247,6 +249,11 @@ class Writing(WitnessCase):
         self.write(*map(event, names))
         self.assertEqual(self.names(), names)
 
+    def test_what_a_program_does_again_by_itself(self):
+        """Otherwise, these would soon take the place of all the others."""
+        self.write(*map(event, ("key_created", "key_handed_over", "program_started")))
+        self.assertEqual(self.names(), [])
+
     def test_a_record_of_another_type_is_named_by_it(self):
         self.write(new_record("reconciliation", at=NOW, content={"level": "zone"}))
         self.assertEqual(self.names(), ["reconciliation"])
@@ -258,6 +265,23 @@ class Writing(WitnessCase):
             self.write(new_record("tier_transition", at=NOW, content=content))
         (line,) = self.lines()
         self.assertEqual(line["content"]["transition"]["to_tier"], "hibernation")
+
+    def test_what_decides_comes_first(self):
+        """A long reason must not hide what was said."""
+        change = new_record(
+            "system_event",
+            at=NOW,
+            action="urn:example:write",
+            reason="The council met on the third day of the month. " * 9,
+            content={"event": "soul_answered", "state": "veto", "until": "2027-01-01"},
+        )
+        found = describe_change(name_change(1, change))
+        self.assertRegex(
+            found,
+            r'soul_answered  {"state": "veto", "until": "2027-01-01", '
+            r'"action": "urn:example:write", "reason": "The council.* …  \(fr-',
+        )
+        self.assertLess(len(found), 450)
 
     def test_a_record_that_is_too_long_to_repeat(self):
         rest = len(rfc8785.dumps({"event": "rules_amended", "text": ""}))
@@ -524,7 +548,7 @@ class Comparing(WitnessCase):
                 f"  {at}  soul_answered  agent:somebody  ({answered['record_id']})",
                 f"  {at}  rules_amended  too long to repeat  ({long['record_id']})",
                 f'  {at}  rules_broken  {{"text": "{"b" * 290} …  ({cut["record_id"]})',
-                f'  {at}  breach_entered  {{"action": "urn:a", "resource": "b", '
+                f'  {at}  breach_entered  {{"resource": "b", "action": "urn:a", '
                 f'"reason": "It\\nlied"}}  ({breach["record_id"]})',
                 "The guide says how to go on, under “After a loss”.",
             ],
@@ -794,6 +818,16 @@ class BothFiles(WitnessCase):
         Store.create(self.path, owner=OWNER, upgrades=UPGRADES)
         self.refused("belongs to another database")
 
+    def test_a_witness_from_before_there_were_floors(self):
+        """The version before this one wrote it. It is not damaged."""
+        self.write(event("agent_removed"))
+        self.close()
+        self.rewrite("newest.json", floors=MISSING)
+        self.open()
+        self.assertIsNone(self.witness.problem())
+        self.write(event("agent_removed"))
+        self.assertIn("floors", self.head())
+
     def test_files_that_nobody_can_read(self):
         self.write(event("agent_removed"))
         self.close()
@@ -809,6 +843,9 @@ class BothFiles(WitnessCase):
                 (
                     *({"number": "1"}, {"number": False}, {"number": None}),
                     *({"number": -5}, {"run": None}, {"run": "me"}, {"run": MISSING}),
+                    *({"floors": None}, {"floors": []}),
+                    *({"floors": {"clock": 1}}, {"floors": {"clock": ["1", ""]}}),
+                    *({"floors": {"clock": [1]}}, {"floors": {"clock": [1, None]}}),
                 ),
             ),
             (

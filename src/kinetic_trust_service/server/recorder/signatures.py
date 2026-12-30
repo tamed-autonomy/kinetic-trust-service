@@ -3,7 +3,8 @@
 The chain shows that a record is as it came. A signature shows who evaluated the
 decision in it, and with those of the supervisors, who agreed to it. The key for that
 also stands in the chain, in a record of the same program from before the decision. So a
-signature can be checked long after the program has forgotten the key.
+signature can be checked long after the program has forgotten the key. A restored program
+that sends decisions of the former one shows the keys of that one first.
 """
 
 import json
@@ -290,7 +291,9 @@ def _find_keys(db, sender):
             continue
         content = json.loads(raw)["content"]
         match content:
-            case {"event": "key_created", "purpose": purpose} if purpose == GEOMETRY:
+            case {"event": "key_created" | "key_handed_over", "purpose": purpose} if (
+                purpose == GEOMETRY
+            ):
                 try:
                     key = _read_key(content)
                 except (AttributeError, LookupError, TypeError, ValueError):

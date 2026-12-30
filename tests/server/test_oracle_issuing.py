@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from kinetic_trust_service.server.common.client import CallFailed
 from kinetic_trust_service.server.common.program import Program
+from kinetic_trust_service.server.common.restored import RESTORED_TABLES
 from kinetic_trust_service.server.common.web import Refusal, Response, Route
 from kinetic_trust_service.server.common.witness import WITNESS_TABLES
 from kinetic_trust_service.server.oracle.assessor import sign_order
@@ -30,7 +31,7 @@ PROOFS = "/v1/trust-proofs"
 FACTS = "/v1/facts"
 STOP = "x-ktp-stop"
 # This one only takes stops.
-PEP_TABLES = (WITNESS_TABLES,)
+PEP_TABLES = (WITNESS_TABLES, RESTORED_TABLES)
 
 
 class WorkingCase(OracleCase):

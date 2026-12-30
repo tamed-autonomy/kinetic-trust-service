@@ -166,6 +166,17 @@ class Zone:
             revoked=self.directory / "revoked.pem",
         )
 
+    def identity_of(self, home):
+        """Return the identity of a program that ``program`` has made."""
+        return Identity(
+            zone=self.zone,
+            certificate=home / "tls.pem",
+            key=home / "tls.key",
+            secret=(home / "secret").read_bytes(),
+            authority=read_authority(self.directory / "authority.pem"),
+            revoked=self.directory / "revoked.pem",
+        )
+
     def revoke(self, identity):
         self.authority.revoke(identity.certificate.read_bytes(), now=datetime.now(UTC))
 

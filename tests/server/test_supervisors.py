@@ -282,9 +282,14 @@ class Signing(unittest.TestCase):
         head, body, signature = compact.split(".")
         opened = json.loads(urlsafe_b64decode(head + "=="))
 
+        def encode(raw):
+            return urlsafe_b64encode(raw).rstrip(b"=").decode()
+
         def headed(**changes):
-            raw = rfc8785.dumps({**opened, **changes})
-            return f"{urlsafe_b64encode(raw).rstrip(b'=').decode()}.{body}.{signature}"
+            """Its signature is right, so nothing but the head is wrong."""
+            message = f"{encode(rfc8785.dumps({**opened, **changes}))}.{body}"
+            signature = sign_es256(self.checker.private_key(), message.encode("ascii"))
+            return f"{message}.{encode(signature)}"
 
         self.assertEqual(self.read(headed()).signer.ktp_id, CHECKER)
         for compact in (
@@ -307,6 +312,7 @@ class Signing(unittest.TestCase):
             headed(x5c=[1]),
             headed(x5c=opened["x5c"][0]),
             headed(jwk={}),
+            headed(crit=["exp"], exp=1),
             "a" * 20_000,
             None,
             compact.encode(),
@@ -314,6 +320,12 @@ class Signing(unittest.TestCase):
             with self.subTest(compact=compact and compact[:60]):
                 with self.assertRaises(StatementRefused):
                     self.read(compact)
+
+    def test_a_signature_for_something_else(self):
+        """A program signs its copies with the same key."""
+        other = {"identity": self.checker, "kind": "ktp-copy-v1"}
+        self.refused("has not the form", sign_statement(self.terms, **other))
+        self.refused("has not the form", self.sign(), kind="ktp-copy-v1")
 
     def test_a_certificate_of_another_version(self):
         """Some packages cannot even name such a version."""

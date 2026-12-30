@@ -5,7 +5,8 @@ import re
 import sys
 
 from ..common.program import Program
-from ..common.records import LARGEST_RECORD, RECORD_TYPES, read_time
+from ..common.records import LARGEST_RECORD, RECORD_TYPES, read_time, write_time
+from ..common.restored import RESTORED_TABLES
 from ..common.start import start
 from ..common.web import Refusal, Route, json_response
 from ..common.witness import WITNESS_TABLES, note_change
@@ -14,7 +15,7 @@ from .retention import HOLD_TABLES, HoldRefused, Retention
 
 __all__ = ["UPGRADES", "Recorder", "main"]
 
-UPGRADES = (CHAIN_TABLES, HOLD_TABLES, WITNESS_TABLES)
+UPGRADES = (CHAIN_TABLES, HOLD_TABLES, WITNESS_TABLES, RESTORED_TABLES)
 
 _NEWEST = "SELECT max(position) FROM chain"
 
@@ -62,9 +63,17 @@ def _number(value):
     return int(value)
 
 
+def _position(value):
+    if not _POSITION.fullmatch(value):
+        raise ValueError("after is the number of a record")
+    return int(value)
+
+
 _FILTERS = {
+    "after": _position,
     "start": read_time,
     "end": read_time,
+    "record_id": _text,
     "agent_id": _text,
     "reason": _text,
     "cursor": _text,
@@ -103,7 +112,14 @@ class Recorder:
                 owner=self.program.ktp_id,
                 now=self.program.clock.milliseconds,
                 authority=self.program.identity.authority,
+                formers=self.program.restored.formers,
+                gap=self.program.restored.newest or 0,
+                describe_gap=(
+                    self._describe_gap if self.program.restored.formers else None
+                ),
             )
+            self.program.record = self.chain.add
+            self.program.can_record = self._can_record
             self.chain.named = note_change
             self.retention = Retention(
                 self.program.store,
@@ -146,20 +162,48 @@ class Recorder:
             self.retention.look()
 
     def _announce(self):
-        """Record the start of the recorder itself, once all is well."""
-        if not self._announced and not self.program.problems():
+        """Record the start of the recorder itself, once all is well.
+
+        A restored one works again only when an operator says so, but this has a record,
+        too.
+        """
+        if not self._announced and not self._problems():
             self.chain.note(self.program.start_event())
             self._announced = True
             if self.program.witness is not None:
                 self.program.witness.announced()
 
-    def _check(self):
+    def _can_record(self):
+        """The record of the start comes first, and a broken chain stays as it is."""
+        return self._announced and self.chain.problem() is None
+
+    def _describe_gap(self):
+        """Return what KTP-RECOVERY wants to know. Its form has a record type of its own,
+        but KTP-AUDIT does not know that."""
+        found = self.program.restored.gap()
+        return {
+            "event": "chain_gap",
+            "gap_start": found["copied_at"],
+            "gap_end": write_time(self.program.clock.milliseconds()),
+            "estimated_records_lost": found["records_lost"],
+            "cause": "flight_recorder_failure",
+            "recovery_action": "restored_from_backup",
+            "from": found["from"],
+        }
+
+    def _problems(self):
+        """Say what is wrong, apart from what an operator still has to confirm."""
+        return self.program.problems(besides=self.program.restored.problem)
+
+    def _check(self, *, restored=True):
         """Store nothing, and show nothing, while something is wrong.
 
         The recorder's own start comes first. So the chain shows which records belong
-        to which start.
+        to which start. Without ``restored``, an operator can work before confirming
+        that everything is entered again.
         """
-        if self.program.problems() or not self._announced:
+        problems = self.program.problems() if restored else self._problems()
+        if problems or not self._announced:
             raise Refusal(503, "UNAVAILABLE", "The Flight Recorder cannot work now")
 
     @staticmethod
@@ -211,7 +255,7 @@ class Recorder:
         )
 
     async def _find(self, request):
-        self._check()
+        self._check(restored=False)
         search = _search(request.query)
         page = await self._answer(
             request, self.chain.search, search, by=request.caller.ktp_id
@@ -221,13 +265,14 @@ class Recorder:
                 "query": search.shown(),
                 "total_records": page.total,
                 "returned_records": len(page.records),
+                "deleted_records": page.deleted,
                 "cursor": page.cursor,
                 "records": page.records,
             }
         )
 
     async def _lines(self, request):
-        self._check()
+        self._check(restored=False)
         query = dict(request.query)
         cursor = query.pop("cursor", "0")
         if query or not _POSITION.fullmatch(cursor):
@@ -274,14 +319,14 @@ class Recorder:
         )
 
     async def _place(self, request):
-        self._check()
+        self._check(restored=False)
         by = request.caller.ktp_id
         return json_response(
             await self._answer(request, self.retention.place, request.json(), by=by)
         )
 
     async def _end(self, request):
-        self._check()
+        self._check(restored=False)
         body = request.members(hold_id=str, reason=str)
         name, by = body["hold_id"], request.caller.ktp_id
         await self._answer(request, self.retention.end, name, body["reason"], by=by)

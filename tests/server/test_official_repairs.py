@@ -593,10 +593,11 @@ class Refusing(OfficialCase):
             "affected": [ZONE],
             "reason": "It wrote another report than it had asked for",
         }
-        proof = await self.issue(action=LARGE)
         # An open breach stops the agent before anybody looks at its trust.
         for breaches, expected in ((0, TRUST), (1, POLICY)):
             with self.subTest(breaches=breaches):
+                # It lasts ten seconds, and nobody gets one with an open breach.
+                proof = await self.issue(action=LARGE)
                 if breaches:
                     await self.do("POST", page, body, status=201)
                 before = await self.do("GET", page)

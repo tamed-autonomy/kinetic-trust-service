@@ -5,6 +5,9 @@ from contextlib import contextmanager
 from dataclasses import replace
 from unittest.mock import patch
 
+from kinetic_trust_service.server.common.restoring import forget
+from kinetic_trust_service.server.oracle.app import FORGET
+
 from .issuing import IssuingCase
 from .oracle import AGENT, OPERATOR, OTHER
 from .zone import REPORT
@@ -67,6 +70,45 @@ class Sleeping(MeasuringCase):
         self.take()
         self.knowledge.agents.remove(AGENT, by="operator:zone:test:operator-1")
         self.register()
+        self.pass_time(1)
+        self.assertTrue(self.take().hibernating)
+
+    def test_a_restored_oracle_wakes_nobody(self):
+        """Nobody knows how often each agent had to sleep since the copy, also not of one
+        that was only registered in it."""
+
+        def fall_asleep():
+            self.pass_time(1, **CRISIS)
+            self.take()
+            self.pass_time(1)
+
+        for name, before in (
+            ("was awake", self.take),
+            ("slept", fall_asleep),
+            ("was about to wake", lambda: (fall_asleep(), self.recover(50))),
+            ("was never read", lambda: None),
+        ):
+            with self.subTest(name):
+                self.setUp()
+                before()
+                with self.store.write() as db:
+                    forget(db, FORGET, zone=self.rules.zone)
+                self.open()
+                self.answer()
+                self.pass_time(1)
+                self.assertTrue(self.recover(60).hibernating)
+                self.pass_time(1)
+                self.assertFalse(self.take().hibernating)
+
+    def test_a_restored_oracle_remembers_who_was_here(self):
+        """An agent that is registered again after the copy sleeps, too."""
+        self.take()
+        self.knowledge.agents.remove(AGENT, by=OPERATOR)
+        with self.store.write() as db:
+            forget(db, FORGET, zone=self.rules.zone)
+        self.open()
+        self.register()
+        self.answer()
         self.pass_time(1)
         self.assertTrue(self.take().hibernating)
 

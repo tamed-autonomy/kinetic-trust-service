@@ -146,11 +146,14 @@ def fill_in(terms, participant, *, favorable, now):
     }
 
 
-def sign_statement(body, identity):
+def sign_statement(body, identity, *, kind=_TYPE):
     """Return ``body`` with a signature by the key of a certificate, in one text.
-    ``identity`` is an Identity, or its Signer."""
+
+    ``identity`` is an Identity, or its Signer. ``kind`` says what the text is, so that
+    nobody can take it for something else.
+    """
     certificate = base64.b64encode(identity.raw_certificate()).decode("ascii")
-    head = {"alg": "ES256", "typ": _TYPE, "x5c": [certificate]}
+    head = {"alg": "ES256", "typ": kind, "x5c": [certificate]}
     message = f"{segment(rfc8785.dumps(head))}.{segment(rfc8785.dumps(body))}"
     signature = sign_es256(identity.private_key(), message.encode("ascii"))
     return f"{message}.{segment(signature)}"
@@ -158,17 +161,19 @@ def sign_statement(body, identity):
 
 @dataclass(frozen=True)
 class Signed:
-    """What somebody signed, as canonical JSON, and who that is."""
+    """What somebody signed, as canonical JSON, and who that is, with the bytes of their
+    certificate."""
 
     signer: Caller
     payload: bytes
+    certificate: bytes
 
 
-def _read_head(raw):
+def _read_head(raw, kind):
     """Return the certificate that a statement names."""
     match read_object(raw):
-        case {"alg": "ES256", "typ": str(kind), "x5c": [str(text)], **more} if (
-            kind == _TYPE and not more
+        case {"alg": "ES256", "typ": str(found), "x5c": [str(text)], **more} if (
+            found == kind and not more
         ):
             certificate = base64.b64decode(text, validate=True)
             if base64.b64encode(certificate).decode() == text:
@@ -202,7 +207,7 @@ def _check_time(certificate, signer, *, at, revoked):
         raise StatementRefused(str(error)) from None
 
 
-def read_statement(compact, *, authority, zone, at, revoked):
+def read_statement(compact, *, authority, zone, at, revoked, kind=_TYPE):
     """Return what was signed and by whom, or raise StatementRefused.
 
     The certificate has to count at ``at``, and ``revoked(serial, at)`` tells whether it
@@ -213,7 +218,7 @@ def read_statement(compact, *, authority, zone, at, revoked):
     message, _, end = compact.rpartition(".")
     try:
         head, body = (unsegment(part) for part in message.split("."))
-        signature, raw = unsegment(end), _read_head(head)
+        signature, raw = unsegment(end), _read_head(head, kind)
         canonical = rfc8785.dumps(read_object(body)) == body
     except ValueError:
         raise StatementRefused("this has not the form of a statement") from None
@@ -223,4 +228,4 @@ def read_statement(compact, *, authority, zone, at, revoked):
     if not is_es256(certificate.public_key(), signature, message.encode("ascii")):
         raise StatementRefused(f"the signature is none of {signer.ktp_id}")
     _check_time(certificate, signer, at=at, revoked=revoked)
-    return Signed(signer, body)
+    return Signed(signer, body, raw)

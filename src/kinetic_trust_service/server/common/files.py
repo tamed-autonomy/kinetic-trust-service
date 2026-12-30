@@ -1,5 +1,6 @@
 """Read and write the files that a server program depends on."""
 
+import errno
 import fcntl
 import os
 import stat
@@ -8,6 +9,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 __all__ = [
+    "LEAST_ROOM",
+    "sync",
     "FileRefused",
     "check_new",
     "check_place",
@@ -18,9 +21,13 @@ __all__ = [
     "write_public",
 ]
 
+# With less room than this on its disk, a program does no work.
+LEAST_ROOM = 2**26
 _LIMIT = 2**20
 _OTHERS = stat.S_IRWXG | stat.S_IRWXO
 _OTHERS_WRITE = stat.S_IWGRP | stat.S_IWOTH
+# What macOS says if a disk, for example one in the network, does not know its own way.
+_UNKNOWN_WAY = (errno.ENOTSUP, errno.EINVAL, errno.ENOTTY)
 
 
 class FileRefused(Exception):
@@ -84,9 +91,15 @@ def check_new(*paths):
         raise FileRefused(f"{paths[0]}: this has to be two files")
 
 
-def check_place(directory):
-    """Refuse a directory that is not there, or that another user can open."""
+def check_place(directory, *, secret=True):
+    """Refuse a directory that is not there, or that another user can open. If what is in
+    there is not ``secret``, others can open it, but not write there."""
     path = Path(directory)
+    if not secret:
+        if not path.is_dir():
+            raise FileRefused(f"{path}: there is no such directory")
+        _check_directory(path / "any", sticky=False)
+        return
     try:
         found = path.lstat()
     except OSError as error:
@@ -120,12 +133,16 @@ def read_public(path, *, limit=_LIMIT):
     return _read(path, limit, _OTHERS_WRITE, own=False)
 
 
-def _sync(handle):
+def sync(handle):
     """Wait until the disk has it. On macOS, fsync alone does not do that."""
     if hasattr(fcntl, "F_FULLFSYNC"):
-        fcntl.fcntl(handle, fcntl.F_FULLFSYNC)
-    else:
-        os.fsync(handle)
+        try:
+            fcntl.fcntl(handle, fcntl.F_FULLFSYNC)
+            return
+        except OSError as error:
+            if error.errno not in _UNKNOWN_WAY:
+                raise
+    os.fsync(handle)
 
 
 def _write(path, content, mode, replace):
@@ -137,7 +154,7 @@ def _write(path, content, mode, replace):
             os.fchmod(handle, mode)
             stream.write(content)
             stream.flush()
-            _sync(handle)
+            sync(handle)
         if replace:
             os.replace(name, path)
         else:
@@ -151,7 +168,7 @@ def _write(path, content, mode, replace):
         raise
     directory = os.open(path.parent, os.O_RDONLY)
     try:
-        _sync(directory)
+        sync(directory)
     finally:
         os.close(directory)
 

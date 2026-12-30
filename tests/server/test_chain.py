@@ -26,6 +26,7 @@ from .test_records import NOW, decision
 
 OWNER = "recorder:zone:test:recorder-1"
 PEP = "pep:zone:test:pep-1"
+PEP_2 = "pep:zone:test:pep-2"
 ORACLE = "oracle:zone:test:oracle-1"
 AUDITOR = "auditor:zone:test:somebody"
 
@@ -162,6 +163,29 @@ class Appending(ChainCase):
         self.send(record)
         self.refused("RECORD_CONFLICT", {**record, "reason": "OTHER"})
         self.refused("RECORD_CONFLICT", record, sender=ORACLE)
+        self.refused("RECORD_CONFLICT", {**record, "reason": "OTHER"}, sender=PEP_2)
+
+    def test_a_restored_program_sends_what_the_former_one_could_not(self):
+        """It does not know whether the former one has sent it."""
+        records = [event() for _ in range(5)]
+        there = [self.send(record) for record in records[:2]]
+        # Its own can come first, and has a higher number than the others.
+        self.send(sender=PEP_2)
+        for record, receipt in zip(records, there, strict=False):
+            self.assertEqual(self.send(record, sender=PEP_2), receipt)
+        for record in records[2:]:
+            self.send(record, sender=PEP_2)
+        with self.store.read() as db:
+            rows = db.execute("SELECT sender, record_id FROM chain ORDER BY position")
+            senders = {name: sender for sender, name in rows}
+        self.assertEqual(
+            [senders[record["record_id"]] for record in records],
+            [PEP, PEP, PEP_2, PEP_2, PEP_2],
+        )
+        # From now on, it has to know its own newest one.
+        last = self.last[PEP_2]
+        self.send(sender=PEP_2)
+        self.refused("SENDER_IS_BEHIND", sender=PEP_2, after=last)
 
     def test_records_that_come_together_form_one_chain(self):
         def many(sender):
@@ -216,6 +240,15 @@ class Receipts(ChainCase):
         self.send(sender=ORACLE)
         self.refused("RECORDER_IS_BEHIND", after=self.last[ORACLE])
 
+    def test_a_receipt_for_a_record_of_a_former_program(self):
+        """Before the first record of its own, a restored program can have no other. Both
+        its number and its hash have to be right."""
+        record = event()
+        self.send(record)
+        position, record_hash = self.last[PEP]
+        for wrong in ((position, "sha256:" + "0" * 64), (17, record_hash)):
+            self.refused("RECORDER_IS_BEHIND", sender=PEP_2, after=wrong)
+
     def test_a_receipt_that_nobody_knows_is_recorded(self):
         """After a restart, only this shows what happened."""
         self.send()
@@ -245,6 +278,113 @@ class Receipts(ChainCase):
         for _ in range(2):
             self.chain.append(event(), sender=OWNER)
         self.assertEqual(self.chain.verify().checked, 2)
+
+
+class AfterAGap(ChainCase):
+    """A restored recorder goes on with the chain of the former one, under a new name."""
+
+    new = "recorder:zone:test:recorder-2"
+
+    def restore(self):
+        """Return the number of the last record before the gap."""
+        with self.store.read() as db:
+            (newest,) = db.execute("SELECT max(position) FROM chain").fetchone()
+        self.last = {}
+        self.chain = self.open_new(newest or 0)
+        return newest or 0
+
+    def open_new(self, gap):
+        return Chain(
+            self.store,
+            owner=self.new,
+            now=lambda: self.now,
+            steady=lambda: self.steady,
+            formers=("recorder:zone:test:recorder-0", OWNER),
+            gap=gap,
+            describe_gap=lambda: {"event": "chain_gap", "cause": "a loss"},
+        )
+
+    def events(self, after=0):
+        page = self.chain.search(Search(limit=100), by=AUDITOR).records
+        return [
+            (entry["sender"], entry["record"]["content"].get("event"))
+            for entry in page
+            if entry["sequence_number"] > after
+        ]
+
+    def test_what_the_former_one_deleted_is_no_mistake(self):
+        for _ in range(3):
+            self.send()
+        self.chain.delete("SELECT position FROM chain WHERE position < 3", (), rule="a")
+        self.now += 1000
+        self.chain.shorten(self.now, rule="a")
+        gap = self.restore()
+        self.assertIsNone(self.chain.problem())
+        self.chain.note({"event": "program_started"})
+        report = self.chain.verify()
+        self.assertEqual((report.problem, report.checked), (None, 5))
+        # Somebody else cannot say that it has deleted something.
+        self.chain = Chain(self.store, owner=self.new, now=lambda: self.now, gap=gap)
+        self.assertRegex(self.chain.problem(), "does not name the end of record 2")
+
+    def test_the_gap_comes_before_everything_else(self):
+        """Whatever the program does first, and whoever sends the first record."""
+        for name, do in (
+            ("itself", lambda: self.chain.note({"event": "copy_made"})),
+            ("a sender", lambda: self.send(event(event="key_revoked"))),
+        ):
+            with self.subTest(name):
+                self.setUp()
+                self.send()
+                gap = self.restore()
+                for _ in range(2):
+                    do()
+                # Also after its next start.
+                self.chain = self.open_new(gap)
+                do()
+                found = self.events(gap)
+                self.assertEqual(found[0], (self.new, "chain_gap"))
+                self.assertEqual(len(found), 4)
+                self.assertNotIn("chain_gap", [name for _, name in found[1:]])
+
+    def test_a_refused_record_leaves_no_gap(self):
+        self.send()
+        gap = self.restore()
+        with self.assertRaises(RecordRefused):
+            self.chain.append({"not": "a record"}, sender=PEP)
+        self.assertEqual(self.events(gap), [])
+
+    def test_nothing_was_there_before_the_gap(self):
+        self.assertEqual(self.restore(), 0)
+        self.send(event(event="key_revoked"))
+        self.assertEqual(self.events(), [(self.new, "chain_gap"), (PEP, "key_revoked")])
+
+    def test_a_record_whose_receipt_never_came(self):
+        """The recorder stopped between its commit and its answer. Its copy has the
+        record, and the sender sends it again."""
+        self.send(sender=ORACLE)
+        waiting = decision()
+        there = self.send(waiting, sender=ORACLE)
+        self.restore()
+        self.assertEqual(self.send(waiting, sender=ORACLE), there)
+        for _ in range(2):
+            self.send(sender=ORACLE)
+        # From now on, a sender that forgets something is noticed again.
+        self.last[ORACLE] = there.position, there.record_hash
+        self.refused("SENDER_IS_BEHIND", sender=ORACLE)
+
+    def test_a_receipt_from_before_the_gap_that_nobody_knows(self):
+        there = self.send(sender=ORACLE)
+        self.restore()
+        for wrong in ((there.position, "sha256:" + "0" * 64), (17, there.record_hash)):
+            with self.subTest(wrong):
+                self.refused("RECORDER_IS_BEHIND", sender=ORACLE, after=wrong)
+        # That of another program is no receipt.
+        self.refused(
+            "RECORDER_IS_BEHIND",
+            sender=PEP,
+            after=(there.position, there.record_hash),
+        )
 
 
 class Checking(ChainCase):
@@ -431,6 +571,40 @@ class Searching(ChainCase):
         ):
             with self.subTest(query=query):
                 self.assertEqual(self.found(**query), expected)
+
+    def test_by_name_and_by_place(self):
+        """The place in the chain says exactly what came later, whatever a clock said."""
+        for query, expected in (
+            ({"record_id": self.records[2]["record_id"]}, [2]),
+            ({"record_id": "fr-unknown"}, []),
+            ({"after": 0}, [0, 1, 2, 3]),
+            ({"after": 2}, [2, 3]),
+            ({"after": 1, "record_type": "authorization_decision"}, [1, 3]),
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(self.found(**query), expected)
+
+    def test_what_was_deleted_can_have_been_found(self):
+        """Whoever looks for everything since a moment has to know that it is not all."""
+        self.send(event(), sender=ORACLE)
+        self.now += 1000
+        late = self.send(event())
+        self.chain.delete(
+            "SELECT position FROM chain WHERE sender != ?", (OWNER,), rule="a"
+        )
+        for query, expected in (
+            ({}, {PEP: 5, ORACLE: 1}),
+            ({"record_type": "system_event"}, {PEP: 2, ORACLE: 1}),
+            ({"record_type": "soul_veto"}, {}),
+            ({"after": 3}, {PEP: 2, ORACLE: 1}),
+            ({"after": late.position}, {}),
+            # Of these, only the time of their arrival is left.
+            ({"start": NOW + 1000}, {PEP: 1}),
+            ({"start": NOW + 1001}, {}),
+        ):
+            with self.subTest(query=query):
+                page = self.chain.search(Search(**query), by=AUDITOR)
+                self.assertEqual(page.deleted, expected)
 
     def test_every_search_is_recorded(self):
         self.chain.search(Search(agent_id="agent:other", limit=1), by=AUDITOR)

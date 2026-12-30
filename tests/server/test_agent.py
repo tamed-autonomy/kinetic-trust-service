@@ -153,11 +153,12 @@ class Acting(AgentCase):
 
     async def test_a_new_proof_before_the_old_one_ends(self):
         await self.begin()
-        await self.agent.act(*WRITE)
-        steady = agents._steady
+        # A slow computer must not change how old the proof is here.
+        with patch.object(agents, "_steady", lambda: 0):
+            await self.agent.act(*WRITE)
         for passed, proofs in ((5, 1), (6.5, 2), (11, 2), (100, 3)):
             with self.subTest(passed=passed):
-                with patch.object(agents, "_steady", lambda p=passed: steady() + p):
+                with patch.object(agents, "_steady", lambda p=passed: p):
                     await self.agent._get_proof(REPORT)
                 self.assertEqual(self.seen.count("POST /v1/trust-proofs"), proofs)
 

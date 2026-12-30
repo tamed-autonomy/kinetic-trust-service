@@ -71,12 +71,15 @@ def join_zone(zone, directory, ask):
 
 
 def join_as(options):
-    """Join the zone that a command names, as its user."""
-    return join_zone(
-        options.directory,
-        options.identity,
-        lambda: ask_passphrase(options, "Your passphrase"),
-    )
+    """Join the zone that a command names, as its user. A command that asks more than once
+    needs the passphrase only the first time."""
+    if getattr(options, "joined", None) is None:
+        options.joined = join_zone(
+            options.directory,
+            options.identity,
+            lambda: ask_passphrase(options, "Your passphrase"),
+        )
+    return options.joined
 
 
 def ask_as(options, participant, question, *, code=1):

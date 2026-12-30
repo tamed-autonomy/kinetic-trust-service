@@ -3,12 +3,13 @@
 import asyncio
 import io
 import json
+import logging
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -36,6 +37,17 @@ from kinetic_trust_service.server.common.versions import SOFTWARE
 from .zone import AGENT, PASSPHRASE, SECRET, ZONE, zone_rules
 
 
+@contextmanager
+def without_the_loop():
+    """Let nobody print what the event loop of a test has to say about itself."""
+    log, nowhere = logging.getLogger("asyncio"), logging.NullHandler()
+    log.addHandler(nowhere)
+    try:
+        yield
+    finally:
+        log.removeHandler(nowhere)
+
+
 class Commands:
     main = staticmethod(main)
 
@@ -45,6 +57,7 @@ class Commands:
         printed = io.StringIO()
         with (
             patch("getpass.getpass", lambda prompt: given.pop(0)),
+            without_the_loop(),
             redirect_stdout(printed),
             redirect_stderr(printed),
         ):
@@ -65,6 +78,20 @@ class Commands:
         self.assertIn(text, printed)
         self.assertEqual(code, 1, printed)
         return printed
+
+
+class Printing(Commands, unittest.TestCase):
+    def test_only_what_the_command_says(self):
+        """On a slow computer, the event loop of a test tells that something was slow."""
+
+        def main(words):
+            print("one")
+            logging.getLogger("asyncio").warning("Executing <Task> took 0.3 seconds")
+            print("two", file=sys.stderr)
+            return 0
+
+        with patch.object(Commands, "main", staticmethod(main)):
+            self.assertEqual(self.do("anything"), "one\ntwo\n")
 
 
 class Admin(Commands, unittest.TestCase):
@@ -380,6 +407,18 @@ class ResettingTheClock(Commands, ProgramCase):
         store = self.open().store
         self.assertLess(abs(store.floor("retention")[0] - time.time()), 5)
         self.assertEqual(store.floor("revocations")[0], now + 10**8)
+
+    def test_so_is_the_date_of_the_last_copy(self):
+        """Otherwise nobody hears for years that none was made."""
+        program = self.open()
+        now = int(time.time())
+        program.store.raise_floor("clock", now + 10**8)
+        program.store.raise_floor("copy", (now + 10**8) * 1000, "sha256:a")
+        program.close()
+        self.do("clock", "reset", self.home)
+        program = self.open()
+        self.assertLess(abs(program.store.floor("copy")[0] / 1000 - time.time()), 5)
+        self.assertEqual(program._warn_without_copies(), [])
 
     def test_a_date_that_is_right_is_kept(self):
         """It says how long the pause was."""
