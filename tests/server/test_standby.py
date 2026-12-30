@@ -46,7 +46,7 @@ from .oracle import OTHER, registration
 from .test_agent import WRITE
 from .test_enforcement_program import ActingCase
 from .test_restored import RestoredCase
-from .zone import AGENT, PASSPHRASE, Zone, free_ports
+from .zone import AGENT, PASSPHRASE, Zone, another_port
 
 ONE, TWO = "oracle-1", "oracle-2"
 AGENTS = "/v1/agents"
@@ -123,7 +123,7 @@ class Making(unittest.TestCase):
         self.assertIn("ktp-oracle: the zone declares no standby\n", said)
         body["programs"]["oracle"]["standby"] = {
             **body["programs"]["oracle"],
-            **{"name": TWO, "port": free_ports(1)[0]},
+            **{"name": TWO, "port": another_port(body["programs"])},
         }
         zone.declare(version=2, programs=body["programs"])
         for name, more in ((ONE, ()), (TWO, ("--standby",))):
@@ -159,7 +159,7 @@ class PairCase(ActingCase):
 
     def declare_standby(self):
         there = {**self.body["programs"]["oracle"], "name": TWO}
-        (there["port"],) = free_ports(1)
+        there["port"] = another_port(self.body["programs"])
         self.body["programs"]["oracle"]["standby"] = there
         self.declare(version=2)
 
