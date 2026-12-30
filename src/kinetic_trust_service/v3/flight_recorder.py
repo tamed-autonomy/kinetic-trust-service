@@ -8,7 +8,7 @@ from pathlib import Path
 
 import rfc8785
 
-from .account import known
+from kinetic_trust_service.server.common.account import known
 
 # How many seconds to wait for a locked database. A dispatch holds both of its
 # databases while it checks the action again, so others can wait for a while.

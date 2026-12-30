@@ -15,20 +15,20 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
 SERVICE_EXPORTS = {"Invocation", "evaluate_invocation", "revalidate_invocation"}
 
-EXPECTED_SERVICE_NOTICE = """Kinetic Trust Service 2.1.0
+EXPECTED_SERVICE_NOTICE = """Kinetic Trust Service 3.0.0.dev0
 Copyright 2026 Tamed Autonomy LLC
 
-This independent composition library is not an official KTP SDK. It is
-designed for use with Kinetic Trust Library 2.1.0, which profiles the Kinetic
-Trust Protocol (KTP) v2.1.0 specification at commit
-15520035267546e1035aad7beea0cc3cf9ef8f2c.
-NMCITRA does not certify, maintain, or endorse this implementation. This is a
-replaceable composition library, not a complete KTP deployment or application
-conformance claim.
+This independent package is not an official KTP SDK. It is designed for use with
+Kinetic Trust Library 3.0.0.dev0, which implements against the Kinetic Trust
+Protocol (KTP) v3.0.0 specification at commit
+34408d4a77834fa32fec87c9dc5ce484b06401ba.
+NMCITRA does not certify, maintain, or endorse this implementation. The package
+has composition helpers and unfinished server programs. It is not a complete KTP
+deployment, and it makes no claim of conformance.
 
-Products own sensing, source authenticity and completeness, storage, keys,
-transport, failure handling, retries, human interaction, action, and
-enforcement.
+The operator of a deployment answers for its sensors, declared rules, records,
+keys and people, and for everything that docs/duties.md does not show as done by
+the server programs.
 
 ---
 
@@ -43,7 +43,7 @@ https://github.com/nmcitra/ktp-rfc
 
 Preferred attribution:
 Chris Perkins, "Kinetic Trust Protocol (KTP): RFC Series,"
-Version 2.1.0, September 3, 2026.
+Version 3.0.0, December 10, 2026.
 https://github.com/nmcitra/ktp-rfc
 
 This notice identifies the provenance of the KTP specification and its
@@ -52,7 +52,7 @@ ideas, standard engineering concepts, or independently developed methods.
 
 See PROVENANCE.md for the full attribution and citation norms this project
 asks of downstream use:
-https://github.com/nmcitra/ktp-rfc/blob/v2.1.0/PROVENANCE.md
+https://github.com/nmcitra/ktp-rfc/blob/v3.0.0/PROVENANCE.md
 """
 
 
@@ -69,7 +69,25 @@ class PublicSurfaceTests(unittest.TestCase):
                 project["dependencies"],
                 ["kinetic-trust-library[v3-proofs]==3.0.0.dev0"],
             )
-        self.assertEqual(project.get("optional-dependencies", {}), {})
+        self.assertEqual(
+            project["optional-dependencies"],
+            {"server": ["h2>=4.4,<5", "httpcore[asyncio,http2]>=1.0.9,<2"]},
+        )
+        self.assertEqual(
+            project["scripts"],
+            {
+                "ktp-admin": "kinetic_trust_service.server.admin:main",
+                "ktp-agent": "kinetic_trust_service.server.agent_command:main",
+                "ktp-enforce": "kinetic_trust_service.server.enforcement.app:main",
+                "ktp-oracle": "kinetic_trust_service.server.oracle.app:main",
+                "ktp-recorder": "kinetic_trust_service.server.recorder.app:main",
+                "ktp-repair": "kinetic_trust_service.server.repair.command:main",
+                "ktp-sensor": "kinetic_trust_service.server.sense_command:main",
+                "ktp-supervise": "kinetic_trust_service.server.supervise_command:main",
+                "ktp-vouch": "kinetic_trust_service.server.vouch.command:main",
+                "ktp-zone": "kinetic_trust_service.server.published:main",
+            },
+        )
         self.assertEqual(project["license"], "Apache-2.0")
         self.assertEqual(project.get("license-files"), ["LICENSE", "NOTICE"])
         self.assertIn(
@@ -160,6 +178,26 @@ class PublicSurfaceTests(unittest.TestCase):
         self.assertFalse(hasattr(kinetic_trust_service, "SensorPluginError"))
         for removed in ("plugins", "evidence", "issuance"):
             self.assertIsNone(find_spec("kinetic_trust_service." + removed))
+
+    def test_the_package_works_without_the_packages_of_the_server(self):
+        script = """
+import sys
+sys.modules["h2"] = sys.modules["httpcore"] = None
+import kinetic_trust_service, kinetic_trust_service.v3.local
+import kinetic_trust_service.server.admin, kinetic_trust_service.server.published
+from importlib import import_module
+for name in ("web", "client"):
+    try:
+        import_module("kinetic_trust_service.server.common." + name)
+    except ImportError as error:
+        assert "kinetic-trust-service[server]" in str(error), error
+    else:
+        raise AssertionError(name + " needs no other package")
+"""
+        attempt = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True
+        )
+        self.assertEqual(attempt.returncode, 0, attempt.stderr)
 
     def test_a_library_build_that_is_too_old_is_named_at_import(self):
         """Both builds declare the same prerelease version.

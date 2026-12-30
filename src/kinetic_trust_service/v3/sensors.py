@@ -6,10 +6,18 @@ its own scale. A product reads real sensors and authenticates each reading.
 
 from decimal import Decimal
 
-import rfc8785
-from kinetic_trust_library import AuthenticatedEnvironmentEvidence
+from kinetic_trust_service.server.common.sources import (
+    environment_evidence,
+    feeds_of,
+    sensor_configuration,
+)
 
-__all__ = ["ModeledSensors", "sensor_configurations", "unobserved_factors"]
+__all__ = [
+    "ModeledSensors",
+    "modeled_readings",
+    "sensor_configurations",
+    "unobserved_factors",
+]
 
 
 def _attested(signal, deployment):
@@ -27,96 +35,87 @@ def _scale(signal, deployment):
     return rule.get("parameters", {}).get("source_range", [0, 1])
 
 
-def _feeds(signal, deployment):
-    feeds = deployment.get("feeds", {}).items()
-    return [name for name, feed in feeds if signal in feed["populates"]]
-
-
 def unobserved_factors(deployment):
     """Name each Risk Factor that no feed says anything about."""
     return [
         factor
         for factor, declared in deployment["risk_factors"].items()
-        if not any(_feeds(signal, deployment) for signal in declared["signals"])
+        if not any(feeds_of(signal, deployment) for signal in declared["signals"])
     ]
 
 
+def _configured(name, signal, deployment):
+    """Return one feed, polled each second."""
+    feed = dict(deployment["feeds"][name])
+    del feed["populates"]
+    if not _attested(signal, deployment):
+        low, high = _scale(signal, deployment)
+        feed["normalization"] = dict(min=low, max=high)
+    return dict(
+        feed,
+        id=name,
+        source=f"https://sensors.example.com/{name}",
+        enabled=True,
+        refresh_interval_ms=1000,
+    )
+
+
 def sensor_configurations(deployment):
-    """Return one configuration for each Risk Factor, every feed polled each second."""
-    configurations = []
-    for factor, declared in deployment["risk_factors"].items():
-        aggregation, feeds, slots = declared["aggregation"], [], []
-        weights = aggregation.get("parameters", {}).get("weights")
-        for index, signal in enumerate(declared["signals"]):
-            names = _feeds(signal, deployment)
-            for name in names:
-                feed = dict(deployment["feeds"][name])
-                del feed["populates"]
-                if not _attested(signal, deployment):
-                    low, high = _scale(signal, deployment)
-                    feed["normalization"] = dict(min=low, max=high)
-                feeds.append(
-                    dict(
-                        feed,
-                        id=name,
-                        source=f"https://sensors.example.com/{name}",
-                        enabled=True,
-                        refresh_interval_ms=1000,
-                    )
-                )
-            weight = 1 if weights is None else weights[index]
-            slots.append(dict(id=signal, weight=weight, alternatives=names))
-        configuration = dict(
-            dimension=factor, feeds=feeds, aggregation=aggregation["method"]
+    """Return one configuration for each Risk Factor."""
+    return tuple(
+        sensor_configuration(
+            factor,
+            declared,
+            {
+                signal: [
+                    _configured(name, signal, deployment)
+                    for name in feeds_of(signal, deployment)
+                ]
+                for signal in declared["signals"]
+            },
         )
-        # Slots give the order of backups. They cannot name a signal without a feed.
-        if any(len(slot["alternatives"]) > 1 for slot in slots):
-            configuration["aggregation_slots"] = slots
-        configurations.append(rfc8785.dumps(configuration))
-    return tuple(configurations)
+        for factor, declared in deployment["risk_factors"].items()
+    )
+
+
+def _value(signal, deployment, stress):
+    if _attested(signal, deployment):
+        return dict(normalized=stress)
+    if type(stress) not in (int, float):
+        # Silence, or no number at all. Library judges it.
+        return dict(raw=stress)
+    low, high = (Decimal(str(end)) for end in _scale(signal, deployment))
+    return dict(raw=float(low + Decimal(str(stress)) * (high - low)))
+
+
+def modeled_readings(deployment, stress, observed_at_ms):
+    """Let every feed of the deployment report ``stress``, from 0 to 1.
+
+    ``None`` is silence.
+    """
+    return {
+        name: {
+            signal: dict(
+                _value(signal, deployment, stress),
+                observed_at_ms=observed_at_ms,
+                observation_id=f"{name}:{signal}",
+            )
+            for signal in feed["populates"]
+        }
+        for name, feed in deployment.get("feeds", {}).items()
+    }
 
 
 class ModeledSensors:
-    """``stress`` is what every sensor reports, from 0 to 1. ``None`` is silence."""
+    """The modeled readings in the form in which Library gets them."""
 
     def __init__(self, deployment, stress):
         self._deployment = deployment
         self._stress = stress
 
-    def _value(self, signal):
-        if _attested(signal, self._deployment):
-            return dict(normalized=self._stress)
-        if type(self._stress) not in (int, float):
-            # Silence, or no number at all. Library judges it.
-            return dict(raw=self._stress)
-        low, high = (Decimal(str(end)) for end in _scale(signal, self._deployment))
-        return dict(raw=float(low + Decimal(str(self._stress)) * (high - low)))
-
     def verify(self, evidence, *, evaluated_at_ms, **scope):
-        factors = {}
-        for factor, declared in self._deployment["risk_factors"].items():
-            signals = {}
-            for signal in declared["signals"]:
-                names = _feeds(signal, self._deployment)
-                reading = dict(
-                    self._value(signal),
-                    observed_at_ms=evaluated_at_ms,
-                    authenticated=True,
-                    new_response=True,
-                    independence_confirmed=True,
-                )
-                signals[signal] = dict(
-                    coverage_complete=True,
-                    denominator=1,
-                    equivalent_backups=names[1:],
-                    readings={
-                        name: dict(reading, observation_id=f"{name}:{signal}")
-                        for name in names
-                    },
-                )
-            factors[factor] = dict(signals=signals)
-        used = {signal for factor in factors.values() for signal in factor["signals"]}
-        labelled = used & set(self._deployment.get("label_sets", {}))
-        return AuthenticatedEnvironmentEvidence(
-            rfc8785.dumps(dict(factors=factors)), tuple(sorted(labelled))
+        return environment_evidence(
+            self._deployment,
+            sensor_configurations(self._deployment),
+            modeled_readings(self._deployment, self._stress, evaluated_at_ms),
         )
