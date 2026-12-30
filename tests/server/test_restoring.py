@@ -18,6 +18,12 @@ from kinetic_trust_service.server.common.copies import CopyRefused
 from kinetic_trust_service.server.common.files import FileRefused
 from kinetic_trust_service.server.common.program import create_directory
 from kinetic_trust_service.server.common.geometry import GEOMETRY
+from kinetic_trust_service.server.common.mirror import (
+    MIRROR_TABLES,
+    UP_TO_DATE,
+    leave,
+    position,
+)
 from kinetic_trust_service.server.common.records import (
     new_record,
     pack_record,
@@ -293,6 +299,81 @@ class Restoring(RestoringCase):
             sorted(record["record_id"] for record in records),
         )
         self.assertEqual([each["handed_over"] for each in restored.event()], [2])
+
+    def test_the_records_of_the_oracle_that_was_in_charge(self):
+        """A copy of its standby has them as well. The new one is alone at first, and
+        whatever it knew about the other one is over."""
+        self.tables = (*NOTES, MIRROR_TABLES)
+        own, other = (
+            new_record("system_event", at=self.now, content={"event": event})
+            for event in ("program_started", "breach_opened")
+        )
+        with Store.alone(self.program / "state.db") as db:
+            for statement in MIRROR_TABLES:
+                db.execute(statement)
+            db.execute(f"PRAGMA user_version = {len(self.tables)}")
+            db.execute("UPDATE mirror SET place = 'second', history = 'a', number = 7")
+            db.execute("INSERT INTO filling VALUES (0, '[]')")
+            query = "INSERT INTO waiting VALUES (3, 5, ?)"
+            db.execute(query, (json.dumps(other).encode(),))
+        self.wait(own)
+        with patch.object(copies, "_LONGEST_WAIT", 0):
+            self.restore(self.make(), upgrades=self.tables, alone=leave)
+        store = Store(self.new / "state.db", owner=NEW, upgrades=self.tables)
+        self.addCleanup(store.close)
+        self.assertEqual(self.waiting(store), [own, other])
+        self.assertEqual(
+            self.restored(store).shown()["handed_over"],
+            sorted(record["record_id"] for record in (own, other)),
+        )
+        with store.read() as db:
+            found = position(db)
+            for table in ("waiting", "filling"):
+                left = db.execute(f"SELECT * FROM {table}").fetchall()
+                self.assertEqual(left, [])
+        self.assertEqual(found["place"], "none")
+        self.assertEqual(
+            (found["history"], found["sure"], found["digest"]), ("", 0, "")
+        )
+
+    def test_a_copy_of_a_standby(self):
+        """Its receipts and its witness are only about what it did itself. The same counts
+        for one that was perhaps not in charge any more."""
+        tables = (*NOTES, MIRROR_TABLES)
+        path = self.program / "state.db"
+        with Store.alone(path) as db:
+            for statement in MIRROR_TABLES:
+                db.execute(statement)
+            db.execute(f"PRAGMA user_version = {len(tables)}")
+        more = {"upgrades": tables, "alone": leave}
+        self.now = (self.now // 1000 + 100) * 1000
+        # After half a minute, somebody else can have taken over.
+        ends = self.now // 1000 - 30
+        cases = (("first", 0, 1), ("first", ends + 1, 1), ("first", ends, 0))
+        cases += (("first", ends - 5, 0), ("second", ends, 0), ("second", ends + 90, 0))
+        # The time in the copy is exactly the one of the last word.
+        cases += (("first", ends + 31, 1),)
+        for number, (place, at, known) in enumerate(cases, 5):
+            self.change("DELETE FROM receipts")
+            self.change("INSERT INTO receipts VALUES (?, 'hash', 'recorder')", number)
+            self.change("UPDATE mirror SET place = ?", place)
+            self.change("DELETE FROM up_to_date")
+            self.change("INSERT INTO up_to_date VALUES (?)", at)
+            self.new = self.zone.home / f"new {number}"
+            self.place = self.zone.home / f"copies {number}"
+            self.place.mkdir(mode=0o700)
+            copy = self.read(self.make(up_to_date=UP_TO_DATE).path)
+            if not known:
+                text = "Leave --witness out"
+                with self.assertRaisesRegex(RestoreRefused, text):
+                    self.restore(copy, witness=self.second, **more)
+            with patch.object(copies, "_LONGEST_WAIT", 0):
+                self.restore(copy, **more)
+            store = Store(self.new / "state.db", owner=NEW, upgrades=tables)
+            self.addCleanup(store.close)
+            (shown,) = self.restored(store).shown()["copies"]
+            with self.subTest(place=place, at=at):
+                self.assertEqual(len(shown["receipts"]), known)
 
     def test_decisions_that_wait_need_their_key(self):
         """The Flight Recorder checks a signature with a key that the same program has

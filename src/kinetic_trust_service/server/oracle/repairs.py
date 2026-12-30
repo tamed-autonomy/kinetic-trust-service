@@ -198,7 +198,7 @@ class Repairs:
         record. This finds only those who are one of them, maybe by another name."""
         names = {breach["agent_id"], breach["lineage_id"], breach["terminator"]}
         # KTP-REPAIR: and it is never the Oracle.
-        names.add(self._store.owner)
+        names |= {self._store.owner, *self._rules.oracles}
         for party, others in breach["parties"].items():
             names |= {party, *others}
         names |= Agents.owners_of(db, sorted(names), breach["lineage_id"])

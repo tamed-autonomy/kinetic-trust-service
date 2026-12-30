@@ -17,6 +17,7 @@ from kinetic_trust_library.v3.api import (
 )
 from kinetic_trust_library.v3.sensor_config import installed_signal_slots
 
+from .certificates import component_id
 from .forms import DeclarationRefused
 from .people import read_people
 from .roots import Attestations
@@ -65,7 +66,13 @@ class ZoneRules:
             self.external_root["adjudicator"],
         )
         self.software = rules.body["software"]
-        self.issuer = _address(declaration["programs"]["oracle"])
+        oracle = declaration["programs"]["oracle"]
+        # The same for the standby, because they are one Oracle to everybody else.
+        self.issuer = _address(oracle)
+        both = [oracle, oracle["standby"]] if "standby" in oracle else [oracle]
+        self.oracles = tuple(
+            component_id("oracle", self.zone, each["name"]) for each in both
+        )
         self.audience = _address(declaration["programs"]["pep"])
         self.replay_domain = (
             f"urn:ktp:replay:{self.zone}:{declaration['replay_domain']}"

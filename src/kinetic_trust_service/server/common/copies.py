@@ -212,7 +212,26 @@ def _last_known(db, now):
     return known if known and known < now - _LONGEST_SILENCE else now
 
 
-def _take(source, target, *, program, newest, waiting, now):
+def _until_when(db, at, program, up_to_date):
+    """Return since when something can be missing in the database of a program that gets
+    its changes from another one, if it runs ``at`` this time."""
+    known, lasts = db.execute(up_to_date).fetchone() if up_to_date else (None, 0)
+    if known is None:
+        return at
+    if not known:
+        raise CopyRefused(
+            f"{program} is a standby that never had everything. Copy the one that is in "
+            "charge"
+        )
+    if not lasts:
+        return min(at, known * 1000)
+    if at < (known + lasts) * 1000:
+        return max(at, known * 1000)
+    # A time before that one shows whoever restores it that this was no longer sure.
+    return known * 1000 - 1
+
+
+def _take(source, target, *, program, newest, waiting, up_to_date, now):
     """Copy one moment of a database to ``target``, also while its program runs. Return
     this moment and the number of the newest record.
 
@@ -225,7 +244,7 @@ def _take(source, target, *, program, newest, waiting, now):
         at = now()
         with Store.look(source) as db:
             _check_owner(db, program)
-            at = _last_known(db, at)
+            at = _until_when(db, _last_known(db, at), program, up_to_date)
             if (
                 waiting is None
                 or time.monotonic() >= until
@@ -379,13 +398,24 @@ def _sign(digest, identity, at):
 
 
 def make_copy(
-    directory, place, *, key, identity, newest, waiting=None, days=None, now=None
+    directory,
+    place,
+    *,
+    key,
+    identity,
+    newest,
+    waiting=None,
+    up_to_date=None,
+    days=None,
+    now=None,
 ):
     """Write a copy of the program in ``directory`` to ``place``, and return it.
 
     ``newest`` is a query for the number of its newest record, and ``waiting`` one for
-    how many records the Flight Recorder does not have yet. After that, forget the copies
-    of this program that are older than ``days``, apart from the newest of them.
+    how many records the Flight Recorder does not have yet. ``up_to_date`` is one for the
+    time until which it had everything, in seconds, or NULL if it misses nothing, and for
+    how many seconds after that it is sure to have everything. After that, forget the
+    copies of this program that are older than ``days``, apart from the newest of them.
     """
     if days is not None and days < 1:
         raise CopyRefused("copies have to be kept for at least one day")
@@ -406,6 +436,7 @@ def make_copy(
                 program=caller.ktp_id,
                 newest=newest,
                 waiting=waiting,
+                up_to_date=up_to_date,
                 now=now,
             )
             # Damage would be in this copy, too, and the older ones would go in time.

@@ -30,7 +30,7 @@ from kinetic_trust_service.server.common.program import (
 )
 from kinetic_trust_service.server.common.records import new_record, write_time
 from kinetic_trust_service.server.common.restored import RESTORED_TABLES, add_copy
-from kinetic_trust_service.server.common.store import StoreRefused
+from kinetic_trust_service.server.common.store import NotShared, StoreRefused
 from kinetic_trust_service.server.common.web import Route, json_response
 from kinetic_trust_service.server.common import witness as witnesses
 from kinetic_trust_service.server.common.witness import (
@@ -41,7 +41,7 @@ from kinetic_trust_service.server.common.witness import (
 
 from .test_records import NOW
 from .test_web import client_for
-from .zone import PASSPHRASE, Zone, no_more_threads, zone_rules
+from .zone import PASSPHRASE, Zone, free_ports, no_more_threads, zone_rules
 
 MODULE = "kinetic_trust_service.server.common.program"
 NOTES = (("CREATE TABLE note (text TEXT)",), WITNESS_TABLES, RESTORED_TABLES)
@@ -56,6 +56,9 @@ class ProgramCase(unittest.IsolatedAsyncioTestCase):
         log = logging.getLogger("kinetic_trust_service.server")
         log.setLevel(logging.CRITICAL)
         self.addCleanup(log.setLevel, logging.NOTSET)
+        # No test should depend on how much room this computer has left.
+        room = SimpleNamespace(free=2**40)
+        self.enterContext(patch(f"{MODULE}.disk_usage", lambda path: room))
         self.zone = Zone(self)
         # The last thing before the files of the zone are deleted.
         self.addAsyncCleanup(no_more_threads)
@@ -359,6 +362,7 @@ class Running(ProgramCase):
                 "revoked_certificates_list": 1,
                 "witness": None,
                 "last_copy": None,
+                "charge": None,
                 "problems": [],
                 "warnings": [],
             },
@@ -499,6 +503,22 @@ class SigningKeys(SigningCase):
                 "threshold": "1-of-1",
             },
         )
+
+    async def test_a_job_that_cannot_store_anything_now(self):
+        """That can be over soon. Any other trouble of a job ends the program."""
+        program, seen = self.open(), []
+
+        def fail():
+            seen.append(1)
+            if len(seen) < 3:
+                raise NotShared
+
+        program.jobs.insert(0, fail)
+        with patch(f"{MODULE}._LOOK_EVERY", 0.01):
+            _, task = await self.start(program)
+            await self.until(lambda: len(seen) >= 3 or task.done())
+        self.assertFalse(task.done())
+        self.assertIsNone(program.keys.problem())
 
     async def test_a_program_without_a_key_is_not_healthy(self):
         program = self.open()
@@ -1127,6 +1147,58 @@ class Remembering(ProgramCase):
         self.assertEqual((await client.get(url)).status_code, 200)
         program.clock.latest = int(time.time()) + 31 * 86_400
         self.assertEqual((await client.get(url)).status_code, 401)
+
+
+class TwoOracles(SigningCase):
+    """Each is a program of its own, and the declaration names both."""
+
+    def setUp(self):
+        super().setUp()
+        there = {**self.body["programs"]["oracle"], "name": "oracle-2"}
+        (there["port"],) = free_ports(1)
+        self.body["programs"]["oracle"]["standby"] = there
+        more = {name: value for name, value in self.body.items() if name != "zone"}
+        self.zone.declare(**{**more, "version": 2})
+        self.first = self.home
+
+    def make(self, name):
+        return self.zone.program("oracle", name=name, upgrades=self.tables)
+
+    async def test_each_has_its_own_address(self):
+        addresses = {
+            self.first: self.body["programs"]["oracle"],
+            self.make("oracle-2"): self.body["programs"]["oracle"]["standby"],
+        }
+        for home, address in addresses.items():
+            self.home = home
+            program = self.open()
+            await self.start(program)
+            self.url = f"https://localhost:{address['port']}"
+            self.assertEqual(program.url, self.url)
+            found = (await self.get("/v1/health")).json()
+            self.assertEqual(found["oracle_id"], f"oracle:zone:test:{address['name']}")
+
+    def test_one_that_is_not_declared(self):
+        self.home = self.make("oracle-3")
+        with self.assertRaisesRegex(
+            ProgramRefused,
+            "this is oracle:zone:test:oracle-3, but declared is "
+            "oracle:zone:test:oracle-1 or oracle:zone:test:oracle-2$",
+        ):
+            self.open()
+
+    async def test_the_operator_sees_who_is_in_charge(self):
+        program = self.open()
+        self.url = f"https://localhost:{self.body['programs']['oracle']['port']}"
+        self.assertNotIn("in_charge", program.start_event())
+        url = self.url
+        await self.start(program)
+        self.url = url
+        self.assertIsNone((await self.get("/v1/status")).json()["charge"])
+        shown = {"in_charge": True, "standby": "oracle:zone:test:oracle-2"}
+        program.charge = lambda: shown
+        self.assertEqual((await self.get("/v1/status")).json()["charge"], shown)
+        self.assertIs(program.start_event()["in_charge"], True)
 
 
 if __name__ == "__main__":

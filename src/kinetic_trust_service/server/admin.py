@@ -10,7 +10,14 @@ import time
 from datetime import timedelta
 from pathlib import Path
 
-from .common.asking import ask_program, asking_options, current_declaration, day
+from .common.asking import (
+    ask_each,
+    ask_program,
+    asking_options,
+    current_declaration,
+    day,
+    declared_names,
+)
 from .common.certificates import (
     KINDS,
     Authority,
@@ -44,7 +51,7 @@ from .common.versions import SOFTWARE
 from .common.witness import Witness
 from .oracle.assessor import AssessmentRefused
 from .backup import add_backup_commands
-from .enforcement.commands import add_bypass_commands
+from .enforcement.commands import add_bypass_commands, add_charge_commands
 from .oracle.commands import add_commands
 
 __all__ = ["main"]
@@ -220,22 +227,48 @@ def _witness_renew(options):
 
 
 def _key_list(options):
-    for key in ask_program(options, "GET", "/v1/keys")["keys"]:
-        print(
-            f"{plain(key['key_id'])}  until {plain(key['valid_until'])}  "
-            f"{plain(key['status'])}"
-        )
+    answers, troubles = ask_each(options, "/v1/keys")
+    several = len(answers) + len(troubles) > 1
+    for name, found in answers.items():
+        if several:
+            print(f"{name}:")
+        for key in found["keys"]:
+            print(
+                f"{'  ' * several}{plain(key['key_id'])}  "
+                f"until {plain(key['valid_until'])}  {plain(key['status'])}"
+            )
+    if troubles:
+        raise Mistake("; ".join(troubles))
 
 
 def _key_rotate(options):
+    declared = declared_names(options)
+    if options.at not in (declared if len(declared) > 1 else (None, *declared)):
+        raise Mistake(
+            f"the zone declares {' and '.join(declared)}, and each has keys of its own. "
+            f"Say which one with --at: {' or '.join(declared)}"
+        )
     body = {"purpose": options.purpose}
-    key = ask_program(options, "POST", "/v1/keys/rotate", body)["key_id"]
+    key = ask_program(options, "POST", "/v1/keys/rotate", body, at=options.at)["key_id"]
     print(f"{key} signs now. The former key stays valid for 7 days at most.")
 
 
 def _key_revoke(options):
+    # Each program has keys of its own, also one that is not in charge.
+    at, *others = declared_names(options)
+    if others:
+        answers, troubles = ask_each(options, "/v1/keys")
+        found = [
+            name
+            for name, there in answers.items()
+            if options.key in [key["key_id"] for key in there["keys"]]
+        ]
+        if not found:
+            why = f"no program lists {plain(options.key)}"
+            raise Mistake("; ".join([why, *troubles]))
+        (at,) = found
     body = {"key_id": options.key, "reason": options.reason}
-    ask_program(options, "POST", "/v1/keys/revoke", body)
+    ask_program(options, "POST", "/v1/keys/revoke", body, at=at)
     print(f"Revoked {options.key}.")
 
 
@@ -279,13 +312,30 @@ def _clock_confirm(options):
 
 
 def _program_status(options):
-    found = ask_program(options, "GET", "/v1/status")
-    state = "is not healthy" if found["problems"] else "is healthy"
-    print(f"{found['component_id']} {state}.")
-    for problem in found["problems"]:
-        print(printable(f"  problem: {problem}"))
-    for warning in found["warnings"]:
-        print(printable(f"  look at: {warning}"))
+    answers, troubles = ask_each(options, "/v1/status")
+    for found in answers.values():
+        state = "is not healthy" if found["problems"] else "is healthy"
+        print(f"{found['component_id']} {state}.")
+        if (charge := found.get("charge")) is not None:
+            print(printable(f"  {_describe_charge(charge)}"))
+        for problem in found["problems"]:
+            print(printable(f"  problem: {problem}"))
+        for warning in found["warnings"]:
+            print(printable(f"  look at: {warning}"))
+    if troubles:
+        raise Mistake("; ".join(troubles))
+
+
+def _describe_charge(found):
+    """Say which part one of two Oracles has now."""
+    able = "can take over" if found["complete"] else "cannot take over now"
+    if found["in_charge"]:
+        other = found["standby"]
+        return f"It is in charge, and {other} {able}." if other else "It is in charge."
+    # One that has just lost its place does not follow the other one yet.
+    if (leader := found.get("follows")) is None:
+        return "It is not in charge."
+    return f"It follows {leader}, and {able}."
 
 
 def _parser():
@@ -441,11 +491,13 @@ def _parser():
     key_command("list", _key_list, "Show the keys that readers need now")
     found = key_command("rotate", _key_rotate, "Replace a key as planned")
     found.add_argument("purpose", choices=sorted(PURPOSES))
+    found.add_argument("--at", metavar="NAME", help="one of two Oracles, by its name")
     found = key_command("revoke", _key_revoke, "Stop trusting a key at once")
     found.add_argument("key", help="its name, as the list shows it")
     found.add_argument("--reason", choices=REASONS, required=True)
     add_commands(subject, command, asking)
     add_bypass_commands(subject, asking)
+    add_charge_commands(subject, asking)
     add_backup_commands(subject, command, asking)
     return parser
 

@@ -11,10 +11,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
+from kinetic_trust_service.server.common import outbox
 from kinetic_trust_service.server.common.client import CallFailed, Reply
 from kinetic_trust_service.server.common.outbox import OUTBOX_TABLES, Outbox
 from kinetic_trust_service.server.common.records import new_record
-from kinetic_trust_service.server.common.store import Store
+from kinetic_trust_service.server.common.store import NotShared, Store
 
 from .test_records import NOW, decision
 from .zone import no_more_threads
@@ -144,6 +145,18 @@ class Delivering(OutboxCase):
         await self.deliver(2)
         self.assertEqual(self.recorder.asked[1][1], f"1 sha256:{1:064}")
 
+    async def test_a_record_that_the_recorder_has_already(self):
+        """It names the place that this one got then. The newest receipt stays, because
+        the recorder takes nothing from a program that has forgotten one."""
+        for _ in range(4):
+            self.put()
+        self.recorder.answers = [{"chain_position": n} for n in (7, 3, 7, 8)]
+        await self.deliver(4)
+        self.put()
+        await self.deliver(5)
+        places = [receipt and receipt.split()[0] for _, receipt in self.recorder.asked]
+        self.assertEqual(places, [None, "7", "7", "7", "8"])
+
     async def test_a_new_recorder_gets_no_receipt_of_another_one(self):
         """After a loss, the operator declares a new recorder with a new name."""
         self.put()
@@ -218,6 +231,24 @@ class Delivering(OutboxCase):
                 for number, record in enumerate(records, 1)
             ],
         )
+
+    async def test_nothing_is_sent_as_long_as_nobody_would_hear_of_it(self):
+        self.outbox.holds = lambda db: db.execute(
+            "SELECT count(*) = 1 FROM outbox"
+        ).fetchone()[0]
+        self.put()
+        with patch.object(outbox, "_PAUSE", 0.001):
+            task = asyncio.create_task(self.outbox.deliver())
+            await asyncio.sleep(0.05)
+            self.assertEqual(self.recorder.asked, [])
+            self.put()
+            for _ in range(2000):
+                if self.recorder.asked:
+                    break
+                await asyncio.sleep(0.01)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self.assertEqual(self.waiting(), 1)
 
     async def test_what_follows_from_a_receipt_happens_with_it_or_not_at_all(self):
         def note(db, name, record_hash):
@@ -320,6 +351,44 @@ class Problems(OutboxCase):
             self.outbox.announce(START)
         self.assertEqual(seen, [self.outbox._start])
         self.assertIsNotNone(seen[0])
+
+    def refuse_changes(self, times):
+        """Let nothing be stored so many times, because the standby cannot have it."""
+        left = [NotShared()] * times
+
+        class Follower:
+            def attach(self, db):
+                pass
+
+            begin = attach
+
+            def end(self, db, *, wait):
+                if left:
+                    raise left.pop()
+
+        follower = Follower()
+        follower.begin = lambda: None
+        self.store.share(follower)
+
+    def test_a_start_that_cannot_be_stored(self):
+        self.refuse_changes(1)
+        with self.assertRaises(NotShared):
+            self.outbox.announce(START)
+        self.assertEqual(self.waiting(), 0)
+        self.outbox.announce(START)
+        self.outbox.announce(START)
+        self.assertEqual(self.waiting(), 1)
+
+    async def test_a_receipt_that_cannot_be_stored(self):
+        """The record goes again, and the recorder knows it."""
+        self.outbox.announce(START)
+        self.refuse_changes(2)
+        await self.deliver(3)
+        (first, *others), before = self.asked(), self.recorder.asked
+        self.assertEqual(others, [first, first])
+        self.assertEqual([receipt for _, receipt in before], [None] * 3)
+        self.assertEqual(self.waiting(), 0)
+        self.assertIsNone(self.outbox.problem())
 
     async def test_a_minute_without_a_confirmation_is_too_long(self):
         await self.begin()

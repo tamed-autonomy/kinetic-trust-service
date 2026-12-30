@@ -2,6 +2,7 @@
 
 from .certificates import Revocations, component_id
 from .client import Client
+from .either import either
 
 __all__ = ["Member"]
 
@@ -20,17 +21,22 @@ class Member:
         self._links = []
 
     def _link(self, kind, identity, declaration):
-        """Return a client for a program of the zone, which ends with this object."""
-        address = declaration.program(kind)
-        client = Client(
-            identity,
-            (address["host"], address["port"]),
-            component_id(kind, declaration.zone, address["name"]),
-            revocations=Revocations(identity.revoked, identity.authority),
-            declaration=declaration.tag,
+        """Return a client for a program of the zone, which ends with this object. If two
+        programs do the same, it asks the one in charge."""
+        found = either(
+            [
+                Client(
+                    identity,
+                    (address["host"], address["port"]),
+                    component_id(kind, declaration.zone, address["name"]),
+                    revocations=Revocations(identity.revoked, identity.authority),
+                    declaration=declaration.tag,
+                )
+                for address in declaration.programs(kind)
+            ]
         )
-        self._links.append(client)
-        return client
+        self._links.append(found)
+        return found
 
     async def __aenter__(self):
         return self

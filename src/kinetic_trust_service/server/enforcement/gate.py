@@ -141,7 +141,11 @@ class Gate:
     def _count_stop(self, agent):
         # Actions are done under the same lock.
         with self._store.write():
-            self._stops[agent] = self._stops.get(agent, 0) + 1
+            self.count_stop(agent)
+
+    def count_stop(self, agent=None):
+        """Do what ``stop`` does, in a transaction that somebody else began."""
+        self._stops[agent] = self._stops.get(agent, 0) + 1
 
     def _stops_for(self, agent):
         return self._stops[None], self._stops.get(agent, 0)

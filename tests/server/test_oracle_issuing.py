@@ -61,7 +61,16 @@ class WorkingCase(OracleCase):
     async def start_recorder(self):
         recorder = Recorder(self.others["recorder"], self.zone.directory, ask=self.fail)
         self.addCleanup(recorder.program.close)
-        await ProgramCase.start(self, recorder.program, recorder.routes)
+        started = await ProgramCase.start(self, recorder.program, recorder.routes)
+        self.recorder = recorder.program, *started
+
+    @staticmethod
+    async def end(started):
+        """End one of these programs, so that another one can open its files."""
+        program, stop, task = started
+        stop.set()
+        await task
+        program.close()
 
     async def start_pep(self):
         program = Program(

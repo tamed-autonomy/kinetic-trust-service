@@ -9,7 +9,7 @@ from pathlib import Path
 from shlex import quote
 from urllib.parse import urlencode
 
-from .common.asking import ask_program, current_declaration
+from .common.asking import ask_program, ask_status, current_declaration
 from .common.certificates import Identity, describe_authority, read_authority
 from .common.command import Mistake, ask_passphrase, printable, type_passphrase
 from .common.copies import create_recovery_key, make_copy, read_copy, read_recovery_key
@@ -40,6 +40,10 @@ _KEYS = {
     "oracle": ("trust-proof", "readiness-decision", "act-attestation"),
     "pep": ("decision-geometry",),
 }
+
+
+# Earlier than each time in a record.
+_ALWAYS = ""
 
 
 def _now():
@@ -73,13 +77,15 @@ def _make(options):
         authority=authority,
         revoked=options.zone / "revoked.pem",
     )
-    records = identity.caller().kind == "recorder"
+    kind = identity.caller().kind
+    records = kind == "recorder"
     made = make_copy(
         *(options.program, options.to),
         key=options.key,
         identity=identity,
         newest=_NEWEST_LINE if records else NEWEST_RECORD,
         waiting=None if records else _WAITING,
+        up_to_date=getattr(_app(kind), "UP_TO_DATE", None),
         days=options.days,
     )
     print(f"Created {made.path} with {made.size} bytes.")
@@ -140,15 +146,24 @@ def _restore(options):
         zone=declaration.zone,
         name=options.name,
         # A copy knows only what was before it. This one could have run since then.
-        taken=(declaration.program(kind)["name"],),
+        taken=[each["name"] for each in declaration.programs(kind)],
         replay_domain=declaration.body["replay_domain"],
         upgrades=app.UPGRADES,
         outbox=kind != "recorder",
+        alone=getattr(app, "ALONE", None),
         losses=getattr(app, "FORGET", ()),
         witness=options.witness,
     )
     print(f"Created {owner} from {copy.program} as it was at {write_time(copy.at)}.")
     _warn_of_time(copy)
+    if kind == "oracle" and declaration.standby is not None:
+        print(
+            "Look at this: the zone declares two Oracles. If the other one is in charge,"
+        )
+        print(
+            "it has everything. Then make an empty one instead of this, with ktp-oracle"
+        )
+        print("create, because this one knows less and cannot follow.")
     if passphrase is None:
         print("It starts without a passphrase, also if the former one had one.")
     print("Now, in this order:")
@@ -203,25 +218,73 @@ def _since(copy):
     return f"&start={write_time(at - _EARLIER)}"
 
 
-def _look_up(recorder, since, senders):
-    """Return the changes that programs recorded, if ``senders`` says so of their name,
-    and how many records of theirs have lost their content."""
-    changes, deleted = [], 0
+def _pages(recorder, kind, since):
+    """Return what the Flight Recorder has of one type of record, page after page."""
+    cursor = ""
+    while cursor is not None:
+        query = f"?record_type={kind}{since}{cursor}"
+        yield (page := ask_program(recorder, "GET", _RECORDS + query))
+        cursor = page["cursor"] and f"&cursor={page['cursor']}"
+
+
+def _look_up(recorder, since, senders, later):
+    """Return the changes that programs recorded, if ``senders`` says so of their name
+    and the time, and how many records of theirs have lost their content. Nothing counts
+    that is in ``later``, and everything else is there afterwards."""
+    changes, deleted, seen = [], 0, set()
     for kind in RECORD_TYPES:
         if kind in ROUTINE_TYPES:
             continue
-        cursor = ""
-        while cursor is not None:
-            query = f"?record_type={kind}{since}{cursor}"
-            page = ask_program(recorder, "GET", _RECORDS + query)
+        for page in _pages(recorder, kind, since):
             for entry in page["records"]:
-                change = name_change(entry["sequence_number"], entry["record"])
-                if change is not None and senders(entry["sender"]):
+                if (number := entry["sequence_number"]) in later:
+                    continue
+                seen.add(number)
+                change = name_change(number, entry["record"])
+                if change is not None and senders(entry["sender"], change["at"]):
                     changes.append(change)
-            cursor = page["cursor"] and f"&cursor={page['cursor']}"
         counts = page["deleted_records"].items()
         deleted += sum(count for sender, count in counts if senders(sender))
+    later |= seen
     return changes, deleted
+
+
+def _look_who_has_it(recorder, since, digest, program, later):
+    """Return whose changes after this copy the ``program`` has, and since when. Those are
+    its own, and those of each one from which it has got everything since then. If the
+    operator has given the charge to another one, whatever that one had, it is what that
+    one has. What is in ``later`` was after its time."""
+    events = [
+        (entry["record"]["timestamp"], entry["sender"], entry["record"]["content"])
+        for page in _pages(recorder, "system_event", since)
+        for entry in page["records"]
+        if entry["sequence_number"] not in later
+    ]
+    found, seen = {}, set()
+    # Each program sends its own records, so they come in any order.
+    for at, sender, content in sorted(events, key=lambda each: each[0]):
+        event = content.get("event")
+        if event == "program_started" and digest in [
+            copy["copy"] for copy in content.get("restored") or ()
+        ]:
+            # Only one in charge says that. If it has not got the charge from the others,
+            # it came from the copy itself. Its name is a new one, so all that anybody did
+            # with that is its own. If it had the charge before, it can be that it has not
+            # heard yet that it was given away.
+            if sender not in seen:
+                found, seen = {sender: _ALWAYS}, set()
+        elif event == "oracle_in_charge" and found:
+            name = content["in_charge"]
+            if content.get("loses"):
+                # What it has of the time before that, nobody knows.
+                found = {}
+            elif content["former"] is None:
+                # It has what it did itself, and what those had that were asked then.
+                known = name, *content.get("compared_with", ())
+                found = {each: found[each] for each in known if each in found}
+            found.setdefault(name, at)
+        seen |= found.keys()
+    return found if program in seen else {program: _ALWAYS}
 
 
 def _look_further(options, found):
@@ -229,19 +292,28 @@ def _look_further(options, found):
     whether that is all that it ever got."""
     recorder = type(options)(**{**vars(options), "program": "recorder"})
     other = ask_program(recorder, "GET", _PAGE)["restored"]
-    known, doubts = [], {}
-    for copy in found["copies"]:
+    known, doubts, later, program = [], {}, set(), found["names"][-1]
+    # Each record is after some of the copies. The newest of these says whether it is
+    # missing, because what was missing before that one was so in this one, too.
+    for copy in found["copies"][::-1]:
         # Whoever else had a name of this kind came back from an older copy, and was lost
         # before this one could know of it.
-        others = set(found["names"]) - {copy["from"]}
-
-        def is_former(sender, others=others):
-            return sender.startswith(f"{options.program}:") and sender not in others
+        others = set(found["names"]) - {copy["from"], program}
 
         position = _find_receipt(recorder, copy["receipts"])
         since = _since(copy) if position is None else f"&after={position}"
-        changes, deleted = _look_up(recorder, since, is_former)
+        holders = _look_who_has_it(recorder, since, copy["copy"], program, later)
+
+        def is_former(sender, at=None, others=others, holders=holders, program=program):
+            if not sender.startswith(f"{options.program}:") or sender in others:
+                return False
+            if at is None:
+                return sender != program
+            return not (sender in holders and at >= holders[sender])
+
+        changes, deleted = _look_up(recorder, since, is_former, later)
         known += changes
+        program = copy["from"]
         if deleted:
             what = "1 record" if deleted == 1 else f"{deleted} records"
             doubts["deleted"] = (
@@ -338,7 +410,7 @@ def _show_record(options):
 def _confirm(options):
     ask_program(options, "POST", f"{_PAGE}/confirm", {"reason": options.reason})
     # Something else can keep it from working, for example a clock that is not trusted.
-    problems = ask_program(options, "GET", "/v1/status")["problems"]
+    problems = ask_status(options)["problems"]
     if not problems:
         print("Confirmed. The program works again.")
         return

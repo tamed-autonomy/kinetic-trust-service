@@ -24,7 +24,7 @@ from .certificates import CertificateRefused, RevocationsUnavailable, read_calle
 from .documents import read_object
 from .names import DECISION_HEADER, is_request_id
 
-__all__ = ["CallFailed", "Client", "Link", "Refused", "Reply"]
+__all__ = ["CallFailed", "Client", "Link", "NotReached", "Refused", "Reply"]
 
 _LOG = logging.getLogger(__name__)
 
@@ -34,6 +34,10 @@ _IDLE_SECONDS = 15
 
 class CallFailed(Exception):
     """No usable answer came. The other side may have done the work all the same."""
+
+
+class NotReached(CallFailed):
+    """The request did not arrive. Nothing was sent, or it may be sent again anyway."""
 
 
 @dataclass(frozen=True)
@@ -148,6 +152,12 @@ class _Line:
         )
 
 
+def _failure(used):
+    """Return the kind of error for a request that used these connections. The server
+    shows who it is before anything is sent."""
+    return NotReached if not used or used[-1].server is None else CallFailed
+
+
 class Client:
     """Call the program ``server`` at ``address``, over one connection.
 
@@ -177,7 +187,7 @@ class Client:
             f"https://[{host}]:{port}" if ":" in host else f"https://{host}:{port}"
         )
         self._zone = identity.zone
-        self._server = server
+        self.server = server
         self._line = None  # for the next call
         self._lines = set()  # all that are open
         self._closed = False
@@ -194,9 +204,9 @@ class Client:
         try:
             found = read_caller(certificate, self._zone)
         except CertificateRefused as error:
-            raise CallFailed(f"{self._server}: {error}") from None
-        if found.ktp_id != self._server:
-            raise CallFailed(f"{self._server}: another program answers, {found.ktp_id}")
+            raise CallFailed(f"{self.server}: {error}") from None
+        if found.ktp_id != self.server:
+            raise CallFailed(f"{self.server}: another program answers, {found.ktp_id}")
         self._check(found)
         line.server = found
 
@@ -207,7 +217,7 @@ class Client:
         except RevocationsUnavailable as error:
             raise CallFailed(str(error)) from None
         if revoked or now >= server.expires_at:
-            raise CallFailed(f"{self._server}: its certificate is not valid any more")
+            raise CallFailed(f"{self.server}: its certificate is not valid any more")
 
     async def ask(
         self, method, path, value=None, *, headers=None, seconds=None, again=None
@@ -220,13 +230,15 @@ class Client:
         """
         if again is None:
             again = method == "GET"
+        used = []
         try:
             async with asyncio.timeout(seconds or self._seconds):
-                return await self._ask(method, path, value, headers or {}, again)
+                return await self._ask(method, path, value, headers or {}, again, used)
         except TimeoutError:
-            raise CallFailed(f"{self._server}: no answer in time") from None
+            raise _failure(used)(f"{self.server}: no answer in time") from None
 
-    async def _ask(self, method, path, value, headers, again):
+    async def _ask(self, method, path, value, headers, again, used):
+        """``used`` gets the connections, the last one at its end."""
         given = {"Accept": "application/json", **self._headers, **headers}
         if self._declaration is not None:
             given["X-KTP-Declaration"] = self._declaration
@@ -236,22 +248,23 @@ class Client:
             given["Content-Type"] = "application/json"
         while True:
             line = self._choose()
+            used.append(line)
             known = line.server is not None
             try:
                 return await self._send(line, method, path, given, content)
-            except CallFailed:
-                raise
+            except CallFailed as error:
+                raise _failure(used)(str(error)) from None
             except Exception as error:
                 # Several packages take part here, and each has errors of its own.
                 if not (known and again):
                     name = type(error).__name__
-                    raise CallFailed(f"{self._server}: {name}") from None
+                    raise _failure(used)(f"{self.server}: {name}") from None
                 again = False
 
     def _choose(self):
         """Return the connection for the next call."""
         if self._closed:
-            raise CallFailed(f"{self._server}: this client is closed")
+            raise NotReached(f"{self.server}: this client is closed")
         if self._line is not None and self._line.server is not None:
             try:
                 self._check(self._line.server)
@@ -284,12 +297,12 @@ class Client:
             for name, text in answer.headers
         }
         if self._declaration not in (None, found.get("x-ktp-declaration")):
-            raise CallFailed(f"{self._server}: it uses another declaration")
+            raise CallFailed(f"{self.server}: it uses another declaration")
         body = bytearray()
         async for chunk in answer.aiter_stream():
             body += chunk
             if len(body) > self._limit:
-                raise CallFailed(f"{self._server}: the answer is too large")
+                raise CallFailed(f"{self.server}: the answer is too large")
         return Reply(answer.status, found, bytes(body))
 
     async def _close_unused(self):
@@ -334,5 +347,8 @@ class Link:
         try:
             await asyncio.Event().wait()
         finally:
-            if self._client is not None:
-                await self._client.close()
+            await self.close()
+
+    async def close(self):
+        if self._client is not None:
+            await self._client.close()

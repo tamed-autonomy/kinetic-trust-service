@@ -149,6 +149,8 @@ class KnowledgeCase(unittest.TestCase):
 
     # Another one than usual, if the operator has declared that.
     replay_domain = None
+    # The name of a second Oracle.
+    standby = None
 
     def open(self, rules=None):
         """Start again, with other rules if there are any."""
@@ -159,6 +161,9 @@ class KnowledgeCase(unittest.TestCase):
         self.rules_body = body(rules or self.usual_rules)
         if self.replay_domain is not None:
             self.rules_body["replay_domain"] = self.replay_domain
+        if self.standby is not None:
+            oracle = self.rules_body["programs"]["oracle"]
+            oracle["standby"] = {**oracle, "name": self.standby}
         if self.entries is not None:
             self.rules_body["people"] = self.entries
             self.people = read_people(self.entries)

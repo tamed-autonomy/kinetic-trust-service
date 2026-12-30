@@ -3,14 +3,21 @@
 import asyncio
 import gc
 import time
+import unittest
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from h2.config import H2Configuration
 from h2.connection import H2Connection
 from h2.events import RequestReceived
 
-from kinetic_trust_service.server.common.client import CallFailed, Client, Reply
+from kinetic_trust_service.server.common.client import (
+    CallFailed,
+    Client,
+    Link,
+    NotReached,
+    Reply,
+)
 from kinetic_trust_service.server.common.web import Limits, Refusal, Route
 
 from .test_program import ProgramCase
@@ -370,6 +377,79 @@ class NoAnswer(ClientCase):
                     await client.ask("GET", "/note")
                 self.assertEqual(len(self.seen), 1)
                 first = second
+
+
+class Reaching(ClientCase):
+    """Whether a request can have arrived. If not, another program can get it."""
+
+    async def fail(self, client, method="POST", path="/note", **more):
+        with self.assertRaises(CallFailed) as caught:
+            await client.ask(method, path, **more)
+        return type(caught.exception)
+
+    async def test_nothing_arrives_without_a_connection(self):
+        server = await self.serve(self.routes)
+        client = self.client(server)
+        await server.stop()
+        self.assertIs(await self.fail(client), NotReached)
+        await client.close()
+        self.assertIs(await self.fail(client), NotReached)
+
+    async def test_nothing_arrives_at_the_wrong_program(self):
+        server = await self.serve(
+            self.routes, identity=self.zone.issue("recorder", "recorder-1")
+        )
+        self.assertIs(await self.fail(self.client(server)), NotReached)
+
+    async def test_nothing_arrives_where_nobody_answers(self):
+        async def listen(reader, writer):
+            await reader.read()
+            writer.close()
+
+        server = await asyncio.start_server(listen, "127.0.0.1", 0)
+        self.addCleanup(server.close)
+        server.port = server.sockets[0].getsockname()[1]
+        client = self.client(server, seconds=0.1)
+        self.assertIs(await self.fail(client), NotReached)
+
+    async def test_what_got_no_answer_can_have_arrived(self):
+        server = await self.serve(self.routes)
+        client = self.client(server, seconds=0.2)
+        self.assertIs(await self.fail(client, "GET", "/slow"), CallFailed)
+        self.assertEqual(len(self.seen), 1)
+        # The same is true if the connection was there before.
+        await client.ask("GET", "/note")
+        self.assertIs(await self.fail(client, "GET", "/slow"), CallFailed)
+
+    async def test_a_lost_connection(self):
+        server = await self.serve(self.routes)
+        client, other = self.client(server), self.client(server)
+        for each in (client, other):
+            await each.ask("GET", "/note")
+        await server.stop()
+        # The end can have come after the request, and nobody sees which it was.
+        self.assertIs(await self.fail(client), CallFailed)
+        # What may be sent twice was tried again, and did not arrive then.
+        self.assertIs(await self.fail(other, "GET"), NotReached)
+
+    async def test_an_answer_that_is_no_use(self):
+        client = self.client(await self.serve(self.routes), limit=100)
+        self.assertIs(await self.fail(client, "GET", "/large"), CallFailed)
+
+
+class OneClient(unittest.IsolatedAsyncioTestCase):
+    async def test_it_is_made_when_it_is_needed_and_ends_with_the_link(self):
+        client = Mock(ask=AsyncMock(return_value=5), close=AsyncMock())
+        connect = Mock(return_value=client)
+        link = Link(connect)
+        await link.close()
+        connect.assert_not_called()
+        for _ in range(2):
+            self.assertEqual(await link.ask("GET", "/", again=True), 5)
+        client.ask.assert_awaited_with("GET", "/", again=True)
+        connect.assert_called_once_with()
+        await link.close()
+        client.close.assert_awaited_once_with()
 
 
 class BetweenPrograms(ProgramCase):

@@ -12,6 +12,7 @@ import os
 import re
 import time
 from contextlib import closing, suppress
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from shutil import disk_usage
@@ -47,7 +48,7 @@ from .outbox import OUTBOX_TABLES, Outbox
 from .records import new_record, read_time, write_time
 from .restored import Restored
 from .sealed import create_secret, load_secret
-from .store import Store
+from .store import NotShared, Store
 from .versions import SOFTWARE
 from .web import Limits, Refusal, Route, Server, json_response
 from .witness import NEWEST_RECORD, Unwitnessed, Witness, note_change
@@ -156,7 +157,9 @@ class Program:
     A program that signs names its ``purposes``, the main one first. It also has an
     ``outbox`` for its records, and can do nothing without the Flight Recorder.
     ``newest`` is a query for the number of its newest record, for its ``witness``. Its
-    ``upgrades`` make the tables for that, also if none is declared now.
+    ``upgrades`` make the tables for that, also if none is declared now. ``limits_for``
+    has what differs from the usual limits of its server, for some kinds of callers.
+    ``ends`` are functions that are called before the database is closed.
     """
 
     def __init__(
@@ -169,14 +172,15 @@ class Program:
         ask,
         purposes=(),
         newest=NEWEST_RECORD,
+        limits_for=None,
     ):
         directory, zone_directory = Path(directory), Path(zone_directory)
         self._directory = directory
+        self.ends = []
         key, operator = read_operator_key(zone_directory)
         raw = read_public(zone_directory / "declaration.json")
         self.declaration = load_declaration(raw, key)
         self.declaration.check_software()
-        self._address = self.declaration.program(kind)
         body = self.declaration.body
         if self.declaration.published is not None:
             _check_published(self.declaration.published, directory, zone_directory)
@@ -195,9 +199,7 @@ class Program:
         self.identity.context(server=True)
         self._certificate = self.identity.caller()
         self.ktp_id = self._certificate.ktp_id
-        declared = component_id(kind, body["zone"], self._address["name"])
-        if self.ktp_id != declared:
-            raise ProgramRefused(f"this is {self.ktp_id}, but declared is {declared}")
+        self._address = self._find_address(kind)
         self.store = Store(directory / "state.db", owner=self.ktp_id, upgrades=upgrades)
         try:
             known = self.store.floor("operator")
@@ -253,7 +255,7 @@ class Program:
             if purposes:
                 self.outbox = Outbox(
                     self.store,
-                    recorder=self._component("recorder"),
+                    recorder=self.component("recorder"),
                     connect=partial(self.client, "recorder"),
                     now=self.clock.milliseconds,
                 )
@@ -298,13 +300,36 @@ class Program:
         # A program that others rely on tells them about a revoked key. This returns
         # headers for the answer to the operator.
         self.tell_revocation = None
+        # One of two programs that do the same shows here which of them is in charge.
+        self.charge = None
         self._purposes = purposes
         self.port = None
-        limits = body["limits"]
-        self._limits = Limits(
-            connections=limits["connections"], requests=limits["requests"]
-        )
+        usual = {name: body["limits"][name] for name in ("connections", "requests")}
+        self._limits = Limits(**usual)
+        self._limits_for = {
+            caller: replace(self._limits, **own)
+            for caller, own in (limits_for or {}).items()
+        }
         self._started = time.monotonic()
+
+    def _find_address(self, kind):
+        """Return what the declaration says about this very program."""
+        declared = {
+            self.component(kind, address): address
+            for address in self.declaration.programs(kind)
+        }
+        if self.ktp_id not in declared:
+            names = " or ".join(declared)
+            raise ProgramRefused(f"this is {self.ktp_id}, but declared is {names}")
+        address = declared.pop(self.ktp_id)
+        # The one that does the same as this one, or None.
+        self.other = next(iter(declared), None)
+        return address
+
+    @property
+    def url(self):
+        """Return where the others reach this program."""
+        return f"https://{self._address['host']}:{self._address['port']}"
 
     def problems(self, *, besides=None):
         """Say what keeps this program from doing its work, ``besides`` one check."""
@@ -390,6 +415,7 @@ class Program:
             identity=self.identity,
             revocations=self.revocations,
             limits=self._limits,
+            limits_for=self._limits_for,
             headers=headers,
             now=self._latest_time,
             check=self._check_declaration,
@@ -436,22 +462,23 @@ class Program:
         await server.stop()
         return False
 
-    def client(self, kind, **more):
-        """Return a client for another program that the zone declares."""
-        address = self.declaration.program(kind)
+    def client(self, kind, *, address=None, **more):
+        """Return a client for another program that the zone declares. With two of a
+        ``kind``, ``address`` is what it says about the one that is meant."""
+        address = address or self.declaration.program(kind)
         return Client(
             self.identity,
             (address["host"], address["port"]),
-            self._component(kind),
+            self.component(kind, address),
             revocations=self.revocations,
             now=self._latest_time,
             declaration=self.declaration.tag,
             **more,
         )
 
-    def _component(self, kind):
-        """Return the identifier of the declared program of this kind."""
-        name = self.declaration.program(kind)["name"]
+    def component(self, kind, address=None):
+        """Return the identifier of a declared program of this kind."""
+        name = (address or self.declaration.program(kind))["name"]
         return component_id(kind, self.declaration.zone, name)
 
     def start_event(self):
@@ -461,8 +488,13 @@ class Program:
             "version": SOFTWARE["service"],
             "declaration": self._declared(),
             "witness": self.witness and self.witness.start,
-            "restored": self.restored.event(),
+            # A standby has only what the other one knows.
+            "restored": self.restored.event() if self._is_in_charge() else None,
+            **({"in_charge": self.charge()["in_charge"]} if self.charge else {}),
         }
+
+    def _is_in_charge(self):
+        return self.charge is None or self.charge()["in_charge"]
 
     def _declared(self):
         return {
@@ -497,7 +529,11 @@ class Program:
                 await self.clock.check()
             self.clock.read()
             for job in self.jobs:
-                await asyncio.to_thread(job)
+                try:
+                    await asyncio.to_thread(job)
+                except NotShared:
+                    # Its turn comes again.
+                    _LOG.warning("a change has to wait, because nothing can be stored")
             await asyncio.sleep(_LOOK_EVERY)
 
     def _remember(self):
@@ -505,6 +541,8 @@ class Program:
         self.store.raise_floor("revocations", *self.revocations.floor)
 
     def close(self):
+        while self.ends:
+            self.ends.pop()()
         self.store.close()
 
     def _names(self):
@@ -544,6 +582,7 @@ class Program:
                 "revoked_certificates_list": self.revocations.floor[0],
                 "witness": self.witness and self.witness.shown(),
                 "last_copy": self._last_copy(),
+                "charge": self.charge and self.charge(),
                 "problems": problems,
                 "warnings": warnings,
                 **self._key_info(),
@@ -571,11 +610,17 @@ class Program:
             ),
         )
 
+    def _check_charge(self):
+        if not self._is_in_charge():
+            raise Refusal(503, "NOT_IN_CHARGE", "This program is not in charge")
+
     async def _show_restored(self, request):
+        self._check_charge()
         return json_response({"restored": self.restored.shown(after_in(request.query))})
 
     async def _confirm_restored(self, request):
         """The clock has to be right, because this has a time, and a record."""
+        self._check_charge()
         if not self.clock.read().healthy:
             raise Refusal(503, "UNAVAILABLE", "The clock is not trusted now")
         if not self.can_record():

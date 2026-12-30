@@ -248,6 +248,43 @@ class Making(CopyCase):
             self.make(days=1)
         self.assertEqual(list(self.place.iterdir()), [copy.path])
 
+    def test_a_program_that_misses_something(self):
+        """A standby can be behind for a while, although it runs."""
+        self.change("CREATE TABLE behind (at INTEGER)")
+        more = {"up_to_date": "SELECT max(at), 0 FROM behind"}
+        self.now += 3_600_000
+        now = self.now = self.now // 1000 * 1000
+        self.assertEqual(self.make(**more).at, now)
+        self.change("INSERT INTO behind VALUES (?)", now // 1000 - 5)
+        self.assertEqual(self.make(**more).at, now - 5_000)
+        # Its clock was wrong, or the one of this computer is now.
+        self.change("INSERT INTO behind VALUES (?)", now // 1000 + 5)
+        self.now += 1_000
+        self.assertEqual(self.make(**more).at, now + 1_000)
+
+    def test_a_program_that_was_in_charge(self):
+        """For a while nobody else can be, and after that nobody knows."""
+        now = self.now = (self.now // 1000 + 3_600) * 1000
+        for ago, expected in (
+            (0, 0),
+            (29, 0),
+            (30, -30_001),
+            (90, -90_001),
+            (-5, 5_000),
+        ):
+            with self.subTest(ago=ago):
+                query = f"SELECT {now // 1000 - ago}, 30"
+                self.assertEqual(self.make(up_to_date=query).at, now + expected)
+                self.place = self.zone.home / f"{ago}"
+                self.place.mkdir(mode=0o700)
+
+    def test_a_program_that_never_had_everything(self):
+        with self.assertRaisesRegex(
+            CopyRefused, "never had everything.*Copy the one that is in charge"
+        ):
+            self.make(up_to_date="SELECT 0, 0")
+        self.assertEqual(list(self.place.iterdir()), [])
+
     def test_a_database_that_is_older_than_the_certificate(self):
         """Nobody could check that copy, so there is none."""
         with closing(

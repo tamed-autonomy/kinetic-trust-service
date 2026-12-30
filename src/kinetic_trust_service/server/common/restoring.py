@@ -101,12 +101,21 @@ def forget(db, statements, *, zone):
 
 
 def _become(
-    db, copy, owner, operator, *, zone, taken, replay_domain, outbox, losses, witness
-):
+    db, copy, owner, operator, *, zone, taken, replay_domain, outbox, alone, losses, witness
+):  # fmt: skip
     """Make the database of a former program that of a new one."""
     former = [name for (name,) in db.execute("SELECT was FROM restored")]
     if owner in (*former, *taken):
         raise _another_name(owner)
+    if alone is not None and alone(db, copy.at):
+        # Its receipts can be newer than what it had from the other one.
+        if witness is not None:
+            raise RestoreRefused(
+                "this is the copy of a standby, or of one that was perhaps not in charge "
+                "any more. Its witness does not know what the other one did. Leave "
+                "--witness out"
+            )
+        db.execute("DELETE FROM receipts")
     # Whoever restores knows which one was declared last.
     Store.raise_in(db, "replay_domain", replay_domain)
     known = db.execute("SELECT value, digest FROM floors WHERE name = 'operator'")
@@ -144,7 +153,7 @@ def _another_name(owner):
 
 def restore(
     copy, private, directory, *, prepare, zone_directory, zone, name, replay_domain,
-    upgrades, taken=(), outbox=False, losses=(), witness=None,
+    upgrades, taken=(), outbox=False, alone=None, losses=(), witness=None,
 ):  # fmt: skip
     """Make a new program from a copy, in a new ``directory``. The certificate of the
     former one is beside it, because somebody has to revoke that.
@@ -152,9 +161,11 @@ def restore(
     ``prepare`` makes the directory with everything but the database. ``replay_domain`` is
     the one that the zone declares now, or did before the loss. ``taken`` are more names
     that programs of this kind had. With an ``outbox``, the program has records that can
-    still wait for the Flight Recorder. ``losses`` are the statements that take away what
-    must not count without being entered again, and ``witness`` is the second place of the
-    former program, if somebody still has it.
+    still wait for the Flight Recorder. ``alone`` makes the database of one of two
+    programs that of a single one, and says whether the other one could have been in
+    charge by then. ``losses`` are the statements that take away what must not count
+    without being entered again, and ``witness`` is the second place of the former
+    program, if somebody still has it.
     """
     kind = copy.program.partition(":")[0]
     check_component(kind, name, kinds=SERVERS)
@@ -179,6 +190,7 @@ def restore(
                 taken=[component_id(kind, zone, each) for each in taken],
                 replay_domain=replay_domain,
                 outbox=outbox,
+                alone=alone,
                 losses=losses,
                 witness=witness,
             )

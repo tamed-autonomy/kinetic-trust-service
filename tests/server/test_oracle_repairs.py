@@ -259,9 +259,14 @@ class Ordering(RepairCase):
         entries = {kid: {**entry, "verifies": True} for kid, entry in PEOPLE.items()}
         self.people = read_people(entries)
         self.open()
-        entry = {**PEOPLE[KIDS[VERIFIER]], "person": self.owner}
-        self.declare((KIDS[VERIFIER], entry), *list(entries.items())[:2])
-        for verifier in (OWNER, AUTHORITY, self.owner):
+        # KTP-REPAIR: never the Oracle. With two of them, that is true for both.
+        self.standby, standby = "oracle-2", "oracle:zone:test:oracle-2"
+        others = (
+            (KIDS[VERIFIER], {**PEOPLE[KIDS[VERIFIER]], "person": self.owner}),
+            ("key-8", person_key(standby, 8, verifies=True)[1]),
+        )
+        self.declare(*others, *list(entries.items())[:2])
+        for verifier in (OWNER, AUTHORITY, self.owner, standby):
             with self.subTest(verifier):
                 self.refused(
                     400,

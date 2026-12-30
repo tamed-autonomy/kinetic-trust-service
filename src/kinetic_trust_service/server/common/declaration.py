@@ -88,9 +88,9 @@ RECORDS = {
 }
 
 
-def _check_program(program, where):
+def _check_program(program, where, *more):
     check_object(
-        program, where, "name", "listen", "host", "port", optional=("witness",)
+        program, where, "name", "listen", "host", "port", optional=("witness", *more)
     )
     check_text(program["name"], NAME, f"{where}.name")
     check_text(program["host"], HOST, f"{where}.host")
@@ -104,6 +104,24 @@ def _check_program(program, where):
         _check_directory(program["witness"], f"{where}.witness")
 
 
+def _check_programs(programs):
+    """Return all of them. An Oracle can have a standby, which is a program as well."""
+    check_object(programs, "programs", *SERVERS)
+    for kind, program in programs.items():
+        more = ("standby",) if kind == "oracle" else ()
+        _check_program(program, f"programs.{kind}", *more)
+    found = list(programs.values())
+    if "standby" in programs["oracle"]:
+        standby = programs["oracle"]["standby"]
+        _check_program(standby, "programs.oracle.standby")
+        if standby["name"] == programs["oracle"]["name"]:
+            raise DeclarationRefused("programs: both Oracles have one name")
+        found.append(standby)
+    if len({(each["listen"], each["port"]) for each in found}) != len(found):
+        raise DeclarationRefused("programs: two of them have one address")
+    return found
+
+
 def _check_directory(place, where):
     check_text(place, _PLACE, where)
     if ".." in place.split("/"):
@@ -115,13 +133,9 @@ def _parts(place):
     return [part for part in place.casefold().split("/") if part not in ("", ".")]
 
 
-def _check_places(body):
+def _check_places(body, programs):
     """No two programs share a second place, and no web server shows one."""
-    places = [
-        _parts(program["witness"])
-        for program in body["programs"].values()
-        if "witness" in program
-    ]
+    places = [_parts(each["witness"]) for each in programs if "witness" in each]
     if any(places.count(place) > 1 for place in places):
         raise DeclarationRefused("programs: two of them have one witness")
     if "published" not in body:
@@ -188,13 +202,7 @@ def check_declaration(body):
     check_text(body["zone"], ZONE, "zone")
     check_number(body["version"], 2**53 - 1, "version")
     check_text(body["authority"], _DIGEST, "authority")
-    check_object(body["programs"], "programs", *SERVERS)
-    for kind, program in body["programs"].items():
-        _check_program(program, f"programs.{kind}")
-    addresses = {(p["listen"], p["port"]) for p in body["programs"].values()}
-    if len(addresses) != len(SERVERS):
-        raise DeclarationRefused("programs: two of them have one address")
-    _check_places(body)
+    _check_places(body, _check_programs(body["programs"]))
     if type(body["time_servers"]) is not list:
         raise DeclarationRefused("time_servers: needs a list, which can be empty")
     for server in body["time_servers"]:
@@ -277,6 +285,18 @@ class ZoneDeclaration:
 
     def program(self, kind):
         return self.body["programs"][kind]
+
+    @property
+    def standby(self):
+        """Return the second Oracle, or None."""
+        return self.program("oracle").get("standby")
+
+    def programs(self, kind):
+        """Return all programs of this kind that can be in charge, the main one first,
+        and each as if it was the only one."""
+        first = dict(self.program(kind))
+        second = first.pop("standby", None)
+        return [first] if second is None else [first, second]
 
     def url(self, kind):
         """Return where the others reach a program."""
