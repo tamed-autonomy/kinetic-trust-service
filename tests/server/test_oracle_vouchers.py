@@ -805,6 +805,29 @@ class Changing(VoucherCase):
         self.state(found(signed, "rejected", claim))
         self.assertEqual(self.breaches(), [])
 
+    def test_a_change_right_before_they_signed_ends_nothing(self):
+        """They signed in the same second, for what the agent was by then."""
+        for way in ("changed", "registered"):
+            with self.subTest(way):
+                self.setUp()
+                if way == "changed":
+                    self.change(metadata={"owner": "team-others"})
+                    self.pass_time(10)
+                    self.change(metadata={"owner": "team-reports"})
+                else:
+                    # As if nobody had known it before.
+                    with self.store.write() as db:
+                        db.execute("DELETE FROM agents")
+                    self.now += 10_500
+                    self.register_reporter()
+                self.pass_time(1)
+                signed = self.enter(attested(at=NOW + 10))
+                self.pass_time(10)
+                late = stated(signed, CAUSE_KIND, at=NOW + 21, happened_at=NOW + 15)
+                self.state(late)
+                (breach,) = self.breaches()
+                self.assertEqual(breach["terminator"], "team-reports")
+
     def test_a_cause_from_after_the_change_is_none_of_theirs(self):
         """They have signed for something else, and the breach would be somebody's who
         has nothing to do with it."""
@@ -1231,6 +1254,25 @@ class Showing(VoucherCase):
         self.assertEqual(self.states(), ["over_hop_bound"])
         (text,) = self.warned()
         self.assertRegex(text, "attestation-1 .*hop_bound")
+
+    def test_the_status_warns_only_of_what_would_count_otherwise(self):
+        rules = copy.deepcopy(JUDGED)
+        rules["external_root"]["hop_bound"] = 1
+        first = self.enter()
+        self.enter(attested(name="attestation-2"))
+        self.open(rules)
+        self.now = (END - 1) * 1000
+        # The first one was replaced, and neither one gives any credit that could end.
+        (text,) = self.warned()
+        self.assertRegex(text, "attestation-2 .*hop_bound")
+        self.now = NOW * 1000
+        self.open(JUDGED)
+        self.pass_time(20)
+        second = attested(name="attestation-2")
+        self.assertNotEqual(first, second)
+        self.state(stated(second, CAUSE_KIND, at=NOW + 20, happened_at=NOW + 10))
+        self.open(rules)
+        self.assertFalse([text for text in self.warned() if "hop_bound" in text])
 
     def test_one_from_a_clock_that_was_ahead(self):
         self.pass_time(10)

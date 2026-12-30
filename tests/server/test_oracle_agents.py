@@ -193,6 +193,26 @@ class Changing(KnowledgeCase):
             by=OPERATOR,
         )
 
+    def test_since_when_it_is_not_what_it_was(self):
+        """What it was up to a moment does not matter for that moment itself."""
+
+        def owner(agent):
+            return agent["metadata"]["owner"]
+
+        def ended(moment, what):
+            with self.store.read() as db:
+                return self.knowledge.agents.ended(db, AGENT, moment, owner, what)
+
+        changed = self.now
+        for name in ("team-others", "team-reports"):
+            self.now = changed = changed + 1000
+            change = {"metadata": {"owner": name}}
+            self.knowledge.agents.change(AGENT, change, by=OPERATOR)
+        self.assertIsNone(ended(changed, "team-reports"))
+        self.assertEqual(ended(changed - 1, "team-others"), changed)
+        self.assertEqual(ended(changed - 1000, "team-others"), changed)
+        self.assertEqual(ended(changed - 1001, "team-reports"), changed - 1000)
+
     def test_a_change_counts_only_with_its_record(self):
         with self.assertRaises(OSError):
             self.fail_to_record().agents.change(
