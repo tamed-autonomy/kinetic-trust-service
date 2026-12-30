@@ -74,6 +74,7 @@ class _Row(NamedTuple):
             anchored_at=self.anchored_at // 1000,
             order=self.number,
             current_anchor_verified=True,
+            raised_at=self.raised_at and self.raised_at // 1000,
         )
         return LedgerBreach(
             lineage=self.lineage,

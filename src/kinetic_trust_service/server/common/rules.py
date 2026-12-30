@@ -120,6 +120,8 @@ RULES = {
         "criticality": 2,
         "lineage_share": 0.5,
         "rest_seconds": 0,
+        "recurrence": 3,
+        "recovery": {"margin": 0.1, "open": 0, "raised": 1, "away": 1},
         "classes": {
             name: {"delta": 0.25, "unrepaired_raise": 0.15}
             for name in sorted(HARD_ENTRIES)
@@ -413,7 +415,8 @@ def _check_repair(repair):
     check_object(repair, where, *RULES["repair"])
     _filled(repair["route"], f"{where}.route", "where a breach is reconciled")
     check_number(repair["window_seconds"], _YEAR, f"{where}.window_seconds", lowest=60)
-    check_number(repair["windows"], 366, f"{where}.windows")
+    # Library takes an account up to a certain size, and each window needs its part.
+    check_number(repair["windows"], 60, f"{where}.windows")
     check_number(repair["capacity"], 1_000_000, f"{where}.capacity")
     check_number(repair["rest_seconds"], _YEAR, f"{where}.rest_seconds", lowest=0)
     check_amount(repair["criticality"], 1000, f"{where}.criticality", lowest=1)
@@ -421,6 +424,8 @@ def _check_repair(repair):
     for name, limit in (("criticality", 1), ("lineage_share", 0)):
         if repair[name] == limit:
             raise DeclarationRefused(f"{where}.{name}: has to be above {limit}")
+    check_number(repair["recurrence"], 100, f"{where}.recurrence")
+    _check_recovery(repair["recovery"], f"{where}.recovery", repair["criticality"])
     check_object(repair["classes"], f"{where}.classes", *sorted(HARD_ENTRIES))
     for name, entry in repair["classes"].items():
         place = f"{where}.classes.{name}"
@@ -429,6 +434,20 @@ def _check_repair(repair):
         check_amount(entry["unrepaired_raise"], 1, f"{place}.unrepaired_raise")
         if not entry["unrepaired_raise"]:
             raise DeclarationRefused(f"{place}.unrepaired_raise: has to be above 0")
+
+
+def _check_recovery(recovery, where, criticality):
+    """Check when the zone has recovered. Nothing may make that impossible."""
+    check_object(recovery, where, *RULES["repair"]["recovery"])
+    check_number(recovery["open"], 1_000_000, f"{where}.open", lowest=0)
+    # There have to be fewer than this in each window.
+    for name in ("raised", "away"):
+        check_number(recovery[name], 1_000_000, f"{where}.{name}")
+    check_amount(recovery["margin"], 1, f"{where}.margin")
+    if not 0 < recovery["margin"] < 1 / criticality:
+        raise DeclarationRefused(
+            f"{where}.margin: has to be above 0 and below 1 / criticality"
+        )
 
 
 def _read_assessors(assessors, zone):

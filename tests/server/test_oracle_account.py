@@ -74,6 +74,41 @@ class TheZone(ClosingCase):
         self.assertEqual(self.ambient().metrics.banked_excess, 0)
         self.assertEqual(self.ambient().pressure_floor, 0)
 
+    def tier(self):
+        return self.knowledge.account()["tier"]
+
+    def recovered(self, days, rules=None):
+        """Repair what is left of the excess, and return whether the zone has recovered
+        after so many whole days."""
+        self.two_lineages(rules)
+        self.assertEqual(self.tier(), "reserve-gone")
+        self.now += DAY
+        self.placed = self.close(self.enter())
+        # A repair counts from the next window on, and that one is not over yet.
+        self.now += DAY
+        yield
+        self.now += days * DAY
+        yield self.tier() == "normal"
+
+    def test_a_tier_ends_only_when_the_zone_has_recovered(self):
+        """KTP-REPAIR wants that for the whole time that the rules look at."""
+        self.assertEqual(self.tier(), "normal")
+        for days, expected in ((6, False), (7, True)):
+            with self.subTest(days=days):
+                *_, found = self.recovered(days)
+                self.assertIs(found, expected)
+                self.now += 30 * DAY
+
+    def test_a_repair_that_is_said_to_be_none_delays_the_recovery(self):
+        for limit, expected in ((1, False), (2, True)):
+            with self.subTest(limit=limit):
+                rules = changed("repair/recovery/raised", limit)
+                steps = self.recovered(7, rules)
+                next(steps)
+                self.say(self.placed, "harm", AUTHORITY, **UNREPAIRED)
+                self.assertIs(next(steps), expected)
+                self.now += 30 * DAY
+
     def test_another_rule_does_not_clear_an_excess(self):
         self.two_lineages()
         self.now += 5 * DAY
@@ -284,6 +319,7 @@ class Showing(ClosingCase):
                 "capacity": 1,
                 "index": 1,
                 "excess": 0,
+                "tier": "normal",
                 "pressure": 0,
                 "stopped": False,
                 "beyond_capacity": False,

@@ -206,7 +206,7 @@ class ZoneRules:
 
     def _breach_profiles(self, repair):
         """Return the profiles for one agent, for the zone, and for its pressure."""
-        classes = repair["classes"].items()
+        classes, recovery = repair["classes"].items(), repair["recovery"]
         normalizer = {
             "unit": "normalized-adversarial-pressure",
             "formula": Pressure.formula,
@@ -234,6 +234,16 @@ class ZoneRules:
                 single_lineage_share=repair["lineage_share"],
                 repairer_interval=repair["rest_seconds"],
                 retirement_credit_per_weight=1,
+                recovery={
+                    "margin": recovery["margin"],
+                    "stock_target": recovery["open"],
+                    "amendment_rate_limit": recovery["raised"],
+                    "nonattendance_rate_limit": recovery["away"],
+                    # KTP-REPAIR lets no tier change certain rules. These programs change
+                    # none at all, and have no special measures to declare.
+                    "crisis_invariants_preserved": True,
+                    "contingency": None,
+                },
                 source_signals=[
                     "relational.obligation.breach_count",
                     "relational.repair.unresolved_count",

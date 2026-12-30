@@ -114,6 +114,19 @@ class Storing(WrongClockCase):
         self.work()
         self.assertEqual(self.events().count("times_corrected"), 1)
 
+    def test_nobody_amends_a_repair_before_it_was_anchored(self):
+        """Library would refuse such an account, and every action with it."""
+        order = self.took_part(("harm", AUTHORITY, {}))
+        self.now += 60_000
+        self.verify(route_followed=True)
+        self.confirm()
+        self.now -= 50_000
+        self.say(order, "harm", AUTHORITY, **UNREPAIRED)
+        for wait in (5000, 60_000):
+            self.now += wait
+            self.work()
+            self.assertIsNotNone(self.knowledge.account())
+
     def test_only_a_trusted_clock_corrects_anything(self):
         before = self.times()
         self.wrong(-YEAR)

@@ -279,7 +279,7 @@ class Closings:
         and never cheaper. KTP-REPAIR closes nothing to them, and nothing by them.
         """
         name, person = breach["breach_id"], signed["person"]
-        anchor, _, raw, _ = self._find(db, name)
+        anchor, anchored_at, raw, _ = self._find(db, name)
         if anchor is None:
             raise conflict(
                 "The Flight Recorder has not confirmed the reconciliation yet. After "
@@ -290,7 +290,8 @@ class Closings:
         facts["harm"][number] = _word(signed)
         if signed["unrepaired"]:
             if facts["raise"] is None:
-                raised = self._now()
+                # A wrong clock can have dated the repair ahead of this.
+                raised = max(self._now(), anchored_at)
             share = self._rules.breach_raises[breach["entry_class"]]
             facts["raise"] = max(facts["raise"] or 0, share)
         db.execute(

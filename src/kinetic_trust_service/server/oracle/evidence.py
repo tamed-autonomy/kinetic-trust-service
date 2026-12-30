@@ -202,6 +202,7 @@ class Knowledge:
             "capacity": _shown(zone.effective_capacity),
             "index": _shown(zone.heard_index),
             "excess": _shown(zone.banked_excess_floor if bank is None else bank),
+            "tier": found.recovery.tier,
             "pressure": _shown(found.pressure_floor),
             "stopped": found.consequential_hosting_forbidden,
             "beyond_capacity": zone.durable_capacity_exceeded is True,
