@@ -4,14 +4,10 @@ Everything here is from this moment. The enforcement point calculates with it, a
 asks again a moment later, so that a change counts at once. The readiness decision is
 signed. The rest is as good as the connection, on which both programs show who they
 are.
-
-What the enforcement point has from the proof is not sent again, if it is still so. The
-answer counts only for a moment, and to send hundreds of acts takes a good part of that.
 """
 
-import json
 import re
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from functools import partial
 
 from ..common.documents import read_object
@@ -30,12 +26,6 @@ __all__ = ["Facts"]
 # The enforcement point takes no other name for a request either.
 _REQUEST_ID = re.compile(r"[A-Za-z0-9._~:-]{1,255}")
 _KIND = "ktp-readiness-decision-v1"
-
-
-def _without_known(evidence, proof):
-    """Return the evidence, with None for the agent if the proof has the same one."""
-    known = json.loads(proof.basis)["evidence"]["agent"]
-    return replace(evidence, agent=None) if evidence.agent == known else evidence
 
 
 class Facts:
@@ -75,13 +65,19 @@ class Facts:
             # The proof has ended, or something failed. A low score counts even so.
             self._measuring.keep(measured, accepted=False)
             raise
-        state = self._measuring.keep(measured, accepted=readiness is not None)
+        allowed, note = readiness is not None, self._measuring.knowledge.acts.note
+        state = self._measuring.keep(
+            measured,
+            accepted=allowed,
+            # If the action is done, it earns something for this stress.
+            also=partial(note, measured=measured) if allowed else None,
+        )
         if state is not None and is_behind(measured.at, state):
             raise Refusal(503, "UNAVAILABLE", "This answer came too late")
         return {
             "request_id": request,
             "taken_at": write_time(measured.evidence.taken_at),
-            "evidence": asdict(_without_known(measured.evidence, proof)),
+            "evidence": asdict(measured.evidence),
             "dormancy": state
             and {
                 "hibernating": state.hibernating,

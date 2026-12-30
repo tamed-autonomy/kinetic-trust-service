@@ -22,6 +22,7 @@ from ..common.start import start
 from ..common.turns import Turns
 from ..common.web import Refusal, Response, Route, json_response
 from ..repair.review import LARGEST_STATEMENT
+from .acts import ACT, ACT_TABLES
 from .bypassed import BYPASSED_TABLES
 from .evidence import (
     AMENDING_TABLES,
@@ -47,6 +48,7 @@ UPGRADES = (
     AMENDING_TABLES,
     VOUCHER_TABLES,
     BYPASSED_TABLES,
+    ACT_TABLES,
 )
 
 # An agent can have a history of 500 acts.
@@ -76,7 +78,7 @@ class Oracle:
             kind="oracle",
             upgrades=UPGRADES,
             ask=ask,
-            purposes=(PROOF, DECISION),
+            purposes=(PROOF, DECISION, ACT),
         )
         program, rules = self.program, self.program.declaration.rules
         kept = program.declaration.body["records"]["kept"]["reconciliation"]
@@ -137,6 +139,9 @@ class Oracle:
             ),
             Route("GET", agent, self._show_agent, callers=_READERS | {"agent"}),
             Route(
+                "GET", f"{agent}/acts", self._show_acts, callers=_READERS | {"agent"}
+            ),
+            Route(
                 "PATCH",
                 agent,
                 self._change_agent,
@@ -144,6 +149,8 @@ class Oracle:
                 body=_LARGEST_AGENT,
             ),
             Route("DELETE", agent, self._remove_agent, callers=_OPERATOR),
+            Route("POST", "/v1/acts", self._hear_of_acts, callers=_ENFORCER),
+            Route("POST", "/v1/acts/correct", self._correct_act, callers=_OPERATOR),
         )
 
     def _sensor_routes(self):
@@ -330,11 +337,30 @@ class Oracle:
             201,
         )
 
-    async def _show_agent(self, request):
+    @staticmethod
+    def _agent_of(request):
+        """Return the agent that somebody asks about. An agent sees only itself."""
         agent, caller = request.parts["agent_id"], request.caller
         if caller.kind == "agent" and caller.ktp_id != agent:
             raise unknown_agent()
-        return json_response(await self._shown(agent))
+        return agent
+
+    async def _show_agent(self, request):
+        return json_response(await self._shown(self._agent_of(request)))
+
+    async def _show_acts(self, request):
+        """Show what an agent has done, with what the operator said about before."""
+        shown, agent = self.knowledge.corrections.shown, self._agent_of(request)
+        return json_response(await asyncio.to_thread(shown, agent))
+
+    async def _correct_act(self, request):
+        """Take back an act. The proofs from before that end with it."""
+        body = request.json()
+        agent = await self._enter(
+            self.knowledge.corrections.enter, body, request=request
+        )
+        done = {"decision_id": body["decision_id"], "agent_id": agent}
+        return await self._told(json_response(done), "agent_changed", agent)
 
     async def _change_agent(self, request):
         agent = request.parts["agent_id"]
@@ -420,6 +446,12 @@ class Oracle:
         return await self._told(
             json_response({"breach_id": name}, 201), "breach_entered"
         )
+
+    async def _hear_of_acts(self, request):
+        """Take from the enforcement point what the agents have done."""
+        enter, keys = self.knowledge.acts.enter, self.program.keys
+        await self._work(enter, request.json(), keys=keys)
+        return Response(204)
 
     async def _withdraw(self, request):
         body = request.members(breach_id=str, reason=str)

@@ -13,6 +13,8 @@ from ..common.client import CallFailed
 from ..common.clock import steady
 from ..common.decision import VALID
 from ..common.documents import read_object
+from ..common.geometry import GEOMETRY
+from ..common.keys import KeyInside
 from ..common.records import new_name, new_record, read_time, write_time
 from ..common.refusal import Refusal
 from ..common.reply import refusal_reply
@@ -23,7 +25,6 @@ from ..common.turns import Turns
 from ..common.web import Response, json_response
 from .attempt import read_attempt
 from .case import Case
-from .signature import KeyInside
 from .target import REPORT_TABLES, find_report, is_taken, say_done, write_report
 
 __all__ = ["ENFORCEMENT_TABLES", "Gate"]
@@ -242,7 +243,7 @@ class Gate:
             # If this fails, the signature is made later, and that says why.
             with suppress(Exception), self._store.read() as db:
                 case.sign_ahead(
-                    KeyInside(self._keys, db),
+                    KeyInside(self._keys, db, GEOMETRY),
                     now=reading.time,
                     clock_healthy=reading.healthy,
                 )
@@ -266,7 +267,7 @@ class Gate:
                 decision = decision.refuse(reason)
             carrier = case.sign(
                 decision,
-                KeyInside(self._keys, db),
+                KeyInside(self._keys, db, GEOMETRY),
                 now=reading.time,
                 clock_healthy=reading.healthy,
             )

@@ -35,7 +35,7 @@ class IssuingCase(Voices, AssessmentCase):
             SECRET,
             zone=self.rules.zone,
             owner=self.owner,
-            purposes=("trust-proof", "readiness-decision"),
+            purposes=("trust-proof", "readiness-decision", "act-attestation"),
             clock=self.clock,
             record=self.put,
         )

@@ -34,6 +34,7 @@ DATED = (
     ("attestations", "attestation_id", _SAID, "entered_at", "entered_at = ?"),
     ("attestations", "attestation_id", _SAID, "over_at", "over_at = ?"),
     ("attestation_statements", "attestation_id", _SAID, "entered_at", "entered_at = ?"),
+    ("acts", "decision_id", "acts", "decided_at", "decided_at = ?"),
 )
 
 
@@ -41,15 +42,21 @@ def _moved(dates, now):
     """Return a new date for each that has to move, the oldest one first. ``dates`` are
     different ones, and the latest comes first.
 
-    Two of them never become the same, and all are before now, because other rules can
-    begin in this moment. So one from just before now can move as well, to make room.
+    Library sees only seconds. So all dates of one second move together, and keep their
+    places in it. What is in different seconds stays there, one right after the other,
+    because nobody knows whether the wrong clock made it longer. All are before now,
+    because other rules can begin in this moment. So one from just before now can move
+    as well, to make room.
     """
-    moved, latest = [], now
+    moved, place, last = [], None, None
     for date in dates:
-        if date <= latest:
-            break
-        moved.append((date, now - 1 - len(moved)))
-        latest = now - 1 - len(moved)
+        second, rest = divmod(date, 1000)
+        if second != last:
+            latest = (now - 1 - rest) // 1000 if place is None else place - 1
+            if second <= latest:
+                break
+            last, place = second, latest
+        moved.append((date, place * 1000 + rest))
     return dict(reversed(moved))
 
 
@@ -80,6 +87,13 @@ class Dates:
         self._settled = True
 
     def _correct(self, db, now):
+        # There can be very many acts, and almost always all of this is right.
+        latest = " UNION ALL ".join(
+            f"SELECT max({date}) AS date FROM {t}" for t, _, _, date, _ in DATED
+        )
+        (last,) = db.execute(f"SELECT max(date) FROM ({latest})").fetchone()
+        if last is None or last <= now:
+            return
         every = " UNION ".join(
             f"SELECT {date} AS date FROM {t}" for t, _, _, date, _ in DATED
         )
@@ -87,9 +101,7 @@ class Dates:
             f"SELECT date FROM ({every}) WHERE date IS NOT NULL ORDER BY date DESC"
         )
         moved = _moved((date for (date,) in dates), now)
-        if not moved:
-            return
-        late = {"breaches": set(), "agents": set(), "attestations": set()}
+        late = {kind: set() for _, _, kind, _, _ in DATED if kind is not None}
         for table, key, kind, date, change in DATED:
             rows = db.execute(
                 f"SELECT {date}, {key} FROM {table} WHERE {date} >= ? ORDER BY 1",

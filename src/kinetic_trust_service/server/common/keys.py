@@ -32,6 +32,7 @@ __all__ = [
     "PURPOSES",
     "REASONS",
     "Key",
+    "KeyInside",
     "KeyRefused",
     "Keys",
     "sign_es256",
@@ -39,7 +40,9 @@ __all__ = [
 
 _LOG = logging.getLogger("kinetic_trust_service.server")
 
-PURPOSES = frozenset({"trust-proof", "readiness-decision", "decision-geometry"})
+PURPOSES = frozenset(
+    {"trust-proof", "readiness-decision", "act-attestation", "decision-geometry"}
+)
 # KTP-CRYPTO, Revocation Triggers. It gives only the first one a name.
 REASONS = (
     "key_compromise",
@@ -450,3 +453,25 @@ class Keys:
             kind=_LIST_TYPE,
             sign=partial(sign_es256, private),
         )
+
+
+class KeyInside:
+    """The key for a purpose, as the transaction ``db`` has it.
+
+    A key can be revoked just before the transaction began. This program may not have
+    noticed that yet, but what comes after it must not have the signature.
+    """
+
+    def __init__(self, keys, db, purpose):
+        self._keys = keys
+        self._db = db
+        self._purpose = purpose
+        self.key = keys.current(purpose)
+
+    def check(self):
+        """Raise if the key was revoked. Its dates are not looked at here."""
+        self._keys.check_inside(self._db, self.key.kid)
+
+    def sign(self, signing_input, **more):
+        self.check()
+        return self._keys.signer(self._purpose).sign(signing_input, **more)

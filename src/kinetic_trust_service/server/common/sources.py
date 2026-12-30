@@ -96,13 +96,13 @@ class Evidence:
     """What the zone knows about one agent and one action at one moment.
 
     Every member is JSON, so that evidence can travel and be kept. ``None`` says that
-    a source gave no answer, which is never the same as "nothing". Only on the way to
-    the enforcement point, ``None`` for the agent says "the same as for the proof".
+    a source gave no answer, which is never the same as "nothing".
     """
 
     # Milliseconds since 1970.
     taken_at: int
-    # The members of Library's standing evidence, except the agent's name.
+    # The members of Library's standing evidence, except the agent's name. What the
+    # agent did under stress is one total, however much that was.
     agent: dict
     # The newest reading of each signal by the name of its feed: when it was
     # observed, its own ID, and the value as "raw" or "normalized".
@@ -120,15 +120,12 @@ class Evidence:
     roots: list[dict]
 
     def shortened(self, algorithm):
-        """Return this for a record, with digests in the place of the agent and of the
-        attestations.
+        """Return this for a record, with digests in the place of the attestations.
 
-        An agent can have a history of hundreds of acts. The record of its
-        registration holds them, and that of each attestation what was signed.
+        Each of them has a record of its own, with everything that was signed.
         """
-        agent = digest_of(canonical_json(self.agent), algorithm)
         roots = [digest_of(canonical_json(root), algorithm) for root in self.roots]
-        return {**asdict(self), "agent": agent, "roots": roots}
+        return {**asdict(self), "roots": roots}
 
 
 @dataclass(frozen=True)
@@ -171,6 +168,8 @@ class Policy:
     demand_verification: bytes = b"{}"
     # Returns the signed bytes of an attestation, and what Library has to know of it.
     attested: Callable[[str, dict], tuple] = _unverified
+    # How later acts lift the ceiling after a repair. Without it nothing does.
+    ceiling_lift: bytes | None = None
 
 
 def digest_of(raw, algorithm):
@@ -331,14 +330,18 @@ class _Ledger:
         return AuthenticatedAmbientContext(answer, _ORIGIN)
 
 
-def breach_checks(scope, read, *, repair, ambient, normalizer):
+def breach_checks(scope, read, *, repair, ambient, normalizer, ceiling_lift=None):
     """Return Library's repair policy and its ambient one, over the same evidence.
 
     ``read`` takes the second of an evaluation, and returns the evidence for it.
     """
     return (
         InstalledRepairVerifier(
-            scope.deployment, repair, _Breaches(scope, repair, read), scope.algorithm
+            scope.deployment,
+            repair,
+            _Breaches(scope, repair, read),
+            scope.algorithm,
+            ceiling_lift_profile_bytes=ceiling_lift,
         ),
         InstalledAmbientRepairVerifier(
             scope.deployment,
@@ -617,6 +620,7 @@ class Sources:
             repair=policy.repair,
             ambient=policy.ambient,
             normalizer=policy.normalizer,
+            ceiling_lift=policy.ceiling_lift,
         )
 
     @property
@@ -688,6 +692,7 @@ class Sources:
             _History(scope, self._read),
             policy.algorithm,
             require_resilience_history=True,
+            accept_resilience_total=True,
             repair_verifier=self.repair,
             zone_mass=policy.mass,
             sponsor_obligations_verifier=InstalledSponsorObligationsVerifier(

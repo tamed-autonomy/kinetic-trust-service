@@ -235,6 +235,20 @@ class Removing(KnowledgeCase):
             404, "no such agent", self.knowledge.agents.remove, AGENT, by=OPERATOR
         )
 
+    def test_it_comes_back_after_the_clock_went_back_a_little(self):
+        """A new registration never begins before the last one has ended."""
+        self.register()
+        self.now += 1000
+        self.knowledge.agents.remove(AGENT, by=OPERATOR)
+        self.now -= 700
+        self.register()
+        with self.store.read() as db:
+            (until,) = db.execute("SELECT max(until) FROM former_agents").fetchone()
+            (begins,) = db.execute(
+                "SELECT registered_at FROM agents WHERE agent_id = ?", (AGENT,)
+            ).fetchone()
+        self.assertGreater(begins, until)
+
     def test_a_removal_counts_only_with_its_record(self):
         self.register()
         with self.assertRaises(OSError):

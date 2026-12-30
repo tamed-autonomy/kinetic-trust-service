@@ -12,31 +12,10 @@ from kinetic_trust_library.v3.api import (
 )
 
 from ..common.documents import read_object
-from ..common.geometry import GEOMETRY, geometry_keys
+from ..common.geometry import geometry_keys
 from ..common.proof_check import SIGNED_WITH
 
-__all__ = ["KeyInside", "sign_geometry"]
-
-
-class KeyInside:
-    """The key that signs, as the transaction ``db`` has it.
-
-    A key can be revoked just before the transaction began. This program may not have
-    noticed that yet, but what comes after it must not have the signature.
-    """
-
-    def __init__(self, keys, db):
-        self._keys = keys
-        self._db = db
-        self.key = keys.current(GEOMETRY)
-
-    def check(self):
-        """Raise if the key was revoked. Its dates are not looked at here."""
-        self._keys.check_inside(self._db, self.key.kid)
-
-    def sign(self, signing_input, **more):
-        self.check()
-        return self._keys.signer(GEOMETRY).sign(signing_input, **more)
+__all__ = ["sign_geometry"]
 
 
 class _Known:

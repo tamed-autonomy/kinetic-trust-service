@@ -390,7 +390,8 @@ class Recurring(RuleCase):
             account = {**self.knowledge.account(), "reproduction": None}
             with self.store.read() as db:
                 barred = self.knowledge.breaches.barred(db)
-                ceilings = self.knowledge.breaches.ceilings(db)
+                lineages = {AGENT: "lineage-1", OTHER: "lineage-2"}
+                ceilings = self.knowledge.breaches.ceilings(db, lineages)
             state = {
                 name: value
                 for name, value in evidence.ledger.items()

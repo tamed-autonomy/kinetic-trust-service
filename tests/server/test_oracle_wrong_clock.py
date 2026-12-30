@@ -135,8 +135,9 @@ class Storing(WrongClockCase):
 
     def test_what_an_agent_was_in_the_future_keeps_its_order(self):
         """Each registration stays, because a breach can belong to it. One from just
-        before now makes room, and only then."""
-        for later, change in ((0, -4), (3, -1), (4, 0)):
+        before now makes room, and only then. What was longer than a second becomes
+        one."""
+        for later, change in ((0, -4000), (3000, -1000), (3001, 0)):
             with self.subTest(later=later):
                 self.setUp()
                 self.keep_order(later, change)
@@ -163,21 +164,39 @@ class Storing(WrongClockCase):
         for owner in ("team-1", "team-2", "team-3"):
             change(owner)
         self.now = now = right + later
+        # Library sees only seconds, so each date keeps its place in its second.
+        last = now - 1 - (now - 1 - right) % 1000
         self.open()
         former, present = dates()
         self.assertEqual(
             former,
             [
                 ("team-others", first, right + moved),
-                ("team-0", right + moved, now - 3),
-                ("team-1", now - 3, now - 2),
-                ("team-2", now - 2, now - 1),
+                ("team-0", right + moved, last - 2000),
+                ("team-1", last - 2000, last - 1000),
+                ("team-2", last - 1000, last),
             ],
         )
-        self.assertEqual(present, (first, now - 1))
+        self.assertEqual(present, (first, last))
         self.now += 5000
         self.open()
         self.assertEqual(dates(), (former, present))
+
+    def test_two_changes_in_one_second(self):
+        """They stay in one second, and each keeps its place in it."""
+        right = self.now
+        self.now += YEAR + 200
+        for owner in ("team-1", "team-2"):
+            changes = {"metadata": {"owner": owner}}
+            self.knowledge.agents.change(OTHER, changes, by=OPERATOR)
+            self.now += 300
+        self.now = right + 5000
+        self.open()
+        with self.store.read() as db:
+            query = "SELECT registered_at, until FROM former_agents ORDER BY until"
+            former = db.execute(query).fetchall()
+        self.assertEqual(former[1], (right + 4200, right + 4500))
+        self.assertEqual(former[0][1], right + 4200)
 
     def test_the_record_names_only_what_was_in_the_future(self):
         self.now += 5000
@@ -195,7 +214,8 @@ class Storing(WrongClockCase):
                 "breaches": [late],
                 "agents": [],
                 "attestations": [],
-                "count": {"breaches": 1, "agents": 0, "attestations": 0},
+                "acts": [],
+                "count": {"breaches": 1, "agents": 0, "attestations": 0, "acts": 0},
             },
         )
         self.assertNotIn(near, content["breaches"])
@@ -249,7 +269,7 @@ class Storing(WrongClockCase):
         with self.store.read() as db:
             query = "SELECT since FROM agents WHERE agent_id = ?"
             (since,) = db.execute(query, (OTHER,)).fetchone()
-        self.assertEqual(since, self.now - 1)
+        self.assertEqual(since, self.now - 1000)
 
     def test_the_order_is_right_before_anything_new_comes(self):
         """With time servers, a program that starts trusts its clock only later."""
@@ -283,7 +303,7 @@ class Storing(WrongClockCase):
         with self.store.read() as db:
             query = "SELECT registered_at, until FROM former_agents"
             (found,) = db.execute(query).fetchall()
-        self.assertEqual(found, (self.now - 1, self.now - 1))
+        self.assertEqual(found, (self.now - 1000, self.now - 1000))
 
     def test_nobody_amends_a_repair_before_it_was_anchored(self):
         """Library would refuse such an account, and every action with it."""

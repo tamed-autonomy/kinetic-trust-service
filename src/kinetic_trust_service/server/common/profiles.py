@@ -122,7 +122,10 @@ class ZoneRules:
         self.readiness_digest = digest_of(self.readiness, ALGORITHM)
         deployment = self._deployment(rules)
         self.deployment_digest = digest_of(deployment, ALGORITHM)
-        repair, ambient, normalizer = self._breach_profiles(rules["repair"])
+        lift = self._profile(
+            "ceiling-lift", unit="ktp-standing-points", formula="resilience-gain-v1"
+        )
+        repair, ambient, normalizer = self._breach_profiles(rules["repair"], lift)
         self.policy = Policy(
             zone=self.zone,
             algorithm=ALGORITHM,
@@ -132,6 +135,7 @@ class ZoneRules:
             repair=repair,
             ambient=ambient,
             normalizer=normalizer,
+            ceiling_lift=lift,
             obligations=self._profile(
                 "sponsor-obligations",
                 zone=self.zone,
@@ -220,8 +224,9 @@ class ZoneRules:
             }
         )
 
-    def _breach_profiles(self, repair):
-        """Return the profiles for one agent, for the zone, and for its pressure."""
+    def _breach_profiles(self, repair, lift):
+        """Return the profiles for one agent, for the zone, and for its pressure.
+        ``lift`` is that for the acts after a repair."""
         classes, recovery = repair["classes"].items(), repair["recovery"]
         normalizer = {
             "unit": "normalized-adversarial-pressure",
@@ -236,6 +241,10 @@ class ZoneRules:
                 entry_classes={
                     name: {"hard": True, "act_of": "actor", **entry}
                     for name, entry in classes
+                },
+                ceiling_lift={
+                    **{name: json.loads(lift)[name] for name in ("id", "version")},
+                    "digest": digest_of(lift, ALGORITHM),
                 },
             ),
             self._profile(

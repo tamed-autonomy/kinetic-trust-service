@@ -15,6 +15,7 @@ from kinetic_trust_service.server.common.records import pack_record
 from kinetic_trust_service.server.common.refusal import Refusal
 from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.server.common.web import Request
+from kinetic_trust_service.server.enforcement.acts import Acts
 from kinetic_trust_service.server.enforcement.app import UPGRADES
 from kinetic_trust_service.server.enforcement.bypasses import Bypasses
 from kinetic_trust_service.server.enforcement.gate import Gate
@@ -93,8 +94,12 @@ class EnforcingCase(IssuingCase):
         )
         self.pep_keys.make_missing()
         shared = {"put": self.put, "clock": self.clock}
+        self.to_tell = Acts(self.pep_store)
         self.observing = Observing(
-            self.rules, self.pep_store, boundary=self.pep, **shared
+            *(self.rules, self.pep_store),
+            boundary=self.pep,
+            acts=self.to_tell,
+            **shared,
         )
         self.bypasses = Bypasses(
             self.rules, self.pep_store, boundary=self.pep, kept_days=30, **shared

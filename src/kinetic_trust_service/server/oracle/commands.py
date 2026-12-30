@@ -98,6 +98,39 @@ def _agent_remove(options):
     print(f"Removed {options.agent}. Its certificate still has to be revoked.")
 
 
+def _agent_acts(options):
+    found = _ask(options, "GET", f"/v1/agents/{options.agent}/acts")
+    told, seen = found["told"], found["observed"]
+    print(
+        f"{options.agent} has {found['resilience']} points of resilience.\n"
+        f"  {told['transactions']} actions, as the operator said. "
+        f"{told['acts']} of them were under stress.\n"
+        f"  {seen['transactions']} actions here since then. "
+        f"{seen['acts']} of them were under stress."
+    )
+    for act in found["latest"]:
+        if act["friction"] is None:
+            said = "without stress"
+        else:
+            said = (
+                f"under {act['friction_category']} stress (R {act['friction']}), "
+                f"risk {act['action_risk']}"
+            )
+        if act["corrected_at"] is not None:
+            said += f". Taken back on {act['corrected_at']}"
+        elif not act["counts"]:
+            said += ". Waits for the Flight Recorder"
+        print(f"{act['decided_at']}  {plain(act['decision_id'])}  {said}")
+
+
+def _agent_correct(options):
+    body = {"decision_id": options.decision, "reason": options.reason}
+    found = _ask(options, "POST", "/v1/acts/correct", body)
+    print(
+        f"Took back {options.decision} of {found['agent_id']}. The records of it stay."
+    )
+
+
 def _sensor_list(options):
     for feed in _ask(options, "GET", "/v1/sensors")["feeds"]:
         state = "is silent" if feed["silent"] else "reports"
@@ -376,6 +409,13 @@ def _add_agents(subject, command, asking):
     found.add_argument("file", type=Path)
     found = asking(agent, "remove", _agent_remove, "Forget an agent")
     found.add_argument("agent")
+    found = asking(agent, "acts", _agent_acts, "Show what one has done, and earned")
+    found.add_argument("agent")
+    found = asking(
+        agent, "correct", _agent_correct, "Take back an act that was none, for good"
+    )
+    found.add_argument("decision", help="its decision, as the list of acts shows it")
+    found.add_argument("--reason", required=True, help="how you know that")
     sensor = subject("sensor", "The sensors that the rules name")
     asking(sensor, "list", _sensor_list, "Show who reports and who is silent")
 

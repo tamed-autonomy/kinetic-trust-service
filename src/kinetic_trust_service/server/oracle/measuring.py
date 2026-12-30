@@ -125,12 +125,13 @@ class Measuring:
         memory = self._memory(db, agent)
         memory.keep_score(self._rules.deployment_digest, trust, now=at)
 
-    def keep(self, measured, *, accepted=True, start=False):
+    def keep(self, measured, *, accepted=True, start=False, also=None):
         """Store a reading. Return the state of the agent after it.
 
         A good score counts only if it was ``accepted``. Anything else counts always,
         and so does evidence that Library refused: that is no sustained recovery.
-        With ``start``, this can be the first moment of the agent in the zone.
+        With ``start``, this can be the first moment of the agent in the zone. ``also``
+        is a function that stores something with it, in the same transaction.
         """
         agent, at = measured.agent, measured.at
         waiting = self._unsaved.setdefault(agent, {})
@@ -146,9 +147,13 @@ class Measuring:
         try:
             with self._store.write(wait=False) as db:
                 state = self._store_readings(db, measured, stored, only_good=True)
+                if also is not None:
+                    also(db)
         except _Matters:
             with self._store.write() as db:
                 state = self._store_readings(db, measured, stored)
+                if also is not None:
+                    also(db)
         for reading in stored:
             waiting.pop(reading, None)
         return state

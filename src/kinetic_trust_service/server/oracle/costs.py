@@ -82,10 +82,15 @@ class Breached:
     anchor: str
     # The largest share that the rules declared since the breach was entered.
     delta: float
+    # The last act of the agent that counted when the breach was entered.
+    known_until: int
     # How many take part in the repair.
     parties: int
-    # When its reconciliation came into the chain, or None as long as it is open.
+    # When its reconciliation came into the chain, or None as long as it is open, and
+    # the numbers of the last act and of the last measurement that were known then.
     closed_at: int | None = None
+    acts_until: int = 0
+    measured_until: int = 0
     # ``harm`` by the number of each affected party, the largest ``raise`` that the rules
     # declared since for harm that is not repaired or None, and ``route_followed``.
     facts: dict | None = None
@@ -95,7 +100,7 @@ class Breached:
 class Cost:
     """What a breach costs now. ``entry`` is what Library's repair policy reads."""
 
-    name: str
+    breach: Breached
     entry: dict
     # The first pair counts from the breach on, and the second one from its repair on.
     first: tuple[float, float]
@@ -103,8 +108,21 @@ class Cost:
     ceiling: float
 
     @property
+    def name(self):
+        return self.breach.name
+
+    @property
     def is_open(self):
         return self.entry["record_facts"] is None
+
+    @property
+    def second(self):
+        return self.entry["breached_at"]
+
+    @property
+    def closed(self):
+        """The second of the repair."""
+        return self.entry["record_facts"]["anchored_at"]
 
 
 def _harm(facts):
@@ -194,14 +212,14 @@ def _cost(breach, rules, *, before, ceiling):
     )
     first = max(declared, previous), wire_standing(lowered)
     if breach.facts is None:
-        return Cost(breach.name, entry, first, *first)
+        return Cost(breach, entry, first, *first)
     record = _record(breach, entry, declared=declared, declared_raise=declared_raise)
     found = project(record)
     if not found.record_valid:
         # Whatever happened to it: the breach is open then.
-        return Cost(breach.name, entry, first, *first)
+        return Cost(breach, entry, first, *first)
     return Cost(
-        breach.name,
+        breach,
         {**entry, "record_facts": record},
         first,
         wire_share(found.delta),
@@ -209,20 +227,31 @@ def _cost(breach, rules, *, before, ceiling):
     )
 
 
-def costs(breaches, rules):
+def costs(breaches, rules, lifts=None):
     """Yield the cost of each breach of one lineage, in the order of the acts.
 
     Library compares the times in seconds. So does this, and a repair counts for every
-    breach from its second on.
+    breach from its second on. Of two breaches in one second, Library takes the one with
+    the lower standing for the later one, so an act in between gives nothing back.
+    ``lifts`` knows what the agents have earned since then.
     """
-    before, ceiling, repaired = 0, None, []
+    before, ceiling, repaired, earlier = 0, None, [], []
     for breach in sorted(breaches, key=lambda each: (each.breached_at, each.number)):
         while repaired and repaired[0][0] <= breach.breached_at // 1000:
             _, delta, lowered = heappop(repaired)
             before, ceiling = max(before, delta), min(ceiling, lowered)
-        cost = _cost(breach, rules, before=before, ceiling=ceiling)
+        under = ceiling
+        if lifts is not None:
+            then = breach.breached_at, breach.known_until
+            if lifts.has_earned(breach.agent, *then):
+                under = lifts.ceiling(breach.agent, earlier, *then)
+        if earlier and earlier[-1].second == breach.breached_at // 1000:
+            under = min(under, earlier[-1].entry["standing_at_breach"])
+        cost = _cost(breach, rules, before=before, ceiling=under)
         yield cost
-        before, ceiling = max(before, cost.first[0]), cost.first[1]
+        earlier.append(cost)
+        # Another agent can have earned more since the last one than this one costs.
+        ceiling = cost.first[1] if ceiling is None else min(ceiling, cost.first[1])
+        before = max(before, cost.first[0])
         if not cost.is_open:
-            at = cost.entry["record_facts"]["anchored_at"]
-            heappush(repaired, (at, cost.delta, cost.ceiling))
+            heappush(repaired, (cost.closed, cost.delta, cost.ceiling))

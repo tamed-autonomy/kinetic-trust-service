@@ -101,6 +101,7 @@ class Barring(BreachCase):
                 "breaching_terminator": "party-1",
                 "required_parties": ["party-1", "party-2"],
                 "record_facts": None,
+                "resilience_since_record": None,
             },
         )
 

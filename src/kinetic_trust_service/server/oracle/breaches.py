@@ -17,6 +17,7 @@ from ..common.entries import bad, check_moment, checked, unknown, unknown_agent
 from ..common.forms import WORDS, check_object, check_text
 from ..common.records import new_record, write_time
 from ..common.rules import digest
+from .acts import known_until
 from .costs import Breached, costs, wire_standing
 
 __all__ = [
@@ -86,17 +87,19 @@ def _details(raw):
 
 class Breaches:
     """``agent_of`` finds the registration of an agent at a moment, and
-    ``standing_then`` the standing that it had then. ``added`` hear the name of each new
+    ``standing_then`` the standing that it had then. ``lifts`` makes the ``Lifts`` for
+    one look at the data. ``added`` hear the name of each new
     breach, and ``leaving`` can refuse that somebody takes one back. ``withdrawing`` can
     refuse it only if the operator does that."""
 
-    def __init__(self, rules, store, *, put, now, agent_of, standing_then):
+    def __init__(self, rules, store, *, put, now, agent_of, standing_then, lifts):
         self._rules = rules
         self._store = store
         self._put = put
         self._now = now
         self._agent_of = agent_of
         self._standing_then = standing_then
+        self._lifts = lifts
         self.added, self.leaving, self.withdrawing = [], [], []
         self._keep_shares()
 
@@ -210,9 +213,10 @@ class Breaches:
             anchor="",
             delta=self._rules.breach_deltas[entry_class],
             parties=len(parties_in(details)),
+            known_until=known_until(db, agent["agent_id"], breached_at),
         )
         others = self._breached(db, agent["agent_id"], lineage)
-        cost = self._cost([*others, new], name)
+        cost = self._cost(db, [*others, new], name)
         record = new_record(
             "system_event",
             at=entered_at,
@@ -233,12 +237,12 @@ class Breaches:
         )
         db.execute(
             """INSERT INTO breaches (breach_id, anchor, agent_id, lineage_id,
-                   entry_class, breached_at, entered_at, standing, delta, body,
-                   record_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   entry_class, breached_at, entered_at, standing, delta, known_until,
+                   body, record_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 *(name, digest(record), agent["agent_id"], lineage, entry_class),
-                *(breached_at, entered_at, new.standing, new.delta),
+                *(breached_at, entered_at, new.standing, new.delta, new.known_until),
                 rfc8785.dumps(details).decode(),
                 record["record_id"],
             ),
@@ -347,24 +351,25 @@ class Breaches:
     def _read(db, which="", *values):
         rows = db.execute(
             f"""SELECT b.breach_id, b.number, b.agent_id, b.lineage_id, b.entry_class,
-                       b.breached_at, b.standing, b.anchor, b.delta, b.body,
-                       r.anchored_at, r.facts
+                       b.breached_at, b.standing, b.anchor, b.delta, b.known_until,
+                       b.body, r.anchored_at, coalesce(r.acts_until, 0),
+                       coalesce(r.measured_until, 0), r.facts
                 FROM agent_breaches AS b LEFT JOIN reconciled AS r
                     ON r.breach_id = b.breach_id AND r.anchor IS NOT NULL
                 {which}""",
             values,
         )
         found = []
-        for *plain, raw, closed_at, facts in rows.fetchall():
+        for *plain, raw, closed_at, acts, measured, facts in rows.fetchall():
             facts = facts and read_object(facts.encode())
             # What people are called can be forgotten. How many they were stays.
             parties = facts["parties"] if facts else len(parties_in(_details(raw)))
-            found.append(Breached(*plain, parties, closed_at, facts))
+            found.append(Breached(*plain, parties, closed_at, acts, measured, facts))
         return found
 
-    def _cost(self, breaches, name):
+    def _cost(self, db, breaches, name):
         """Return what one of these breaches costs."""
-        found = costs(breaches, self._rules)
+        found = costs(breaches, self._rules, self._lifts(db))
         return next(cost for cost in found if cost.name == name)
 
     def cost(self, db, name, **closed):
@@ -376,10 +381,43 @@ class Breaches:
             replace(breach, **closed) if breach.name == name else breach
             for breach in self._breached(db, agent, lineage)
         ]
-        return self._cost(breaches, name)
+        return self._cost(db, breaches, name)
+
+    def weigh_again(self, db, agent, since, change):
+        """Do a change that takes something from what an agent has done. Return the lower
+        standing for each of its breaches from a moment on that it had lost by that.
+
+        No breach becomes cheaper by a change, or by other rules than there were.
+        """
+        rows = db.execute(
+            """SELECT breach_id, lineage_id, breached_at, standing FROM agent_breaches
+               WHERE agent_id = ? AND breached_at >= ? ORDER BY number""",
+            (agent, since),
+        ).fetchall()
+
+        def then():
+            for _, lineage, at, _ in rows:
+                registered = self._agent_of(db, agent, at, lineage=lineage)
+                yield wire_standing(self._standing_then(db, registered, at))
+
+        before = list(then())
+        change()
+        lower = {
+            name: now
+            for (name, *_, known), old, now in zip(rows, before, then(), strict=True)
+            if now < min(old, known)
+        }
+        db.executemany(
+            "UPDATE breaches SET standing = ? WHERE breach_id = ?",
+            [(standing, name) for name, standing in lower.items()],
+        )
+        return lower
 
     def all_costs(self, db):
         """Return what each breach costs, by its name."""
+        return self._all_costs(db, self._lifts(db))
+
+    def _all_costs(self, db, lifts):
         found, left = {}, self._read(db)
         while left:
             agents, lineages, size = {left[0].agent}, {left[0].lineage}, 0
@@ -390,10 +428,10 @@ class Breaches:
                         lineages.add(breach.lineage)
             joined = [breach for breach in left if breach.agent in agents]
             left = [breach for breach in left if breach.agent not in agents]
-            found |= {cost.name: cost for cost in costs(joined, self._rules)}
+            found |= {cost.name: cost for cost in costs(joined, self._rules, lifts)}
         return found
 
-    def _lowering(self, db, agent, lineage):
+    def _lowering(self, db, agent, lineage, lifts):
         """Return what each breach costs that lowers this agent, in their order."""
         breaches = self._breached(db, agent, lineage)
         names = {
@@ -401,11 +439,15 @@ class Breaches:
             for breach in breaches
             if breach.agent == agent or breach.lineage == lineage
         }
-        return [cost for cost in costs(breaches, self._rules) if cost.name in names]
+        found = costs(breaches, self._rules, lifts)
+        return [cost for cost in found if cost.name in names]
 
     def known(self, db, agent, lineage):
-        """Return the breaches that lower this agent, in the form of ``Evidence``."""
-        return [cost.entry for cost in self._lowering(db, agent, lineage)]
+        """Return the breaches that lower this agent, in the form of ``Evidence``, and
+        the ceiling of its standing, or None without any."""
+        lifts = self._lifts(db)
+        found = self._lowering(db, agent, lineage, lifts)
+        return [lifts.entry(agent, cost) for cost in found], lifts.ceiling(agent, found)
 
     @staticmethod
     def barred(db):
@@ -419,17 +461,22 @@ class Breaches:
     def limit(self, db, agent, lineage):
         """Return whether a breach bars this agent, and the ceiling of its standing.
         That is None without any breach."""
-        found = self._lowering(db, agent, lineage)
-        ceiling = min((cost.ceiling for cost in found), default=None)
-        return any(cost.is_open for cost in found), ceiling
+        lifts = self._lifts(db)
+        found = self._lowering(db, agent, lineage, lifts)
+        return any(cost.is_open for cost in found), lifts.ceiling(agent, found)
 
-    def ceilings(self, db):
-        """Return the lowest ceiling of each agent and of each lineage that ever had a
-        breach. This judges every breach once, for a look at all agents."""
-        judged, found = self.all_costs(db), {}
-        query = "SELECT breach_id, agent_id, lineage_id FROM agent_breaches"
-        for name, agent, lineage in db.execute(query):
-            for one in (("agent", agent), ("lineage", lineage)):
-                ceiling = judged[name].ceiling
-                found[one] = min(found.get(one, ceiling), ceiling)
-        return found
+    def ceilings(self, db, lineages):
+        """Return the ceiling of each of these agents, or None. ``lineages`` has the
+        lineage of each. This judges every breach once, for a look at all agents."""
+        lifts, by_agent, by_lineage = self._lifts(db), {}, {}
+        for name, cost in self._all_costs(db, lifts).items():
+            by_agent.setdefault(cost.breach.agent, {})[name] = cost
+            by_lineage.setdefault(cost.breach.lineage, {})[name] = cost
+        found = {
+            agent: {**by_agent.get(agent, {}), **by_lineage.get(lineage, {})}
+            for agent, lineage in lineages.items()
+        }
+        return {
+            agent: lifts.ceiling(agent, costs.values())
+            for agent, costs in found.items()
+        }

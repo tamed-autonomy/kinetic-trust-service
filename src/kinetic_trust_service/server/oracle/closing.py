@@ -404,9 +404,19 @@ class Closings:
         if found is None:
             return
         name, agent, lineage, entered_at = found
+        # If the clock went back a little, all that was said before still was before.
+        query = """SELECT max(coalesce(since, registered_at)) FROM agents
+                   UNION ALL SELECT max(registered_at) FROM former_agents"""
+        said = [at for (at,) in db.execute(query) if at is not None]
+        now = max(self._clock.known(), entered_at, *said)
         db.execute(
-            "UPDATE reconciled SET anchor = ?, anchored_at = ? WHERE breach_id = ?",
-            (record_hash, max(self._clock.known(), entered_at), name),
+            """UPDATE reconciled SET anchor = ?, anchored_at = ?,
+                   acts_until = (SELECT coalesce(max(number), 0) FROM acts),
+                   -- Old measurements are deleted, but no number is given again.
+                   measured_until = (SELECT coalesce(max(seq), 0) FROM sqlite_sequence
+                                     WHERE name = 'measurements')
+               WHERE breach_id = ?""",
+            (record_hash, now, name),
         )
         for each in {agent, *Agents.in_lineage(db, lineage)}:
             self._ended(db, each)
