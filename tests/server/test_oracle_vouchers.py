@@ -1,6 +1,7 @@
 """How the Oracle keeps who stands behind an agent, and what they say later."""
 
 import copy
+import json
 import re
 import unittest
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ from unittest.mock import patch
 
 import rfc8785
 
+from kinetic_trust_service.server.common.documents import moment
 from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.common.refusal import Refusal
 from kinetic_trust_service.server.common.rules import digest
@@ -315,8 +317,7 @@ class Replacing(VoucherCase):
         """KTP-CORE wants a new one after that."""
         older = attested(name="attestation-0")
         self.pass_time(5)
-        signed = self.enter(attested(at=NOW + 5, end_time=NOW + 60))
-        self.state(stated(signed, "withdraw-without-cause", at=NOW + 5))
+        self.enter(attested(at=NOW + 5, end_time=NOW + 60))
         self.pass_time(60)
         self.refused(409, "newer", self.vouchers.enter, older, by=OPERATOR)
 
@@ -394,6 +395,21 @@ class Replacing(VoucherCase):
         self.refused(409, "cannot be renewed", self.vouchers.enter, late, by=OPERATOR)
         self.pass_time(1)
         self.enter(attested(name="attestation-5", at=END, end_time=END + DAY))
+
+    def test_what_was_signed_before_the_end_does_not_count_after_it(self):
+        """Otherwise somebody could keep it until the last one has ended."""
+        for kind in ("withdraw-without-cause", CAUSE_KIND):
+            with self.subTest(kind=kind):
+                self.setUp()
+                signed = self.enter(attested(end_time=NOW + 100))
+                self.pass_time(15)
+                self.state(stated(signed, kind, at=NOW + 15))
+                self.pass_time(85)
+                for at in (NOW + 40, NOW + 99):
+                    new = attested(name="attestation-2", at=at)
+                    enter = self.vouchers.enter
+                    self.refused(409, "attestation-1", enter, new, by=OPERATOR)
+                self.enter(attested(name="attestation-3", at=NOW + 100))
 
     def test_one_that_was_replaced_can_still_be_found_false(self):
         """KTP-CORE 5.1: at any time before its declared end."""
@@ -826,6 +842,47 @@ class Changing(VoucherCase):
                     self.assertEqual(breach["lineage_id"], "lineage-1")
                     self.assertEqual(breach["terminator"], "team-reports")
 
+    def test_no_way_back_from_a_change(self):
+        """The attestation ended with the first change."""
+        for way in ("changed", "removed", "registered again"):
+            for replaced in (False, True):
+                with self.subTest(way=way, replaced=replaced):
+                    self.setUp()
+                    signed = self.enter()
+                    if replaced:
+                        self.enter(attested(name="attestation-2"))
+                    self.pass_time(10)
+                    if way == "changed":
+                        self.change(metadata={"owner": "team-others"})
+                        self.pass_time(5)
+                        self.change(metadata={"owner": "team-reports"})
+                    else:
+                        self.knowledge.agents.remove(AGENT, by=OPERATOR)
+                        self.pass_time(5)
+                        if way == "registered again":
+                            self.register_reporter()
+                    self.pass_time(5)
+                    for happened in (10, 12, 17):
+                        late = stated(
+                            signed, CAUSE_KIND, happened_at=NOW + happened, at=NOW + 20
+                        )
+                        state = self.vouchers.state
+                        self.refused(409, "had changed", state, late, by=OPERATOR)
+                    self.state(
+                        stated(signed, CAUSE_KIND, happened_at=NOW + 9, at=NOW + 20)
+                    )
+                    self.assertEqual(len(self.breaches()), 1)
+
+    def test_other_changes_end_nothing(self):
+        signed = self.enter()
+        self.pass_time(5)
+        self.change(assurance_level=2)
+        self.pass_time(5)
+        self.change(assurance_level=1)
+        self.pass_time(10)
+        self.state(stated(signed, CAUSE_KIND, happened_at=NOW + 17, at=NOW + 20))
+        self.assertEqual(len(self.breaches()), 1)
+
     def test_a_cause_from_before_belongs_to_who_answered_then(self):
         self.pass_time(10)
         self.change(metadata={"owner": "team-others"})
@@ -852,6 +909,27 @@ class Changing(VoucherCase):
         self.change(metadata={"owner": "team-reports"})
         self.state(found(signed, "rejected", claim))
         self.assertEqual(self.breaches(), [])
+
+    def test_the_judge_takes_back_no_breach_of_their_own(self):
+        """They answered for the agent when it happened, and somebody else does now."""
+        self.change(metadata={"owner": JUDGE.lower()})
+        self.pass_time(10)
+        self.change(metadata={"owner": "team-reports"})
+        self.pass_time(10)
+        signed = self.enter(attested(at=NOW + 20))
+        self.pass_time(5)
+        claim = stated(signed, CAUSE_KIND, happened_at=NOW + 5, at=NOW + 22)
+        self.state(claim)
+        for remove in (False, True):
+            if remove:
+                self.knowledge.agents.remove(AGENT, by=OPERATOR)
+            for finding in ("rejected", "sustained", "misattestation"):
+                with self.subTest(finding=finding, remove=remove):
+                    said = found(signed, finding, claim, at=NOW + 24)
+                    state = self.vouchers.state
+                    self.refused(409, "their own case", state, said, by=OPERATOR)
+        (breach,) = self.breaches()
+        self.assertEqual(breach["terminator"], JUDGE.lower())
 
     def test_the_judge_can_decide_about_an_agent_that_was_removed(self):
         signed = self.enter()
@@ -1144,6 +1222,26 @@ class Showing(VoucherCase):
         self.state(found(signed, "misattestation"))
         (text,) = self.warned()
         self.assertRegex(text, f"{ATTESTOR} attested something false")
+
+    def test_a_zone_that_takes_no_chain_this_long_any_more(self):
+        self.enter()
+        rules = json.loads(json.dumps(JUDGED))
+        rules["external_root"]["hop_bound"] = 1
+        self.open(rules)
+        self.assertEqual(self.states(), ["over_hop_bound"])
+        (text,) = self.warned()
+        self.assertRegex(text, "attestation-1 .*hop_bound")
+
+    def test_one_from_a_clock_that_was_ahead(self):
+        self.pass_time(10)
+        self.enter(attested(at=NOW + 10))
+        self.pass_time(-5)
+        self.assertEqual(self.states(), ["invalid_instrument"])
+        (text,) = self.warned()
+        self.assertIn(f"attestation-1 does not count before {moment(NOW + 10)}", text)
+        self.pass_time(5)
+        self.assertEqual(self.states(), ["current"])
+        self.assertEqual(self.warned(), [])
 
     def test_the_status_says_that_a_key_is_gone(self):
         self.enter()

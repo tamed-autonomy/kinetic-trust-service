@@ -342,7 +342,9 @@ class Vouchers:
         This follows from what they and the judge have said, and not from the keys that
         the declaration has now.
         """
-        if old.end > self._second():
+        # What is signed before the end does not count after it either. Otherwise somebody
+        # could keep it until then.
+        if old.end > new.start:
             if old.says(WITHOUT_CAUSE):
                 raise conflict(
                     f"{new.person} has withdrawn {old.name}, so it cannot be renewed. "
@@ -353,7 +355,6 @@ class Vouchers:
                     f"{new.person} has withdrawn {old.name} for a cause. First "
                     f"{old.judge} has to decide about that"
                 )
-        # Otherwise somebody could keep one from before, and enter it after that.
         if old.start > new.start:
             raise conflict(f"{old.name} is newer than this one")
         for signed in old.said:
@@ -427,7 +428,7 @@ class Vouchers:
             if kind == FOR_CAUSE:
                 breach = self._enter_breach(db, voucher, signed, by=by)
             elif kind == FINDING:
-                self._check_owner(db, voucher)
+                self._check_owner(db, voucher, signed)
                 if signed["finding"] != "sustained":
                     self._take_back(db, signed, by=by)
             name = digest(signed)
@@ -468,24 +469,28 @@ class Vouchers:
             )
             raise conflict(f"{newer[0].name} has replaced this one")
 
-    def _check_owner(self, db, voucher):
+    def _check_owner(self, db, voucher, finding):
         """KTP-CORE 5.1: the judge is not the agent, and its owner speaks for it. The
-        owner can have changed since somebody signed the name of the judge."""
+        owner can have been somebody else when the cause happened, or can have changed
+        since somebody signed the name of the judge."""
         registered = self._agents.find(db, voucher.agent)
-        owner = registered and registered["metadata"]["owner"]
-        if owner is not None and alike(owner) == alike(voucher.judge):
-            raise conflict(
-                f"{owner} answers for the agent now, and nobody judges their own case"
-            )
+        owners = {registered["metadata"]["owner"]} if registered else set()
+        for breach in self._breaches.all(db, self._breach_for(db, finding)):
+            owners.add(breach["terminator"])
+        for owner in owners:
+            if alike(owner) == alike(voucher.judge):
+                raise conflict(
+                    f"{owner} answers for the agent or for this breach, and nobody "
+                    "judges their own case"
+                )
 
     def _enter_breach(self, db, voucher, signed, *, by):
         """KTP-REPAIR: the agent has committed it by what gave the cause."""
         at, person = signed["happened_at"] * 1000, voucher.person
-        agent = self._agents.find_then(db, voucher.agent, at)
-        if (
-            signed["happened_at"] >= voucher.start
-            and _described(agent) != voucher.root["attestation"]["agent"]
-        ):
+        # They signed for what the agent was at the end of this second.
+        since, known = voucher.start * 1000 + 999, voucher.root["attestation"]["agent"]
+        ended = self._agents.ended(db, voucher.agent, since, _described, known)
+        if ended is not None and at >= ended:
             # The breach would be that of a lineage and an owner that they do not know.
             raise conflict(
                 "happened_at: the agent had changed by then, and this attestation had "
@@ -493,7 +498,7 @@ class Vouchers:
             )
         return self._breaches.add(
             db,
-            agent,
+            self._agents.find_then(db, voucher.agent, at),
             entry_class=_CLASS,
             breached_at=at,
             entered_at=self._clock.milliseconds(),
@@ -503,12 +508,17 @@ class Vouchers:
             by=by,
         )
 
-    def _take_back(self, db, finding, *, by):
-        """Take back the breach for a cause that was none."""
+    @staticmethod
+    def _breach_for(db, finding):
+        """Return the name of the breach that a finding decides about, or ""."""
         query = "SELECT breach_id FROM attestation_statements WHERE digest = ?"
         found = db.execute(query, (finding["claim_digest"],)).fetchone()
-        if found is not None:
-            self._breaches.take_back(db, found[0], finding["reason"], by=by)
+        return found[0] if found is not None else ""
+
+    def _take_back(self, db, finding, *, by):
+        """Take back the breach for a cause that was none."""
+        if name := self._breach_for(db, finding):
+            self._breaches.take_back(db, name, finding["reason"], by=by)
 
     def _check_withdrawal(self, db, breach):
         """Refuse that the operator takes back what somebody else has signed."""
@@ -671,6 +681,17 @@ class Vouchers:
                 "declaration do not fit any more to who signed it. As long as that is "
                 "so, nobody can withdraw it or judge it"
             )
+        if voucher.over is None and not voucher.says(*_JUDGED):
+            if voucher.start > self._second():
+                found.append(
+                    f"{name} does not count before {moment(voucher.start)}. The clock "
+                    "was ahead when somebody signed it"
+                )
+            elif state == "over_hop_bound":
+                found.append(
+                    f"{name} does not count, because rules.external_root.hop_bound in "
+                    "the declaration permits no chain of two"
+                )
         return found
 
 

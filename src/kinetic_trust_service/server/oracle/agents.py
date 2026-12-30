@@ -216,6 +216,28 @@ class Agents:
         return start, False
 
     @staticmethod
+    def ended(db, agent, moment, of, what):
+        """Return when an agent stopped to be ``what`` it was at a moment, or None.
+
+        A break in its registration counts, and also a change that was undone. ``of``
+        says what of a registration matters.
+        """
+        rows = db.execute(
+            """SELECT registered_at, until, body FROM former_agents
+               WHERE agent_id = :agent AND until > :moment
+               UNION ALL
+               SELECT coalesce(since, registered_at), NULL, body FROM agents
+               WHERE agent_id = :agent ORDER BY 1""",
+            {"agent": agent, "moment": moment},
+        )
+        end = moment
+        for start, until, raw in rows:
+            if start > end or of(read_object(raw.encode())) != what:
+                return end
+            end = until
+        return end
+
+    @staticmethod
     def during(db, start, end):
         """Return the name, the owner and the lineage of each agent that was registered
         at some moment from ``start`` to before ``end``, and when that began."""

@@ -662,9 +662,16 @@ the attestation has ended.
 
 If several people stand behind an agent, only the one with the most points counts, and they
 are never added up. A new attestation of the same person replaces their last one. It has
-to be signed after everything that they and the judge have said about the others. If you
-enter such a statement later than the new attestation, it ends the new one too. So it does
-not matter in which order you enter them.
+to be signed after everything that they and the judge have said about the others. After a
+withdrawal, it has to be signed after the end of the withdrawn one, or after the judge has
+decided about the cause.
+
+**Enter these files in the order of their dates.** In another order, something can end that
+did not have to. A withdrawal for a cause ends every newer attestation
+of the same person, and a decision of the judge ends those that were signed before it. The
+person then has to sign again. A withdrawal without a cause is refused if there is a newer
+attestation, because then that is the one to withdraw. If somebody signs two attestations in
+the same second, the one that you enter last counts.
 
 If the lineage, the name, the purpose or the owner of the agent changes, or if you remove
 the agent, all of its attestations end, because these people have signed for something
@@ -713,10 +720,12 @@ answers with `ktp-vouch decide case.json --key judge.key --out decision.json`, w
 | `rejected` | There was no cause. The Oracle takes the breach back. |
 | `misattestation` | Something in the attestation was false. If this answers a withdrawal, the breach is taken back too. |
 
-None of them brings the attestation back. The judge can also find a `misattestation` if
-nobody has withdrawn anything, or if a newer attestation has replaced this one. After the
-end of the attestation KTP takes no decision any more. If a cause is still open then, the
-Oracle records that, and the breach stays until its repair.
+The judge cannot decide about a breach if they answered for the agent when it happened, or
+if they do now. It then stays until its repair. None of the findings brings the attestation
+back. The judge can also find a `misattestation` if nobody has withdrawn anything, or if a
+newer attestation has replaced this one. After the end of the attestation KTP takes no
+decision any more. If a cause is still open then, the Oracle records that, and the breach
+stays until its repair.
 
 KTP lowers the standing of whoever attests something false, and calls it a breach. People
 have no standing in this version, so the status page tells you to take their keys out of

@@ -149,6 +149,22 @@ class StandingBehindAnAgent(AskingTheOracle):
                 )
         self.assertEqual(json.loads(Path(taken).read_text()), {})
 
+    async def test_every_word_that_library_has(self):
+        """The Oracle has a word that this list does not know, if Library is newer."""
+        await self.register()
+        await self.attest()
+        for state, text in (
+            ("invalid_instrument", "it does not count, because it is not right"),
+            ("over_hop_bound", "the rules allow no chain this long"),
+            ("something_new", "it does not count: something_new"),
+        ):
+            with (
+                self.subTest(state=state),
+                patch.object(self.oracle.knowledge.vouchers, "_state", lambda _: state),
+            ):
+                for words in ((), ("--all",)):
+                    self.assertIn(text, await self.ask_oracle("list", *words))
+
     async def test_what_is_over_is_shown_only_if_asked(self):
         await self.register()
         await self.attest(until=1)

@@ -16,6 +16,12 @@ __all__ = [
 
 # KTP compares these names letter by letter, and has no wildcards.
 LITERAL = re.compile(r"[^\s*?\[\]{}]{1,200}")
+# Nobody sees these characters either. In Unicode, they are the rest of those with the
+# property Default_Ignorable_Code_Point.
+_UNSEEN = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u3164\ufe00-\ufe0f\uffa0"
+    "\ufff0-\ufff8\U000e0000-\U000e0fff]"
+)
 _KEYS = {"EdDSA": ("OKP", "Ed25519", ("x",)), "ES256": ("EC", "P-256", ("x", "y"))}
 
 
@@ -24,10 +30,12 @@ def alike(name):
 
     Letters of other alphabets can look the same as well, and stay different here.
     """
-    text = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", name).casefold())
-    # Nobody sees these.
+    text = unicodedata.normalize("NFKC", name)
     text = "".join(c for c in text if unicodedata.category(c) != "Cf")
-    return " ".join(text.split()).removeprefix("person:")
+    # Without them, other letters can belong together.
+    text = unicodedata.normalize("NFKC", _UNSEEN.sub("", text)).casefold()
+    text = " ".join(unicodedata.normalize("NFKC", text).split())
+    return text.removeprefix("person:").lstrip()
 
 
 @dataclass(frozen=True)

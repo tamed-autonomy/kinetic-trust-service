@@ -213,9 +213,17 @@ class Attestations(unittest.TestCase):
             self.refused("own case", {**right, "adjudicator": judge})
 
     def test_names_that_somebody_could_take_for_each_other(self):
-        for name in ("Review  Board", "review\u00a0board", "Review\u200b Board\u200e"):
+        for name in (
+            *("Review  Board", "review\u00a0board", "Review\u200b Board\u200e"),
+            *("person: Review Board", "Person:review board", " Review Board "),
+            # Unicode has more that nobody sees, and not all of it is a control.
+            *(f"Review Board{chr(each)}" for each in (0xFE0F, 0x34F, 0x3164, 0x115F)),
+            *("Review \uffa0Board", "Review\U000e0061 Board"),
+        ):
             with self.subTest(name):
                 self.assertEqual(alike(name), alike("Review Board"))
+        # It can stand between a letter and its accent.
+        self.assertEqual(alike("Ren\u00e9"), alike("Rene\u200d\u0301"))
         for name in ("ReviewBoard", "The Review Board", "Revi\u0435w Board"):
             with self.subTest(name):
                 self.assertNotEqual(alike(name), alike("Review Board"))
