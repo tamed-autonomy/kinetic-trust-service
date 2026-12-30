@@ -28,7 +28,7 @@ from ..common.decision import VALID, decide, decide_error, refuse_early
 from ..common.proof_check import DECISION, FULLY_VERIFIED, PROOF, proof_check
 from ..common.reservations import reserve
 from ..common.rules import ALGORITHM
-from ..common.sources import Evidence, LiveSources, Sources, claims_again
+from ..common.sources import Evidence, LiveSources, Roots, Sources, claims_again
 from .signature import sign_geometry
 from .target import size_of
 
@@ -48,7 +48,8 @@ class Case:
         self.facts = None
         # The answer to the caller, if it is not one about an action.
         self.refusal = attempt.refusal
-        # What the Oracle said last about its keys and about this proof.
+        # What the Oracle said last about its keys, this proof, and who stands behind
+        # the agent.
         self._said = None
         self._proofs = None
         self._geometry = None
@@ -104,12 +105,15 @@ class Case:
 
     def _prepare(self, behind, *, now, clock_healthy):
         attempt, rules = self.attempt, self._rules
-        self._say(behind["keys"], behind["revoked"])
+        self._basis = basis = behind["basis"]
+        rested = basis and Evidence(**basis["evidence"])
+        self._say(behind["keys"], behind["revoked"], rested)
         self._proofs = proof_check(
             rules,
             attempt.agent,
             keys=lambda: self._said.keys,
             revoked=lambda _: self._said.revoked,
+            roots=lambda: self._said.roots,
         )
         checked = self._proofs.verify(
             attempt.proof, now=now, clock_healthy=clock_healthy
@@ -118,7 +122,6 @@ class Case:
             return self.refuse(
                 "RB_PROOF", proof_reason=checked.reason, proof_is_invalid=True
             )
-        self._basis = basis = behind["basis"]
         if basis is None:
             return self.refuse("PROOF_UNKNOWN", proof_is_invalid=True)
         if attempt.action is None:
@@ -136,8 +139,13 @@ class Case:
         proof, account = self.attempt.proof, self._account()
         return decide_error(proof, error, "EVALUATION_ERROR", account)
 
-    def _say(self, keys, revoked):
-        self._said = SimpleNamespace(keys=keys, revoked=revoked)
+    def _say(self, keys, revoked, evidence):
+        policy, agent = self._rules.policy, self.attempt.agent
+        if evidence is None:
+            roots = Roots(agent, policy.algorithm)
+        else:
+            roots = Roots.of(policy, agent, evidence)
+        self._said = SimpleNamespace(keys=keys, revoked=revoked, roots=roots)
 
     def _evaluate_geometry(self, basis):
         claims = claims_again(self._rules.policy, self.operation, basis)
@@ -218,12 +226,12 @@ class Case:
         return decision if reason is None else decision.refuse(reason)
 
     def _decide(self, db, facts, *, now, clock_healthy):
-        self._say(facts["keys"][PROOF], facts["proof"]["revoked"])
         found = facts["evidence"]
         if found["agent"] is None:
             # The Oracle says that this is still as it was for the proof.
             found = {**found, "agent": self._basis["evidence"]["agent"]}
         evidence = Evidence(**found)
+        self._say(facts["keys"][PROOF], facts["proof"]["revoked"], evidence)
         self.facts = {**facts, "evidence": found}
         sources = Sources(self._rules.policy, self.operation, lambda _: evidence)
         live = LiveSources(sources)

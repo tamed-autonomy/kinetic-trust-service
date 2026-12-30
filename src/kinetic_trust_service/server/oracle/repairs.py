@@ -8,7 +8,6 @@ the record from them.
 
 import base64
 import os
-import unicodedata
 import uuid
 
 import rfc8785
@@ -16,7 +15,7 @@ import rfc8785
 from ..common.documents import moment, read_object
 from ..common.forms import WORDS, check_object, check_text
 from ..common.jws import check_over
-from ..common.people import read_people
+from ..common.people import alike, read_people
 from ..common.records import new_record, write_time
 from ..common.rules import digest
 from ..repair.review import make_review
@@ -74,11 +73,6 @@ _VERIFIED_SECONDS = 86_400
 # nobody's business but that of the repair.
 _RECORDED_WHOLE = ("seek", "acknowledge")
 _PARTS = (*_RECORDED_WHOLE, "verify")
-
-
-def _alike(name):
-    """Return the same text for names that somebody could take for each other."""
-    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", name).casefold())
 
 
 def _written(value):
@@ -208,7 +202,7 @@ class Repairs:
         for party, others in breach["parties"].items():
             names |= {party, *others}
         names |= Agents.owners_of(db, sorted(names), breach["lineage_id"])
-        if _alike(verifier) in map(_alike, names):
+        if alike(verifier) in map(alike, names):
             raise bad(f"verifier: {verifier} takes part, and cannot verify that")
         if not self._people.keys_of(verifier, at=at, verifies=True):
             raise bad(f"people: no key of {verifier} counts now and has verifies: true")

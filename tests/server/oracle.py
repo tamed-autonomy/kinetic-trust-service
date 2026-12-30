@@ -15,6 +15,7 @@ from kinetic_trust_service.server.oracle.evidence import (
     AMENDING_TABLES,
     KNOWLEDGE_TABLES,
     RECONCILING_TABLES,
+    VOUCHER_TABLES,
     Knowledge,
 )
 from kinetic_trust_service.server.oracle.repairs import REPAIR_TABLES
@@ -119,9 +120,12 @@ class Clock:
 class KnowledgeCase(unittest.TestCase):
     UPGRADES = (
         *(OUTBOX_TABLES, KNOWLEDGE_TABLES, REPAIR_TABLES, RECONCILING_TABLES),
-        AMENDING_TABLES,
+        *(AMENDING_TABLES, VOUCHER_TABLES),
     )
     people = read_people({})
+    # What this zone declares otherwise: the entries of these people, and its rules.
+    entries = None
+    usual_rules = None
     kept_days = 365
 
     def setUp(self):
@@ -141,7 +145,10 @@ class KnowledgeCase(unittest.TestCase):
             self.store.close()
         self.store = Store(self.path, owner=self.owner, upgrades=self.UPGRADES)
         self.addCleanup(self.store.close)
-        self.rules_body = body(rules)
+        self.rules_body = body(rules or self.usual_rules)
+        if self.entries is not None:
+            self.rules_body["people"] = self.entries
+            self.people = read_people(self.entries)
         self.rules = ZoneRules(self.rules_body)
         self.knowledge = self.know(self.put)
 

@@ -16,6 +16,7 @@ from ..common.client import Link
 from ..common.forms import check_number, check_object
 from ..common.program import SIGNING_TABLES, Program
 from ..common.proof_check import DECISION, PROOF
+from ..common.records import write_time
 from ..common.start import start
 from ..common.turns import Turns
 from ..common.web import Refusal, Response, Route, json_response
@@ -25,6 +26,7 @@ from .evidence import (
     AMENDING_TABLES,
     KNOWLEDGE_TABLES,
     RECONCILING_TABLES,
+    VOUCHER_TABLES,
     Knowledge,
 )
 from .facts import Facts
@@ -42,6 +44,7 @@ UPGRADES = (
     REPAIR_TABLES,
     RECONCILING_TABLES,
     AMENDING_TABLES,
+    VOUCHER_TABLES,
 )
 
 # An agent can have a history of 500 acts.
@@ -51,6 +54,7 @@ _READERS = frozenset({"operator", "auditor"})
 _OPERATOR = frozenset({"operator"})
 _SENSOR = frozenset({"sensor"})
 _AGENT = frozenset({"agent"})
+_ATTESTOR = frozenset({"attestor"})
 _ENFORCER = frozenset({"pep"})
 
 # KTP allows an agent to ask for up to ten seconds. It can get less.
@@ -103,6 +107,7 @@ class Oracle:
             *self._agent_routes(),
             *self._sensor_routes(),
             *self._entry_routes(),
+            *self._attestation_routes(),
         )
 
     def _proof_routes(self):
@@ -171,6 +176,21 @@ class Oracle:
             Route("POST", f"{tests}/enter", self._enter_test, callers=_OPERATOR),
             Route("POST", f"{tests}/suspend", self._suspend_test, callers=_OPERATOR),
             Route("POST", "/v1/date", self._confirm_date, callers=_OPERATOR),
+        )
+
+    def _attestation_routes(self):
+        page = "/v1/attestations"
+        return (
+            Route("GET", page, self._list_attestations, callers=_READERS),
+            Route("POST", page, self._enter_attestation, callers=_OPERATOR),
+            Route("POST", f"{page}/draft", self._draft_one, callers=_OPERATOR),
+            Route("POST", f"{page}/case", self._show_case, callers=_OPERATOR),
+            Route(
+                "POST",
+                f"{page}/statement",
+                self._enter_what_was_said,
+                callers=_OPERATOR | _ATTESTOR,
+            ),
         )
 
     def _check_time(self):
@@ -454,6 +474,51 @@ class Oracle:
             "status": "suspended",
         }
         return await self._told(json_response(found), "test_suspended", agent)
+
+    async def _list_attestations(self, request):
+        found = await asyncio.to_thread(self.knowledge.vouchers.listed)
+        return json_response({"attestations": found})
+
+    async def _draft_one(self, request):
+        agent = request.members(agent_id=str)["agent_id"]
+        draft = await asyncio.to_thread(self.knowledge.vouchers.draft, agent)
+        return json_response(draft)
+
+    async def _show_case(self, request):
+        """Give the operator the file for the judge."""
+        name = request.members(attestation_id=str)["attestation_id"]
+        case = await asyncio.to_thread(self.knowledge.vouchers.case, name)
+        return json_response(case)
+
+    async def _enter_attestation(self, request):
+        signed = request.json()
+        await self._enter(self.knowledge.vouchers.enter, signed, request=request)
+        agent = signed["agent"]["agent_id"]
+        entered = {
+            "attestation_id": signed["attestation_id"],
+            "agent_id": agent,
+            "person": signed["person"],
+            "end_time": write_time(signed["end_time"] * 1000),
+        }
+        # It can give less credit than the one that it replaces.
+        response = json_response(entered, 201)
+        return await self._told(response, "attestation_changed", agent)
+
+    async def _enter_what_was_said(self, request):
+        """Take what somebody has signed about an attestation, whoever brings it."""
+        signed = request.json()
+        async with self._turns.take(request.caller.ktp_id):
+            breach = await self._enter(
+                self.knowledge.vouchers.state, signed, request=request
+            )
+        names = ("attestation_id", "kind", "person")
+        entered = {name: signed[name] for name in names}
+        response = json_response({**entered, "breach_id": breach}, 201)
+        if breach is None:
+            agent = signed["agent_id"]
+            return await self._told(response, "attestation_changed", agent)
+        # It stops every agent, not only this one.
+        return await self._told(response, "breach_entered")
 
     async def _confirm_date(self, request):
         body = request.members(date=str)

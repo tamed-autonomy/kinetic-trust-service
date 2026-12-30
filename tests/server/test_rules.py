@@ -110,6 +110,7 @@ def evidence(rules, values=None):
             **compose_ambient_ledger(rules.policy.ambient, (), evaluated_at=NOW),
         },
         obligations=[],
+        roots=[],
     )
 
 

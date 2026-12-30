@@ -8,7 +8,6 @@ so the verifier is independent of nobody. In a real zone that would be a lie.
 """
 
 import asyncio
-import json
 from datetime import UTC, datetime, timedelta
 
 from one_report import AGENT, PACKAGE, Example, Failed, now, say, show
@@ -18,34 +17,16 @@ OWNER, CUSTOMER, VERIFIER = "Team", "Customer", "Example Audit"
 
 
 class Repair(Example):
-    async def key(self, person, **more):
-        """Let a person make a key, and return the public half."""
-        secret, public = self.of(person, "key"), self.of(person, "public")
-        words = ("--person", person, "--out", public)
-        await self.do(REPAIR, "key", secret, *words, *self.secretly())
-        return {
-            kid: entry | more for kid, entry in json.loads(public.read_text()).items()
-        }
-
-    def of(self, person, what):
-        return self.home / f"{person.lower().replace(' ', '-')}-{what}.json"
-
-    def secretly(self):
-        return "--passphrase-file", self.passphrase
-
     async def people(self):
-        return await self.key(OWNER) | await self.key(VERIFIER, verifies=True)
+        owner, verifier = await self.key(OWNER), await self.key(VERIFIER, verifies=True)
+        return owner | verifier
 
-    async def sign(self, person, command, file, *words):
+    async def key(self, person, **more):
+        return await super().key(REPAIR, person, **more)
+
+    async def say(self, person, command, file, *words):
         """Let a person sign something, and the operator enter it."""
-        signed = self.of(person, command)
-        print(
-            await self.do(
-                *(REPAIR, command, file, "--key", self.of(person, "key")),
-                *("--out", signed, *self.secretly(), *words),
-            ),
-            end="",
-        )
+        signed = await self.sign(REPAIR, person, command, file, *words)
         await self.ask("breach", "statement", signed)
 
     async def breach(self):
@@ -92,17 +73,17 @@ class Repair(Example):
 
         say("The owner of the agent asks for the repair, and acknowledges the breach")
         day = (datetime.now(UTC) + timedelta(days=7)).date()
-        await self.sign(OWNER, "seek", order, "--until", day)
-        await self.sign(OWNER, "acknowledge", order)
+        await self.say(OWNER, "seek", order, "--until", day)
+        await self.say(OWNER, "acknowledge", order)
 
         say("The customer says which harm remains")
-        await self.sign(
+        await self.say(
             *(CUSTOMER, "harm", order, "--remains", "Two days of work are lost")
         )
 
         say("The verifier checks all of that")
         await self.ask("breach", "review", name, "--out", review)
-        await self.sign(VERIFIER, "verify", review)
+        await self.say(VERIFIER, "verify", review)
         await self.closed()
         await self.ask("breach", "list", "--all")
 

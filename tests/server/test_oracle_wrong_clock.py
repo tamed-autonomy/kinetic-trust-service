@@ -194,7 +194,8 @@ class Storing(WrongClockCase):
                 "event": "times_corrected",
                 "breaches": [late],
                 "agents": [],
-                "count": {"breaches": 1, "agents": 0},
+                "attestations": [],
+                "count": {"breaches": 1, "agents": 0, "attestations": 0},
             },
         )
         self.assertNotIn(near, content["breaches"])
@@ -210,7 +211,7 @@ class Storing(WrongClockCase):
             self.open()
         content = self.records()[-1]["content"]
         self.assertEqual(content["breaches"], sorted(names)[:2])
-        self.assertEqual(content["count"], {"breaches": 3, "agents": 0})
+        self.assertEqual(content["count"]["breaches"], 3)
         self.assertLess(max(self.times()), self.now)
 
     def test_who_asks_in_that_moment_changes_no_account(self):

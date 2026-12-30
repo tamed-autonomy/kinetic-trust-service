@@ -7,7 +7,8 @@ from pathlib import Path
 __all__ = ["SUITES", "Suite", "cases_of", "official"]
 
 _PLACE = Path(__file__).with_name("cases")
-# The digest of each file in the release. Nobody may adapt a case to the server.
+# The digest of each file in the release, and its members with cases. Nobody may adapt
+# a case to the server.
 _PINS = {
     "native-transport-v1": (
         "32bf51263c0d8a6305f0d170486d94f457f89887d05781289f40c9bd24cc9ade",
@@ -33,6 +34,10 @@ _PINS = {
         "4fe56f6d23d8f305de1582b4992139e6c0d1254222852d8465596ca080e1a6e5",
         "vectors",
     ),
+    "external-root-v1": (
+        "8fe96541b3b5986d91d2731cbfd839d0887051f1046e83535b55b92da22b364c",
+        *("schema_cases", "projection_cases", "selection_cases"),
+    ),
 }
 
 
@@ -40,13 +45,16 @@ class Suite:
     """One file of cases."""
 
     def __init__(self, name):
-        digest, member = _PINS[name]
+        digest, *members = _PINS[name]
         raw = (_PLACE / f"{name}.json").read_bytes()
         if sha256(raw).hexdigest() != digest:
             raise AssertionError(f"{name} is not what KTP v3.0.0 released")
         self.name = name
         self.found = json.loads(raw)
-        self.cases = {case["id"]: case for case in self.found[member]}
+        cases = [case for member in members for case in self.found[member]]
+        self.cases = {case["id"]: case for case in cases}
+        if len(self.cases) != len(cases):
+            raise AssertionError(f"{name} has two cases with one name")
 
 
 SUITES = {name: Suite(name) for name in _PINS}

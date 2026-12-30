@@ -38,6 +38,7 @@ from kinetic_trust_library.v3.api import (
     InstalledZoneMassCeiling,
     NativeCoreClaimsSource,
     NativeCoreContext,
+    RootVerificationFailure,
     SoulGateState,
     canonical_json,
     digest_demand_operation,
@@ -56,9 +57,11 @@ __all__ = [
     "ObligationsUnknown",
     "Policy",
     "Pressure",
+    "Roots",
     "Scope",
     "Sources",
     "breach_checks",
+    "chosen_root",
     "claims_again",
     "claims_of",
     "digest_of",
@@ -66,7 +69,10 @@ __all__ = [
     "feeds_of",
     "lineage_of",
     "measure",
+    "no_credit_reason",
     "proof_verifier",
+    "root_ends",
+    "root_outcomes",
     "sensor_configuration",
 ]
 
@@ -109,15 +115,20 @@ class Evidence:
     ledger: dict | None
     # Every bond that this agent answers for as a sponsor.
     obligations: list[dict] | None
+    # Each attestation of somebody outside the zone for this agent, with every
+    # "statements" about it. The newest one comes last.
+    roots: list[dict]
 
     def shortened(self, algorithm):
-        """Return this for a record, with a digest in the place of the agent.
+        """Return this for a record, with digests in the place of the agent and of the
+        attestations.
 
         An agent can have a history of hundreds of acts. The record of its
-        registration holds them.
+        registration holds them, and that of each attestation what was signed.
         """
         agent = digest_of(canonical_json(self.agent), algorithm)
-        return {**asdict(self), "agent": agent}
+        roots = [digest_of(canonical_json(root), algorithm) for root in self.roots]
+        return {**asdict(self), "agent": agent, "roots": roots}
 
 
 @dataclass(frozen=True)
@@ -129,6 +140,11 @@ class Action:
     demand: int | float
     # Every class of people outside the zone that it can affect.
     affected_outside: tuple[str, ...]
+
+
+def _unverified(agent, root):
+    """Take no attestation. Somebody has to say whose signatures count."""
+    return canonical_json(root["attestation"]), None
 
 
 @dataclass(frozen=True)
@@ -153,6 +169,8 @@ class Policy:
     # Of whoever says how critical a moment is, if the deployment names anyone.
     demand_supplier: bytes = b"{}"
     demand_verification: bytes = b"{}"
+    # Returns the signed bytes of an attestation, and what Library has to know of it.
+    attested: Callable[[str, dict], tuple] = _unverified
 
 
 def digest_of(raw, algorithm):
@@ -350,6 +368,127 @@ class _Bonds:
         return AuthenticatedSponsorObligations(answer, _ORIGIN)
 
 
+class Roots:
+    """The attestations behind one agent. Library asks for each and picks one."""
+
+    def __init__(self, agent, algorithm, found=(), **about):
+        self._found = dict(found)
+        self._algorithm = algorithm
+        self._context = canonical_json(
+            {"subject": agent, "subject_profile": "software", **about}
+        )
+
+    @classmethod
+    def of(cls, policy, agent, evidence):
+        """Return those that somebody knows now, with every signature checked."""
+        deployment = read_object(policy.deployment)
+        return cls(
+            agent,
+            policy.algorithm,
+            (policy.attested(agent, root) for root in evidence.roots),
+            generation=evidence.agent["generation"],
+            lineage=lineage_of(agent),
+            hop_bound=deployment["external_root"]["hop_bound"],
+            deployment_digest=digest_of(policy.deployment, policy.algorithm),
+        )
+
+    def verify(self, evidence, **scope):
+        found = self._found[evidence]
+        if found is None:
+            raise RootVerificationFailure("unverifiable")
+        return found
+
+    def select(self, *, evaluated_at, context_bytes=None):
+        """Return Library's choice of the strongest one."""
+        facts = {
+            "context_bytes": context_bytes or self._context,
+            "evaluated_at": evaluated_at,
+        }
+        check = InstalledRootVerifier(self, self._algorithm)
+        return select_assessed_roots(
+            tuple(check.evaluate(raw, **facts) for raw in self._found),
+            algorithm=self._algorithm,
+            **facts,
+        )
+
+    def resolve(self, *, context_bytes, evaluated_at):
+        """List them for the check of a proof."""
+        selection = self.select(context_bytes=context_bytes, evaluated_at=evaluated_at)
+        return AuthenticatedRootInventory(
+            tuple(self._found),
+            _ORIGIN,
+            context_bytes,
+            evaluated_at,
+            no_credit_reason(selection),
+        )
+
+    @classmethod
+    def verifier(cls, current, algorithm, zone):
+        """Return Library's check that a proof fits to ``current()`` at that moment."""
+        live = _Now(current)
+        context = current()._context
+        return InstalledLiveRootVerifier(
+            InstalledRootVerifier(live, algorithm), live, context, zone
+        )
+
+
+class _Now:
+    """The attestations that somebody knows at the moment of the question."""
+
+    def __init__(self, current):
+        self._current = current
+
+    def verify(self, *arguments, **scope):
+        return self._current().verify(*arguments, **scope)
+
+    def resolve(self, **scope):
+        return self._current().resolve(**scope)
+
+
+def chosen_root(selection):
+    """Return what a proof says about the attestation that counts, or None."""
+    chosen = selection.selected
+    return None if chosen is None else read_object(chosen.projection_bytes)
+
+
+def no_credit_reason(selection):
+    """Say in a word of KTP why no attestation counts, as the newest one has it."""
+    if selection.selected is not None or not selection.candidates:
+        return "missing"
+    return read_object(selection.candidates[-1].projection_bytes)["reason"]
+
+
+def root_outcomes(selection):
+    """Return for a record what became of each attestation, in their order.
+
+    external-root.md wants that, so that somebody can repeat the choice.
+    """
+    found = []
+    for candidate in selection.candidates:
+        projection = read_object(candidate.projection_bytes)
+        found.append(
+            {
+                "outcome": projection.get("reason") or projection["status"],
+                # Exactly, because two of them can be very close.
+                "score": {
+                    "n": str(candidate.score_numerator),
+                    "d": str(candidate.score_denominator),
+                },
+                "selected": candidate is selection.selected,
+            }
+        )
+    return found
+
+
+def root_ends(standing):
+    """Return when the attestation behind a standing ends, or None without one.
+
+    KTP-CORE 5.1: no proof lasts longer.
+    """
+    chosen = chosen_root(standing.roots)
+    return chosen and chosen["end_time"]
+
+
 class _History:
     def __init__(self, scope, read):
         self._scope, self._read = scope, read
@@ -540,21 +679,9 @@ class Sources:
     def _standing(self, facts):
         policy, scope = self._policy, self._scope
         evaluated_at = facts["evaluated_at"]
-        agent = self._operation["actor"]
-        roots = select_assessed_roots(
-            (),
-            context_bytes=canonical_json(
-                {
-                    "subject": agent,
-                    "subject_profile": "software",
-                    "generation": self._read(evaluated_at).agent["generation"],
-                    "lineage": lineage_of(agent),
-                    "hop_bound": self._deployment["external_root"]["hop_bound"],
-                    "deployment_digest": digest_of(policy.deployment, policy.algorithm),
-                }
-            ),
-            evaluated_at=evaluated_at,
-            algorithm=policy.algorithm,
+        known = self._read(evaluated_at)
+        roots = Roots.of(policy, self._operation["actor"], known).select(
+            evaluated_at=evaluated_at
         )
         return InstalledStandingVerifier(
             policy.deployment,
@@ -651,6 +778,7 @@ def claims_of(computed, metadata, previous):
             previous["effective_trust"],
             previous["measured_at"],
         ),
+        no_credit_reason=no_credit_reason(standing.roots),
     )
 
 
@@ -668,16 +796,6 @@ def claims_again(policy, operation, basis):
     return claims_of(computed, basis["metadata"], basis["previous_measurement"])
 
 
-class _NoRoots:
-    """No agent of this zone has an external root."""
-
-    def resolve(self, *, context_bytes, evaluated_at):
-        return AuthenticatedRootInventory((), _ORIGIN, context_bytes, evaluated_at)
-
-    def verify(self, *arguments, **scope):
-        raise AssertionError("an empty inventory has no instrument")
-
-
 def proof_verifier(
     *,
     zone,
@@ -689,16 +807,17 @@ def proof_verifier(
     ceilings,
     keys,
     status,
+    roots=None,
     eddsa_curve="Ed25519",
     companion=None,
 ):
     """Return Library's check of the proofs that this zone's Oracle signs.
 
     ``ceilings`` are those that every proof has to name. ``keys`` and ``status``
-    answer for the Oracle's keys and for each proof, at the moment of the check.
+    answer for the Oracle's keys and for each proof, at the moment of the check. So does
+    ``roots`` for the attestations behind the agent. Without it there are none.
     """
-    none = _NoRoots()
-    root_context = canonical_json({"subject": agent, "subject_profile": "software"})
+    none = Roots(agent, algorithm)
     return InstalledProofVerifier(
         native_schema_bundle(),
         b"{}",
@@ -714,9 +833,7 @@ def proof_verifier(
             }
         ),
         (signed_with,),
-        InstalledLiveRootVerifier(
-            InstalledRootVerifier(none, algorithm), none, root_context, zone
-        ),
+        Roots.verifier(roots or (lambda: none), algorithm, zone),
         eddsa_curve=eddsa_curve,
         key_source=keys,
         hybrid_signature_source=companion,

@@ -196,6 +196,25 @@ class Agents:
         return found and read_object(found[0].encode())
 
     @staticmethod
+    def same_since(db, agent, of):
+        """Return since when an agent has been registered without a break in which
+        ``of`` its registration was not what it is now."""
+        query = """SELECT body, coalesce(since, registered_at) FROM agents
+                   WHERE agent_id = ?"""
+        raw, start = db.execute(query, (agent,)).fetchone()
+        now = of(read_object(raw.encode()))
+        before = db.execute(
+            """SELECT body, registered_at, until FROM former_agents
+               WHERE agent_id = ? ORDER BY registered_at DESC""",
+            (agent,),
+        )
+        for raw, first, until in before.fetchall():
+            if until != start or of(read_object(raw.encode())) != now:
+                break
+            start = first
+        return start
+
+    @staticmethod
     def during(db, start, end):
         """Return the name, the owner and the lineage of each agent that was registered
         at some moment from ``start`` to before ``end``, and when that began."""
@@ -270,7 +289,8 @@ class Agents:
             new_record("system_event", at=self._now(), agent_id=agent, content=content),
         )
 
-    def _tell(self, db, agent):
+    def tell(self, db, agent):
+        """Let everybody know that what they know about an agent is old."""
         for hear in self.changed:
             hear(db, agent)
 
@@ -313,17 +333,19 @@ class Agents:
             with checked():
                 for name in changes:
                     _CHANGING[name](after[name])
-            db.execute(_KEEP, (self._now(), agent))
+            # One moment for both, so that there is no gap in between.
+            now = self._now()
+            db.execute(_KEEP, (now, agent))
             db.execute(
                 "UPDATE agents SET body = ?, owner = ?, since = ? WHERE agent_id = ?",
                 (
                     rfc8785.dumps(after).decode(),
-                    *(after["metadata"]["owner"], self._now(), agent),
+                    *(after["metadata"]["owner"], now, agent),
                 ),
             )
             if after["software"] != before["software"]:
                 self._ended(db, agent)
-            self._tell(db, agent)
+            self.tell(db, agent)
             self._record(db, agent, event="agent_changed", by=by, changes=changes)
 
     def remove(self, agent, *, by):
@@ -335,5 +357,5 @@ class Agents:
             db.execute(_KEEP, (self._now(), agent))
             db.execute("DELETE FROM agents WHERE agent_id = ?", (agent,))
             self._ended(db, agent)
-            self._tell(db, agent)
+            self.tell(db, agent)
             self._record(db, agent, event="agent_removed", by=by)

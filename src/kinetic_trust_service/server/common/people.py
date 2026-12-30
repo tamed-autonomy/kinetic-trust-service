@@ -1,6 +1,7 @@
 """Public keys of people, as the operator writes them into the declaration."""
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from kinetic_trust_library.v3._jws_keys import public_key
@@ -9,11 +10,18 @@ from kinetic_trust_library.v3.api import KTPError
 from .forms import WORDS, DeclarationRefused, check_object, check_text
 from .records import read_time
 
-__all__ = ["LITERAL", "People", "PublicKey", "read_people", "read_public_keys"]
+__all__ = [
+    *("LITERAL", "People", "PublicKey", "alike", "read_people", "read_public_keys"),
+]
 
 # KTP compares these names letter by letter, and has no wildcards.
 LITERAL = re.compile(r"[^\s*?\[\]{}]{1,200}")
 _KEYS = {"EdDSA": ("OKP", "Ed25519", ("x",)), "ES256": ("EC", "P-256", ("x", "y"))}
+
+
+def alike(name):
+    """Return the same text for names that somebody could take for each other."""
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", name).casefold())
 
 
 @dataclass(frozen=True)

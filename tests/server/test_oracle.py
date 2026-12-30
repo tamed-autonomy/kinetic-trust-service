@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from kinetic_trust_service.server.common.records import write_time
+from kinetic_trust_service.server.common.turns import Turns
 from kinetic_trust_service.server.oracle.app import UPGRADES, Oracle
 from kinetic_trust_service.server.oracle.assessor import sign_order
 from kinetic_trust_service.server.oracle.stops import STOP_HEADER
@@ -26,15 +27,18 @@ from .repairing import (
 )
 from .test_program import ProgramCase
 from .test_web import client_for
+from .vouching import ATTESTOR, DAY, DRAFT, ENTRIES, JUDGED, attested, stated
+from .vouching import found as decided
 from .zone import AGENT, ASSESSOR, REPORT
 
 AGENTS = "/v1/agents"
 SOUL = "/v1/soul"
 BREACHES = "/v1/breaches"
 ASSESSMENTS = "/v1/assessments"
+ATTESTATIONS = "/v1/attestations"
 FEED = "/v1/sensors/anomaly"
 OTHER = "agent:guarantor:7gen:optimized:e5f6a7b8"
-KINDS = ("agent", "auditor", "operator", "pep", "recorder", "sensor")
+KINDS = ("agent", "attestor", "auditor", "operator", "pep", "recorder", "sensor")
 
 
 class OracleCase(ProgramCase):
@@ -104,6 +108,7 @@ class Allowing(OracleCase):
             ("GET", SOUL): readers,
             ("GET", BREACHES): readers,
             ("GET", ASSESSMENTS): readers,
+            ("GET", ATTESTATIONS): readers,
             ("GET", "/v1/sensors"): readers,
             ("POST", AGENTS): ("operator",),
             ("PATCH", f"{AGENTS}/{AGENT}"): ("operator",),
@@ -118,6 +123,10 @@ class Allowing(OracleCase):
             ("POST", ASSESSMENTS): ("operator",),
             ("POST", f"{ASSESSMENTS}/enter"): ("operator",),
             ("POST", f"{ASSESSMENTS}/suspend"): ("operator",),
+            ("POST", ATTESTATIONS): ("operator",),
+            ("POST", f"{ATTESTATIONS}/draft"): ("operator",),
+            ("POST", f"{ATTESTATIONS}/case"): ("operator",),
+            ("POST", f"{ATTESTATIONS}/statement"): ("operator", "attestor"),
             ("POST", "/v1/date"): ("operator",),
             ("POST", f"{FEED}/readings"): ("sensor",),
             ("POST", f"{FEED}/readings/batch"): ("sensor",),
@@ -330,6 +339,122 @@ class Entering(OracleCase):
             {key["key_id"].rsplit("-", 1)[0] for key in keys},
             {"trust-proof", "readiness-decision"},
         )
+
+
+class Vouching(OracleCase):
+    """People outside the zone stand behind an agent."""
+
+    declared = {"people": ENTRIES, "rules": JUDGED}
+
+    async def begin(self):
+        await super().begin()
+        metadata = {name: DRAFT["agent"][name] for name in ("name", "purpose", "owner")}
+        await self.do("POST", AGENTS, registration(metadata=metadata), status=201)
+        self.begun = int(time.time())
+
+    async def enter(self, name="attestation-1", **more):
+        draft = await self.do("POST", f"{ATTESTATIONS}/draft", {"agent_id": AGENT})
+        end = self.begun + 100 * DAY
+        signed = attested(draft, at=self.begun, name=name, end_time=end, **more)
+        await self.do("POST", ATTESTATIONS, signed, status=201)
+        return signed
+
+    async def say(self, signed, *, kind="operator"):
+        page = f"{ATTESTATIONS}/statement"
+        return await self.do("POST", page, signed, status=201, kind=kind)
+
+    def cause(self, signed):
+        now = int(time.time())
+        return stated(signed, "withdraw-for-cause", at=now, happened_at=now)
+
+    async def test_from_the_draft_to_what_the_judge_decides(self):
+        await self.begin()
+        page = f"{ATTESTATIONS}/draft"
+        self.assertEqual(await self.do("POST", page, {"agent_id": AGENT}), DRAFT)
+        self.assertEqual(await self.do("GET", ATTESTATIONS), {"attestations": []})
+        signed = await self.enter()
+        (found,) = (await self.do("GET", ATTESTATIONS))["attestations"]
+        self.assertEqual((found["person"], found["state"]), (ATTESTOR, "current"))
+        claim = self.cause(signed)
+        entered = await self.say(claim)
+        (breach,) = (await self.do("GET", BREACHES))["breaches"]
+        self.assertEqual(
+            entered,
+            {
+                "attestation_id": "attestation-1",
+                "kind": "withdraw-for-cause",
+                "person": ATTESTOR,
+                "breach_id": breach["breach_id"],
+            },
+        )
+        body = {"attestation_id": "attestation-1"}
+        case = await self.do("POST", f"{ATTESTATIONS}/case", body)
+        self.assertEqual(case["statements"], [claim])
+        now = int(time.time())
+        entered = await self.say(decided(signed, "rejected", claim, at=now))
+        self.assertIsNone(entered["breach_id"])
+        self.assertEqual((await self.do("GET", BREACHES))["breaches"], [])
+
+    async def test_who_signed_can_hand_it_in_without_the_operator(self):
+        """KTP-CORE: they can withdraw. Nobody in the zone can keep that back."""
+        await self.begin()
+        signed = await self.enter()
+        now = int(time.time())
+        statement = stated(signed, "withdraw-without-cause", at=now)
+        await self.say(statement, kind="attestor")
+        record = self.waiting()["attestation_statement_entered"]
+        self.assertEqual(record["content"]["by"], "attestor:zone:test:attestor-1")
+        (found,) = (await self.do("GET", ATTESTATIONS))["attestations"]
+        self.assertEqual(found["state"], "non_renewable")
+
+    async def test_the_enforcement_point_hears_of_every_change(self):
+        await self.begin()
+        told = []
+
+        async def tell(event, agent=None):
+            told.append((event, agent))
+            return {STOP_HEADER: "complete"}
+
+        with patch.object(self.oracle.stops, "tell", tell):
+            signed = await self.enter()
+            await self.say(stated(signed, "withdraw-without-cause", at=self.begun))
+            await self.say(self.cause(signed), kind="attestor")
+        self.assertEqual(
+            told,
+            [
+                ("attestation_changed", AGENT),
+                ("attestation_changed", AGENT),
+                # It stops every agent.
+                ("breach_entered", None),
+            ],
+        )
+
+    async def test_who_is_outside_has_a_limit(self):
+        """Each of these takes the checks of several signatures."""
+        await self.begin()
+        self.oracle._turns = Turns(1, seconds=60)
+        page, wrong = f"{ATTESTATIONS}/statement", {"attestation_id": "x"}
+        for status in (404, 429):
+            reply = await self.ask("POST", page, wrong, kind="attestor")
+            self.assertEqual(reply.status_code, status, reply.text)
+
+    async def test_what_nobody_can_read_is_no_error_of_the_oracle(self):
+        await self.begin()
+        await self.enter()
+        for more in ({"claim_digest": []}, {"person": {}}, {"kind": []}):
+            body = {"attestation_id": "attestation-1", **more}
+            page = f"{ATTESTATIONS}/statement"
+            reply = await self.ask("POST", page, body, kind="attestor")
+            self.assertEqual(reply.status_code, 400, reply.text)
+
+    async def test_the_operator_is_warned_before_the_end(self):
+        await self.begin()
+        draft = {**DRAFT}
+        end = self.begun + 5 * DAY
+        signed = attested(draft, at=self.begun, end_time=end)
+        await self.do("POST", ATTESTATIONS, signed, status=201)
+        warnings = (await self.do("GET", "/v1/status"))["warnings"]
+        self.assertIn(f"{ATTESTOR} stands behind {AGENT} until", "".join(warnings))
 
 
 class RepairingCase(OracleCase):

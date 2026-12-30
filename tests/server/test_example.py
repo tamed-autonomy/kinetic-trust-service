@@ -68,6 +68,21 @@ class Example(unittest.TestCase):
             r"Everything is stopped",
         )
 
+    def test_from_an_attestation_to_the_judge(self):
+        refused = r"the enforcement point refuses: TIER_RESTRICTION"
+        self.says(
+            "one_attestation.py",
+            refused,
+            r"Entered attestation-\S+: person:dana stands behind agent:",
+            r"request-[0-9a-f-]+ was done, by the decision dr-",
+            r"Entered: withdraw-for-cause, by person:dana",
+            r"the Oracle refuses: POLICY_VIOLATION: A breach of this agent is not",
+            r"Entered: finding, by Review Board",
+            r"withdrawn, but Review Board found that they had no cause",
+            refused,
+            r"Everything is stopped",
+        )
+
     def act(self, *results):
         """Act while the commands have these results. Return how often it asked."""
         module = load_example()

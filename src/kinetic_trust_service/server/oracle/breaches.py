@@ -86,17 +86,18 @@ def _details(raw):
 
 class Breaches:
     """``agent_of`` finds the registration of an agent at a moment, and
-    ``standing_of`` the standing that follows from it. ``added`` hear the name of each
-    new breach, and ``leaving`` can refuse that somebody takes one back."""
+    ``standing_then`` the standing that it had then. ``added`` hear the name of each new
+    breach, and ``leaving`` can refuse that somebody takes one back. ``withdrawing`` can
+    refuse it only if the operator does that."""
 
-    def __init__(self, rules, store, *, put, now, agent_of, standing_of):
+    def __init__(self, rules, store, *, put, now, agent_of, standing_then):
         self._rules = rules
         self._store = store
         self._put = put
         self._now = now
         self._agent_of = agent_of
-        self._standing_of = standing_of
-        self.added, self.leaving = [], []
+        self._standing_then = standing_then
+        self.added, self.leaving, self.withdrawing = [], [], []
         self._keep_shares()
 
     def _keep_shares(self):
@@ -205,7 +206,7 @@ class Breaches:
             lineage=lineage,
             entry_class=entry_class,
             breached_at=breached_at,
-            standing=wire_standing(self._standing_of(agent)),
+            standing=wire_standing(self._standing_then(db, agent, breached_at)),
             anchor="",
             delta=self._rules.breach_deltas[entry_class],
             parties=len(parties_in(details)),
@@ -285,22 +286,26 @@ class Breaches:
         with checked():
             check_text(reason, WORDS, "reason")
         with self._store.write() as db:
-            found = self.all(db, name) if type(name) is str else None
-            if not found:
-                raise unknown("breach")
-            for check in self.leaving:
-                check(db, found[0])
-            db.execute("DELETE FROM breaches WHERE breach_id = ?", (name,))
-            self._put(
-                db,
-                new_record(
-                    "system_event",
-                    at=self._now(),
-                    agent_id=who_did(found[0]),
-                    reason=reason,
-                    content={"event": "breach_withdrawn", "by": by, "breach_id": name},
-                ),
-            )
+            for check in self.withdrawing if type(name) is str else ():
+                check(db, name)
+            self.take_back(db, name, reason, by=by)
+
+    def take_back(self, db, name, reason, *, by):
+        """Do that in the transaction ``db``."""
+        found = self.all(db, name) if type(name) is str else None
+        if not found:
+            raise unknown("breach")
+        for check in self.leaving:
+            check(db, found[0])
+        db.execute("DELETE FROM breaches WHERE breach_id = ?", (name,))
+        record = new_record(
+            "system_event",
+            at=self._now(),
+            agent_id=who_did(found[0]),
+            reason=reason,
+            content={"event": "breach_withdrawn", "by": by, "breach_id": name},
+        )
+        self._put(db, record)
 
     def listed(self):
         with self._store.read() as db:

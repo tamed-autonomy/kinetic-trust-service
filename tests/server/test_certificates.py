@@ -99,6 +99,7 @@ class Profile(unittest.TestCase):
             "sensor",
             "operator",
             "auditor",
+            "attestor",
         ):
             certificate = load(self.zone.issue(kind, "one", now=NOW))
             usage = certificate.extensions.get_extension_for_class(

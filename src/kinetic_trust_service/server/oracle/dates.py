@@ -13,6 +13,7 @@ __all__ = ["DATED", "Dates"]
 # So many names of each kind fit into one record.
 MOST_NAMED = 500
 
+_SAID = "attestations"
 _SINCE = "json_extract(facts, '$.since')"
 # Every date in milliseconds that counts for a breach or its repair: the table, what names
 # the row, what the record calls it, the date, and how to write that.
@@ -30,6 +31,9 @@ DATED = (
     ("former_agents", "agent_id", "agents", "registered_at", "registered_at = ?"),
     ("former_agents", "agent_id", "agents", "until", "until = ?"),
     ("definitions", "number", None, "since", "since = ?"),
+    ("attestations", "attestation_id", _SAID, "entered_at", "entered_at = ?"),
+    ("attestations", "attestation_id", _SAID, "over_at", "over_at = ?"),
+    ("attestation_statements", "attestation_id", _SAID, "entered_at", "entered_at = ?"),
 )
 
 
@@ -85,7 +89,7 @@ class Dates:
         moved = _moved((date for (date,) in dates), now)
         if not moved:
             return
-        late = {"breaches": set(), "agents": set()}
+        late = {"breaches": set(), "agents": set(), "attestations": set()}
         for table, key, kind, date, change in DATED:
             rows = db.execute(
                 f"SELECT {date}, {key} FROM {table} WHERE {date} >= ? ORDER BY 1",

@@ -9,6 +9,8 @@ from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.common.rules import digest
 from kinetic_trust_service.server.oracle.breaches import Breaches
 from kinetic_trust_service.server.oracle.dates import Dates
+from kinetic_trust_service.server.oracle.evidence import AMENDING_TABLES
+from kinetic_trust_service.server.oracle.repairs import REPAIR_TABLES
 
 from .oracle import AGENT, NOW, OPERATOR, OTHER, registration
 from .repairing import (
@@ -79,10 +81,15 @@ class RepairCase(BreachCase):
         return found
 
 
+def before(tables):
+    """Return the upgrades that a database had before it got these tables."""
+    return BreachCase.UPGRADES[: BreachCase.UPGRADES.index(tables)]
+
+
 class FromBefore(BreachCase):
     """A database with a breach from before there were repairs."""
 
-    UPGRADES = BreachCase.UPGRADES[:-3]
+    UPGRADES = before(REPAIR_TABLES)
 
     def know(self, put):
         if self.UPGRADES is not FromBefore.UPGRADES:
@@ -122,7 +129,7 @@ class FromBefore(BreachCase):
 class FromTheFirstRepairs(FromBefore):
     """A database with a repair from before harm could be raised more than once."""
 
-    UPGRADES = BreachCase.UPGRADES[:-1]
+    UPGRADES = before(AMENDING_TABLES)
 
     def know(self, put):
         if len(self.UPGRADES) == len(BreachCase.UPGRADES):

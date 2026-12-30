@@ -48,7 +48,7 @@ __all__ = [
 ]
 
 SERVERS = frozenset({"oracle", "pep", "recorder"})
-KINDS = SERVERS | {"agent", "sensor", "operator", "auditor"}
+KINDS = SERVERS | {"agent", "sensor", "operator", "auditor", "attestor"}
 # KTP-TRANSPORT: at most one year.
 LONGEST = timedelta(days=365)
 

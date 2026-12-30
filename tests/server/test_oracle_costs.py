@@ -64,6 +64,7 @@ def judged(rules, found, *, at=NOW + 10_000):
         breaches=[cost.entry for cost in found],
         ledger=None,
         obligations=[],
+        roots=[],
     )
     sources = Sources(rules.policy, operation, lambda _: evidence)
     return sources.repair.evaluate(

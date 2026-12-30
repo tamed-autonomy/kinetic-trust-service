@@ -49,7 +49,7 @@ places for answers that only you have. `sign` names the next one that is missing
 | `limits` | Connections, and requests in a second, that one caller may use |
 | `records` | How long the Flight Recorder keeps what, and why. See [below](#how-long-records-are-kept). |
 | `replay_domain` | A number that goes into every Trust Proof. Proofs from before a change of it count no more. |
-| `people` | The public keys of those who answer for agents and who verify a repair. See [Breaches](#breaches). It can be empty. |
+| `people` | The public keys of those who answer for agents, who verify a repair, who [stand behind an agent](#who-stands-behind-an-agent), and who judge that. It can be empty. |
 | `rules` | What agents can ask for, and how trust is measured. See [below](#the-rules). |
 
 Restart the programs after signing. A program refuses a declaration that is older
@@ -165,9 +165,10 @@ ktp-admin certificate issue /srv/ktp/zone --request /srv/ktp/oracle/tls.csr \
   --kind oracle --name oracle-1 --host localhost --out oracle-1.pem
 ```
 
-The kinds are `oracle`, `pep` (the enforcement point), `recorder`, `agent`,
-`sensor`, `operator` and `auditor`. Only the first three can be servers, and they
-need a `--host`. An agent needs its KTP identifier in `--agent-id`.
+The kinds are `oracle`, `pep` (the enforcement point), `recorder`, `agent`, `sensor`,
+`operator`, `auditor` and `attestor` ([somebody outside](#who-stands-behind-an-agent)
+who hands in a withdrawal without the operator). Only the first three can be servers,
+and they need a `--host`. An agent needs its KTP identifier in `--agent-id`.
 
 | Certificate field | Content |
 |---|---|
@@ -217,11 +218,11 @@ ktp-admin clock reset /srv/ktp/oracle
 Do this only after such a mistake. The stored time is what keeps expired rights from
 becoming valid again. If the program has made a signing key in the meantime, replace
 it. When the Oracle starts again and trusts its clock, it brings back to now every date
-in the future that it has stored for a breach, a repair, an agent or the rules. They keep
-their order. So each breach still belongs to the rules and to the owner of its time. For
-that, a date from just before now can move by some milliseconds too. The Flight Recorder
-hears which breaches and which agents had a date in the future: how many, and the names of
-500 of each.
+in the future that it has stored for a breach, a repair, an agent, the rules or somebody
+who stands behind an agent. They keep their order. So each breach still belongs to the
+rules and to the owner of its time. For that, a date from just before now can move by
+some milliseconds too. The Flight Recorder hears which breaches, agents and attestations
+had a date in the future: how many, and the names of 500 of each.
 
 What somebody has signed keeps its date, and so does the order of a repair. If a repair was
 ordered and closed while the clock was ahead, nobody can say that harm remains before that
@@ -546,6 +547,8 @@ ktp-oracle run /srv/ktp/oracle --zone /srv/ktp/zone
 | `GET /v1/sensors` | Operators, auditors | Shows who reports each feed, and who is silent |
 | `GET` and `POST /v1/soul` | Operators, `GET` also auditors | Shows and enters the answers of the sovereignty frameworks |
 | `GET` and `POST /v1/breaches`, `POST /v1/breaches/withdraw` | Operators, `GET` also auditors | Shows, enters and withdraws breaches |
+| `GET` and `POST /v1/attestations`, `POST /v1/attestations/draft`, `…/case` | Operators, `GET` also auditors | Shows and takes attestations of people outside the zone, and writes down what such a person or the judge has to know |
+| `POST /v1/attestations/statement` | Operators, attestors | Takes a signed withdrawal, or what the judge has decided |
 | `POST /v1/breaches/key`, `…/order`, `…/statement`, `…/review` | Operators | Takes the key of somebody who was affected, orders a repair, takes what people signed about it, and gives the verifier all of that |
 | `GET` and `POST /v1/assessments`, `POST /v1/assessments/enter`, `…/suspend` | Operators, `GET` also auditors | Shows and orders readiness tests, takes signed ones, and stops trusting one |
 | `POST /v1/date` | Operators | Says what date it is, so that the Oracle forgets again what is due after a long pause |
@@ -572,7 +575,7 @@ Fill in the empty places of the draft first.
 |---|---|
 | `lineage_id` | Your name for the lineage. A breach holds for everything with the same one, so an agent that replaces another keeps it. |
 | `metadata` | The `name`, the `purpose` and the `owner`. The owners are also who can answer for repairs in the zone. |
-| `assurance_level` | 1 to 3, as KTP-IDENTITY defines them |
+| `assurance_level` | 1 to 3, as KTP-IDENTITY defines them. The standing is at most 40 with level 1, 80 with level 2 and 95 with level 3. |
 | `software` | The SHA-256 digests of the software, the model, the configuration, the tools and the permissions |
 | `transaction_count` | How often the agent has acted |
 | `resilience_history` | How it did under stress. This is what earns it standing. |
@@ -587,21 +590,132 @@ such bonds yet, so these agents are refused. The answer to a registration also l
 out the tier, the bond and the credential that the example of KTP-TRANSPORT shows. A
 tier follows from each measurement, and the credential is the certificate.
 
-**With this version, no agent can do more than an Observer:** read what is public, and
+**By itself, no agent can do more here than an Observer:** read what is public, and
 write logs. This follows from the formula of KTP-CORE. Stress that an agent has
 survived gives 70 points at most, and it takes ten times as much for every 10 points
 more. The Oracle takes 500 events for one agent. If all of them are crises of the
 highest risk, that gives a standing of about 37. An Analyst needs 58, and an Operator
-72. KTP gives up to 30 more points for an accountable root outside the zone, and
-nothing here can check one yet. The status page names the actions that no agent can
-do. If you register an agent with a history that did not happen, all of its proofs say
+72. KTP gives up to 30 more points for [somebody outside the
+zone](#who-stands-behind-an-agent) who stands behind the agent. With both, an agent can be
+an Analyst, and never an Operator. The status page names the actions that no agent can do.
+If you register an agent with a history that did not happen, all of its proofs say
 something false.
 
 | Crises of risk 0.9 | 0 | 2 | 20 | 50 | 100 | 200 | 500 |
 |---|---|---|---|---|---|---|---|
 | Standing | 0 | 12.8 | 22.6 | 26.5 | 29.5 | 32.6 | 36.5 |
+| With the most that somebody behind it can add | 30 | 42.8 | 52.6 | 56.5 | 59.5 | 62.6 | 66.5 |
 
-Below 22 an agent hibernates, and can send heartbeats only.
+What the sensors report takes something off for each action. Below 22 an agent hibernates,
+and can send heartbeats only.
+
+### Who stands behind an agent
+
+A person outside the zone can say that they lose something of their own if this agent is
+not what they say it is. KTP-CORE calls that an external attestation. It needs an institution
+that can call the person to account, such as an employer. It gives the agent points for as
+long as it lasts, a year at most.
+
+Before that, the declaration needs two things. The keys of these people and of the judge
+belong in `people`, and `rules.external_root.adjudicator` names the judge. That is whoever
+decides whether something attested was false. The judge cannot stand behind an agent, and
+nobody can stand behind an agent for which the judge answers. The name of somebody who
+stands behind an agent starts with `person:`, such as `person:dana`. These people and the
+judge make their keys themselves, as for [a repair](#the-repair-of-a-breach), but with
+`ktp-vouch key`.
+
+**What you change in the declaration later can end the points at once.** An attestation
+counts only as long as the key that signed it stands in `people`, and lasts until the end
+of the attestation at least. Who signs also signs the name of the judge. If you name
+another judge, everybody has to sign again. As long as an attestation does not count for
+one of these reasons, the Oracle takes no withdrawal and no decision about it either. The
+status page says so.
+
+1. You write down for the person what they stand behind:
+
+   ```bash
+   ktp-admin attestation draft /srv/ktp/zone --as ~/ktp-operator AGENT_ID \
+     --out draft.json
+   ```
+
+2. The person signs it on a computer of their own:
+
+   ```bash
+   ktp-vouch attest draft.json --key dana.key --out signed.json \
+     --institution licensing_body https://example.com/board \
+     --exposure 'A license to practise' --loses 1 --of 1 --unit license \
+     --until 2027-06-30
+   ```
+
+   The points are 30 times the part of it that they can lose, `--loses` divided by `--of`.
+   KTP counts only what really ends for this person if they lose it, and what nobody can
+   take over, insure or pay back. So money seldom counts, and a license does.
+3. **Before you enter it, make sure that the person, the institution and the loss are
+   real**, and that the person knows what they signed. The Oracle cannot do that. It
+   checks the signature, the names and the times.
+
+   ```bash
+   ktp-admin attestation enter /srv/ktp/zone --as ~/ktp-operator signed.json
+   ```
+
+If several people stand behind an agent, only the one with the most points counts, and they
+are never added up. A new attestation of the same person replaces their last one. It has
+to be signed after everything that they and the judge have said about the others.
+
+If the lineage, the name, the purpose or the owner of the agent changes, or if you remove
+the agent, all of its attestations end, because these people have signed for something
+else. What was signed before that does not count for the agent afterwards, even if you
+change it back. That is a choice of this package.
+
+`attestation list` shows them, with `--all` also those that are over. The status page warns
+two weeks before nobody stands behind an agent any more. A Trust Proof never lasts longer
+than the attestation behind it, and its record says what became of each one.
+
+The Oracle deletes an attestation, with all that was said about it, after the days of
+`reconciliation` in `records.kept`. It waits at least 366 days after the last signature,
+and until the breach for a cause is repaired and its names are deleted. The Flight Recorder
+keeps its records of them for as long as any `system_event`.
+
+**How it ends.** Only the person can withdraw it, and nobody can stop them from it:
+
+```bash
+ktp-vouch withdraw signed.json --key dana.key --out withdrawal.json --without-cause
+ktp-vouch withdraw signed.json --key dana.key --out withdrawal.json \
+  --cause 'It wrote about people who had not agreed' --happened 2027-02-03T08:00:00Z
+```
+
+- **Without a cause**, it counts until its end, and that is the notice. The same person
+  cannot stand behind this agent again before.
+- **For a cause**, it ends at once. For KTP-REPAIR the cause is a breach of the agent, so
+  the Oracle enters one, of the class `withdrawal-for-cause`. **As with
+  [every breach](#breaches), that can stop the whole zone.** The person was harmed by it,
+  and takes part in the repair.
+
+You cannot take that breach back with `ktp-admin breach withdraw`, because somebody else
+has signed it. Only the judge can find that there was no cause.
+
+You enter the file with `attestation statement`. If the person has a certificate of the
+kind `attestor`, they do that themselves, with `ktp-vouch send`. So nobody has to trust you
+to pass it on. Such a person can stop the zone, just as you can.
+
+**What the judge decides.** `attestation case` writes down all that was signed. The judge
+answers with `ktp-vouch decide case.json --key judge.key --out decision.json`, with a
+`--reason` and one of these in `--finding`. You enter that as well:
+
+| Finding | What it means |
+|---|---|
+| `sustained` | The cause was real. The breach stays until its repair. |
+| `rejected` | There was no cause. The Oracle takes the breach back. |
+| `misattestation` | Something in the attestation was false. If this answers a withdrawal, the breach is taken back too. |
+
+None of them brings the attestation back. The judge can also find a `misattestation` if
+nobody has withdrawn anything, or if a newer attestation has replaced this one. After the
+end of the attestation KTP takes no decision any more. If a cause is still open then, the
+Oracle records that, and the breach stays until its repair.
+
+KTP lowers the standing of whoever attests something false, and calls it a breach. People
+have no standing in this version, so the status page tells you to take their keys out of
+`people`. Then nothing that they signed counts any more.
 
 ### Sensors
 
@@ -632,7 +746,7 @@ everything inside of it, and a framework that would forbid some of it has to ans
 ### Breaches
 
 ```bash
-ktp-admin breach enter /srv/ktp/zone --as ~/ktp-operator AGENT_ID misattestation \
+ktp-admin breach enter /srv/ktp/zone --as ~/ktp-operator AGENT_ID act-outside-decision \
   --at 2027-01-15T08:00:00Z --affected zone:example --reason 'What happened'
 ```
 
@@ -640,7 +754,8 @@ ktp-admin breach enter /srv/ktp/zone --as ~/ktp-operator AGENT_ID misattestation
 as the zone has not repaired any breach in the time that counts.** That time is
 `windows` times `window_seconds` in `rules.repair`, a week in the draft. A breach ends
 with [its repair](#the-repair-of-a-breach). `ktp-admin breach withdraw` is only for
-something that never happened.
+something that never happened. A breach that follows from
+[a withdrawal for a cause](#who-stands-behind-an-agent) is up to the judge.
 
 To stop one agent without stopping the zone, remove it or suspend its readiness tests.
 If you find out later that it was a breach, you can still enter it. It then belongs to
@@ -983,10 +1098,10 @@ An agent gets as many proofs in 10 seconds as twice the number of the declared
 actions, and 10 more. After that the answer is 429 with `Retry-After`. Its requests
 are worked on one after the other, so no agent can keep the others waiting.
 
-A proof lasts 8 seconds, or less if the agent sets `validity_seconds` or if the
-readiness test ends before. KTP allows 10 seconds, but the readings and answers behind
-a proof are too old by then. `refresh` measures again and gives a new proof. The
-former one ends in its own time.
+A proof lasts 8 seconds, or less if the agent sets `validity_seconds`, or if the
+readiness test or the attestation behind the agent ends before. KTP allows 10 seconds,
+but the readings and answers behind a proof are too old by then. `refresh` measures
+again and gives a new proof. The former one ends in its own time.
 
 For each proof, the Oracle measures the agent with the newest readings. It refuses for
 the first of these reasons that applies:
@@ -1039,9 +1154,10 @@ enforcement point has it from there already, with the whole history.
 ### When something is taken away
 
 Some changes restrict an agent: it is changed or removed, a framework no longer clears
-an action, a breach is entered, a readiness test is suspended, a proof or a key is
-revoked. The Oracle stores the change first. Then it tells the enforcement point at
-once, and waits 2 seconds at most. The answer has the header `X-KTP-Stop`:
+an action, a breach is entered, a readiness test is suspended, somebody behind it
+withdraws or is judged, a proof or a key is revoked. The Oracle stores the change first.
+Then it tells the enforcement point at once, and waits 2 seconds at most. The answer has
+the header `X-KTP-Stop`:
 
 - `complete`: the enforcement point has dropped the facts that it had. No request that
   it lets through from now on rests on what was true before.
@@ -1269,7 +1385,8 @@ async with Agent(identity, declaration) as agent:
 **Try it.** These set up a whole zone in a temporary directory, with the commands of
 this guide and the real programs. In the first one an agent writes a report, a framework
 forbids the next one, and an auditor checks the records. In the second one an agent has
-broken the rules, and can write again after the repair:
+broken the rules, and can write again after the repair. In the third one a person outside
+the zone stands behind an agent, and withdraws that:
 
 ```bash
 PYTHONPATH=src python examples/one_report.py
@@ -1277,6 +1394,10 @@ PYTHONPATH=src python examples/one_report.py
 
 ```bash
 PYTHONPATH=src python examples/one_repair.py
+```
+
+```bash
+PYTHONPATH=src python examples/one_attestation.py
 ```
 
 They are no example of a safe zone. One person plays every role, and the history of the
@@ -1378,6 +1499,13 @@ program stops, it takes no new request and gives the running ones ten seconds.
   `AUTHZ_HIBERNATING` in its registry of codes. The Oracle uses the one of the example.
 - KTP-ORACLE gives each revocation a reason, and tells the agent. Here a revoked proof
   has no reason, and the agent finds out at its next request.
+- KTP-CORE wants whoever attests something false to lose standing, and KTP-REPAIR calls it
+  a breach. People have no standing here, and the Oracle enters no breach of theirs.
+- KTP-CORE lets a chain of several people and institutions stand behind an agent. Here it
+  always has two members, the person and the institution. If
+  `rules.external_root.hop_bound` is less than 2, nobody can stand behind an agent.
+- KTP-CORE does not say how somebody finds that an attestation is false if nobody has
+  withdrawn it. Here such a decision names the attestation itself.
 - KTP-REPAIR keeps a reconciliation open to those whom the breach affected, and names no
   end. Here nobody can add anything after the days of `reconciliation`, because the names
   are gone then.

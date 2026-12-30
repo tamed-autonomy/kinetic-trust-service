@@ -4,15 +4,16 @@ KTP v3.0.0 comes with
 [35 files of cases](https://github.com/nmcitra/ktp-rfc/tree/v3.0.0/specifications/conformance).
 Kinetic Trust Library [runs most of them](https://github.com/tamed-autonomy/kinetic-trust-library/blob/main/docs/traceability/ktp-v3-suite-inventory.md)
 against its own functions. This page is about the [server programs](server.md). It
-covers six files that say what a running server has to do with a request, or with a
-breach.
+covers seven files that say what a running server has to do with a request, with a
+breach, or with somebody who stands behind an agent.
 
 `tests/server/test_official_cases.py` starts a real Oracle, enforcement point and
 Flight Recorder, connects as an agent, and does what a case describes.
 `tests/server/test_official_repairs.py` does it for the repair of breaches. Such a repair
 takes days, so nearly all of its tests use the Oracle's own parts with a clock that the
-test sets, and not the running programs. The cases are the released files, byte for byte.
-Of their 221 cases, 130 are run in one of these ways. **This is not a claim of
+test sets, and not the running programs. `tests/server/test_official_roots.py` does the
+same for those who stand behind an agent. The cases are the released files, byte for byte.
+Of their 313 cases, 161 are run in one of these ways. **This is not a claim of
 conformance**, and nobody outside this project has checked it.
 
 - Where a case gives numbers that cannot be made in a running zone, such as a trust of
@@ -22,7 +23,7 @@ conformance**, and nobody outside this project has checked it.
   refused if nothing is wrong with its content, but then for another reason.
 - "Not run" means that no test sends it to the server. It says nothing about Library.
 
-The other 29 files are not run against the server. Most are about what it
+The other 28 files are not run against the server. Most are about what it
 [does not do](duties.md#what-the-server-programs-do), such as hand-backs,
 federation and sponsors. But `trust-proof-v3`, `readiness-lifecycle-v1` and
 `zone-boundary-v1` also say something about a running server. So far only Library runs
@@ -35,7 +36,7 @@ KTP-Conformance names five tests of its level Basic that these files specify:
 | TO-B-005, how a proof ends | `outage-safety-v1` | In part: the end, the longest life, a connection from before, and no trusted time. Not a smaller quorum (`O14`), and no action that goes on when its proof has ended |
 | CT-B-005, the five inputs and Soul | `core-levels-v1` | A missing input, and an unknown or vetoing Soul |
 | PEP-B-002, trust against demand | `capacity-gate-v1` | In part: above, below and exactly at the limit. Not an earlier veto (`C15`), and nothing about estimates |
-| PEP-B-005, Soul, an earlier veto, the tiers, supervision and tightened constraints | `core-levels-v1` | In part: Soul, Hibernation and Observer. Not an earlier veto, the higher tiers or tightened constraints, and of supervision only `stable` and `silent_veto` |
+| PEP-B-005, Soul, an earlier veto, the tiers, supervision and tightened constraints | `core-levels-v1` | In part: Soul, Hibernation, Observer and Analyst. Not an earlier veto, the higher tiers or tightened constraints, and of supervision only `stable` and `silent_veto` |
 | FAIL-001, the Oracle is away | `outage-safety-v1` | Nothing is done, also if somebody calls it an emergency |
 
 KTP-Conformance also wants every level to pass all of `core-levels-v1`, and the cases
@@ -212,8 +213,10 @@ all of them. The RFC proposes more tests for Basic, but does not specify them ye
   A proof ends at its time, and does not count if it lasts too long.
 - `tier-0`, `tier-21.999`:
   An agent without any trust hibernates, and also one that is just below 22.
-- `tier-22`:
-  From 22 on it is an Observer. A Mass Ceiling makes the trust exactly such a number.
+- `tier-22`, `tier-57.999`, `tier-58`:
+  From 22 on it is an Observer, also just below 58, and from 58 on an Analyst. A Mass
+  Ceiling makes the trust exactly such a number. For the last two, a person stands behind
+  the agent.
 
 ### Not run
 
@@ -221,7 +224,7 @@ all of them. The RFC proposes more tests for Basic, but does not specify them ye
   For the reasons under `capacity-gate-v1`.
 - `prior-veto`:
   For the same reason as `C15-preexisting-veto`.
-- `tier-57.999`, `tier-58`, `tier-71.999`, `tier-72`, `tier-84.999`, `tier-85`, `tier-100`:
+- `tier-71.999`, `tier-72`, `tier-84.999`, `tier-85`, `tier-100`:
   No agent of this server can be trusted with so much.
 - `constraint-tighten`, `constraint-equal`, `constraint-relax`:
   The rules of this server cannot tighten the limits of a decision.
@@ -312,3 +315,58 @@ breaches of a case where it gives them.
   There is no federation. Every verifier is checked in the same way.
 - `BR38-operator-without-power-to-stop-is-not-the-party`:
   The declaration names an owner for every agent, and nobody who directs one for them.
+
+## `external-root-v1`
+
+People sign with keys of this zone, and with the names that it uses. So the tests compare
+everything that a proof says about the root except the name of the person and the digest
+over what they signed.
+
+### Run
+
+- `missing-instrument`:
+  With nobody behind it, an agent gets no points for that.
+- `attestation-current`, `attestation-expired`:
+  An attestation counts until its end, and not in the second of its end.
+- `attestation-without-cause-before-end`, `attestation-without-cause-at-end`:
+  After a withdrawal without a cause it counts until the same end, as `non_renewable`.
+- `attestation-pending-cause`, `attestation-sustained-cause`, `attestation-rejected-cause`, `attestation-misattestation`:
+  After one for a cause it counts no more, whatever the judge decides.
+- `attestation-unresolved-at-end`, `rejected-does-not-revive-at-expiry`:
+  The end of the attestation does not change that.
+- `attestation-without-cause-cannot-erase-cause`:
+  Whoever has named a cause cannot replace it with a withdrawal without one. The Oracle
+  refuses that, and it would not count either.
+- `attestation-event-not-yet-effective`, `attestation-future-start`:
+  The Oracle refuses what is dated later than now. In its database it would not count
+  either.
+- `attestation-over-installed-hop`, `invalid-deployment-hop`:
+  The rules cannot allow a chain of more than 12. If they allow less than a chain has, it
+  does not count, also if somebody signed it before.
+- `attestation-signature-substitution`, `attestation-issuer-substitution`, `attestation-unknown-status`:
+  Another signature, the key of somebody else, or a statement of an unknown kind gives no
+  points.
+- `zero-exposure`, `attestation-terminator-not-outside`:
+  The Oracle does not take an attestation of somebody who can lose nothing, or whose
+  institution is an agent.
+- `attestation-sponsored-software`:
+  An agent of an early generation gets nothing from an attestation. None can be registered
+  here.
+- `strongest-single`, `reordered-candidates`, `equal-strength-tie`, `withdrawn-strongest-use-backup`:
+  Of several only the strongest counts, in whatever order they come. If it is withdrawn, the
+  next one does. If two are equally strong, the smaller digest decides. That is not the
+  one of the case, because people sign with other keys here.
+- `proof-exp-equals-root-end`, `proof-outlives-root`, `attestation-projection-mismatch`:
+  A proof can last until the end of the attestation, and no longer. What it says about the
+  attestation has to be true.
+
+### Not run
+
+- `bond-current`, `bond-without-cause-before-end`, `bond-without-cause-at-end`, `bond-expired`, `bond-pending-cause`, `bond-rejected-cause`, `bond-sustained-cause`, `bond-unresolved-at-end`, `bond-over-installed-hop`, `bond-future-start`, `bond-unknown-status`, `bond-signature-substitution`, `bond-issuer-substitution`, `bond-projection-mismatch`, `bond-wrong-lineage`, `bond-wrong-sponsor`, `bond-event-not-yet-effective`, `bond-without-cause-cannot-erase-cause`, `bond-cycle`, `bond-terminator-not-outside`:
+  They are about the bond of a sponsor. No agent of this server can have one.
+- `attestation-cycle`:
+  A chain has exactly two members here, the person and the institution, so it cannot come
+  back to itself.
+- `none`, `bond`, `bond-missing-kind`, `bond-missing-status`, `bond-missing-end_time`, `bond-missing-terminator`, `bond-missing-root_person`, `bond-missing-chain_length`, `bond-missing-bond_id`, `bond-missing-bond_digest`, `bond-missing-sponsor_id`, `bond-missing-bond_inputs`, `bond-non-renewable`, `attestation`, `attestation-missing-kind`, `attestation-missing-status`, `attestation-missing-end_time`, `attestation-missing-terminator`, `attestation-missing-root_person`, `attestation-missing-chain_length`, `attestation-missing-attestation_id`, `attestation-missing-attestation_digest`, `attestation-missing-attestor_id`, `attestation-missing-exposure_class`, `attestation-missing-declared_exposure`, `attestation-missing-anchored_capacity`, `attestation-non-renewable`, `none-missing-reason`, `none-with-declared_exposure`, `none-with-anchored_capacity`, `none-with-end_time`, `zero-capacity`, `negative-capacity`, `null-capacity`, `negative-exposure`, `null-terminator`, `zero-chain`, `above-maximum-chain`, `mixed-bond-claim`, `reject-active-zero-exposure`, `unknown-kind`, `named-human-is-not-institution-terminator`:
+  They are about the form of one member of a proof. This Oracle makes that member with
+  Library, and takes it from nobody.
