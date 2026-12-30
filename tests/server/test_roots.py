@@ -278,14 +278,13 @@ class Credit(unittest.TestCase):
         signed = attested()
         claim = stated(signed, "withdraw-for-cause")
         ended = stated(signed, "withdraw-without-cause")
-        # Somebody has said it all the same, with a clock that was ahead.
-        early = 0, "unverifiable"
+        current = 25, ("attestation-1", "current")
         for statements, at, expected in (
-            ((ended,), NOW + 9, early),
+            ((ended,), NOW + 9, current),
             ((ended,), NOW + 10, (25, ("attestation-1", "non_renewable"))),
             ((ended,), END - 1, (25, ("attestation-1", "non_renewable"))),
             ((ended,), END, (0, "expired")),
-            ((claim,), NOW + 9, early),
+            ((claim,), NOW + 9, current),
             ((claim,), NOW + 10, (0, "for_cause_pending")),
             ((claim,), END, (0, "unresolved_lapse")),
             ((ended, claim), NOW + 50, (0, "for_cause_pending")),
@@ -306,7 +305,7 @@ class Credit(unittest.TestCase):
             ),
             ((claim, found(signed, "rejected", claim)), END, (0, "expired")),
             ((found(signed, "misattestation"),), NOW + 50, (0, "misattestation")),
-            ((found(signed, "misattestation"),), NOW + 19, early),
+            ((found(signed, "misattestation"),), NOW + 19, current),
         ):
             with self.subTest(said=[s["kind"] for s in statements], at=at):
                 self.assertEqual(

@@ -102,6 +102,14 @@ class Voucher:
         """Tell whether there is a statement of one of these kinds."""
         return any(signed["kind"] in kinds for signed in self.said)
 
+    def judged_after(self, second):
+        """Tell whether a statement ends its credit and has a later date than this.
+
+        The clock was ahead when this zone took it. For KTP it does not count yet, but
+        it gives no credit back.
+        """
+        return any(s["kind"] in _JUDGED and s["signed_at"] > second for s in self.said)
+
 
 def _written(value):
     return rfc8785.dumps(value).decode()
@@ -184,7 +192,7 @@ class Vouchers:
                 ORDER BY end_time DESC, number DESC LIMIT 1""",
             agent,
         )
-        return [voucher.root for voucher in found]
+        return [voucher.root for voucher in found if not voucher.judged_after(now)]
 
     def known_then(self, db, agent, at):
         """Return who stood behind an agent at a moment, for all that this zone knew."""
@@ -195,7 +203,8 @@ class Vouchers:
             *(agent, at, at // 1000, at),
             until=at,
         )
-        return [voucher.root for voucher in found]
+        then = at // 1000
+        return [voucher.root for voucher in found if not voucher.judged_after(then)]
 
     def _state(self, voucher):
         """Return in a word of KTP what Library makes of an attestation by itself."""
@@ -633,7 +642,8 @@ class Vouchers:
                     f"{voucher.person} had a cause to withdraw {voucher.name}"
                 )
             state = self._state(voucher)
-            if voucher.over is None and state in _CREDIT:
+            counts = state in _CREDIT and not voucher.judged_after(now)
+            if voucher.over is None and counts:
                 last = ends.get(voucher.agent, voucher)
                 ends[voucher.agent] = max(last, voucher, key=lambda each: each.end)
             found += self._warned(voucher, state)

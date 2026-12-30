@@ -1254,18 +1254,36 @@ class Standing(VoucherCase):
         lower = self.at_breach(NOW + 25)
         self.assertGreater(self.at_breach(NOW + 15), lower)
 
-    def test_what_was_said_ahead_of_time_gives_no_credit_back(self):
-        """The clocks of the Oracle and of the judge can both be ahead."""
-        signed = self.enter(attested(exposure=HALF))
+    def said_ahead(self, make, kind, state, *, counts):
+        """The clocks of the Oracle and of who signs can both be ahead. For KTP such a
+        statement does not count yet, but this zone has taken it already."""
+        end = NOW + 55 * DAY
+        before = self.base()
+        signed = self.enter(attested(exposure=HALF, end_time=end))
         raised = self.base()
+        self.assertGreater(raised, before)
         self.now += 50 * DAY * 1000
-        self.state(found(signed, "misattestation", at=NOW + 50 * DAY))
-        lower = self.base()
-        self.assertGreater(raised, lower)
+        self.state(make(signed, kind, at=self.now // 1000))
         self.now = (NOW + 20) * 1000
         self.open()
-        self.assertEqual(self.base(), lower)
-        self.assertEqual(self.states(), ["misattestation"])
+        self.pass_time(10)
+        self.assertEqual(self.states(), [state])
+        self.assertEqual(self.known(), [("attestation-1", kind)] if counts else [])
+        self.now = (NOW + 45 * DAY) * 1000
+        self.open()
+        warned = [text for text in self.knowledge.warnings() if "nobody does" in text]
+        self.assertEqual(len(warned), int(counts))
+        then = self.at_breach(NOW + 25)
+        self.assertEqual(then, raised if counts else before)
+
+    def test_a_finding_from_a_clock_that_was_ahead_gives_no_credit_back(self):
+        self.said_ahead(found, "misattestation", "misattestation", counts=False)
+
+    def test_a_cause_from_a_clock_that_was_ahead_gives_no_credit_back(self):
+        self.said_ahead(stated, "withdraw-for-cause", "for_cause_pending", counts=False)
+
+    def test_who_leaves_without_a_cause_gives_credit_until_the_end(self):
+        self.said_ahead(stated, "withdraw-without-cause", "current", counts=True)
 
     def test_the_standing_follows_the_time(self):
         """Nobody has to change anything for an attestation to end."""
