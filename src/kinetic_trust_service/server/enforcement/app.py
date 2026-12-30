@@ -15,6 +15,7 @@ from ..common.program import SIGNING_TABLES, Program
 from ..common.refusal import Refusal
 from ..common.start import start
 from ..common.web import Response, Route, json_response
+from ..common.witness import WITNESS_TABLES
 from .acts import ACT_TABLES, Acts
 from .bypasses import BYPASS_TABLES, Bypasses
 from .gate import ENFORCEMENT_TABLES, Gate
@@ -30,6 +31,7 @@ UPGRADES = (
     ACT_TABLES,
     DAILY_TABLES,
     QUESTION_TABLES,
+    WITNESS_TABLES,
 )
 
 _READERS = frozenset({"operator", "auditor"})

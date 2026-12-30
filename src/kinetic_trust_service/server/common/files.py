@@ -10,6 +10,7 @@ from pathlib import Path
 __all__ = [
     "FileRefused",
     "check_new",
+    "check_place",
     "check_private",
     "read_private",
     "read_public",
@@ -81,6 +82,23 @@ def check_new(*paths):
         paths
     ):
         raise FileRefused(f"{paths[0]}: this has to be two files")
+
+
+def check_place(directory):
+    """Refuse a directory that is not there, or that another user can open."""
+    path = Path(directory)
+    try:
+        found = path.lstat()
+    except OSError as error:
+        raise FileRefused(f"{path}: {error.strerror}") from None
+    if not stat.S_ISDIR(found.st_mode):
+        raise FileRefused(f"{path}: this is no directory")
+    if found.st_uid != os.geteuid():
+        raise FileRefused(f"{path}: this directory belongs to another user")
+    if found.st_mode & _OTHERS:
+        raise FileRefused(
+            f"{path}: other users have access to this directory. Give it the mode 700"
+        )
 
 
 def check_private(path):

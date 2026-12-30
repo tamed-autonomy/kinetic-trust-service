@@ -35,6 +35,20 @@ MEASURING_TABLES = (
 _LARGE_CHANGE = 5
 
 
+def _transition(former, tier, direction, trust, *, seconds=None):
+    """Return what a record says of a new tier. Without a ``former`` one, nobody had
+    measured the agent before."""
+    return {
+        "transition": {
+            "from_tier": former,
+            "to_tier": tier,
+            "direction": direction,
+            "e_trust_at_transition": trust,
+        },
+        "duration_in_previous_tier_seconds": seconds,
+    }
+
+
 class _Matters(Exception):
     """What is stored has to be on the disk before anybody gets an answer."""
 
@@ -196,6 +210,10 @@ class Measuring:
             "SELECT tier, since, trust FROM noted_scores WHERE agent_id = ?", (agent,)
         ).fetchone()
         since = at
+        if known is None and state.hibernating:
+            # That lasts, also if nobody has measured this agent before.
+            content = _transition(None, tier, "demotion", trust)
+            self._record(db, measured, "tier_transition", content)
         if known is not None:
             former, since, before = known
             if tier == former and abs(trust - before) < _LARGE_CHANGE:
@@ -208,15 +226,10 @@ class Measuring:
             self._record(db, measured, "trust_score_change", {"change": change})
             if tier != former:
                 promoted = TIERS.index(tier) > TIERS.index(former)
-                content = {
-                    "transition": {
-                        "from_tier": former,
-                        "to_tier": tier,
-                        "direction": "promotion" if promoted else "demotion",
-                        "e_trust_at_transition": trust,
-                    },
-                    "duration_in_previous_tier_seconds": max(0, at - since),
-                }
+                content = _transition(
+                    *(former, tier, "promotion" if promoted else "demotion", trust),
+                    seconds=max(0, at - since),
+                )
                 self._record(db, measured, "tier_transition", content)
                 since = at
         db.execute(

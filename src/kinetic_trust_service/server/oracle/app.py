@@ -22,6 +22,7 @@ from ..common.records import write_time
 from ..common.start import start
 from ..common.turns import Turns
 from ..common.web import Refusal, Response, Route, json_response
+from ..common.witness import WITNESS_TABLES
 from ..repair.review import LARGEST_STATEMENT
 from .acts import ACT, ACT_TABLES
 from .bypassed import BYPASSED_TABLES
@@ -51,6 +52,7 @@ UPGRADES = (
     BYPASSED_TABLES,
     ACT_TABLES,
     DAILY_TABLES,
+    WITNESS_TABLES,
 )
 
 # An agent can have a history of 500 acts.

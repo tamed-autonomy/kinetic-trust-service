@@ -44,7 +44,7 @@ places for answers that only you have. `sign` names the next one that is missing
 | Member | Content |
 |---|---|
 | `zone`, `version`, `authority` | The zone, a number that must rise, and the digest of the authority's key |
-| `programs` | For each program its name, the address it listens on, its host name and its port |
+| `programs` | For each program its name, the address it listens on, its host name and its port. `witness` is a directory in [a second place](#a-second-place), and can be left out. |
 | `time_servers` | Host and port of each time server. The list can be empty. |
 | `limits` | Connections, and requests in a second, that one caller may use. `daily_requests` is [how much of one agent is recorded in a day](#what-one-agent-can-have-recorded). Without it, that is 20,000. |
 | `records` | How long the Flight Recorder keeps what, and why. See [below](#how-long-records-are-kept). |
@@ -246,6 +246,101 @@ when the program cannot work. `GET /v1/status` is for operators and auditors, an
 names the problems. KTP-TRANSPORT also shows `mesh_status` on the health page. It is
 left out, because one Oracle is no mesh.
 
+### A second place
+
+If the disk of a program is set back to an old copy, everything in that copy fits
+together. The program would have forgotten which requests were used, which proofs and keys
+were revoked and what an operator took away, and nothing on that disk would tell. So give
+each program a small directory in another place, such as another disk, and name it in the
+declaration:
+
+```json
+"oracle": {
+  "name": "oracle-1", "listen": "127.0.0.1", "host": "localhost", "port": 8701,
+  "witness": "/Volumes/second/ktp/oracle"
+}
+```
+
+Each program needs a directory of its own that belongs to its system user and that nobody
+else can open (mode 700). A symbolic link to one does not count. The program writes two
+files there, within about a second after anything new:
+
+| File | Content |
+|---|---|
+| `newest.json` | Which database this is, which run of its program writes here, and the number of its newest record |
+| `changes.json` | Every change that can take something away from somebody: its time, its event, the agent, and what its record says of the action, the resource, the reason and all the rest, if that is not too long. A change goes when the Flight Recorder may forget its record, too, but after a pause of more than 31 days only if a time server confirms the date. Above 16 MiB the oldest ones go. |
+
+Each file shows whether the other one belongs to it. The program also notes in its database
+how far it has told the witness, before it does so. So the witness is only ever ahead of a
+database that was set back. That stays so if such a copy works for a while without its
+witness, and records more than is missing.
+
+At each start the program compares them with its database. If the database is older, the
+program does not start. It says how many records are missing, and which of those changes
+have to be entered again. Both files and what the database holds stay as they are. Only its
+tables get the form that the program needs, if an older version of it made the copy. If the
+last second before a power cut did not get there, that is no mistake: then the database is
+newer.
+
+- **The place is not there.** The program does not start, because it cannot know whether
+  anything is missing. While it runs, it looks there every ten seconds, and writes at least
+  once a minute. The status page warns when that fails, or when the disk has not answered
+  for a minute. After an hour the program does no more work. Nothing else waits for that
+  disk. A program that ends gives it five seconds, and the next start does the rest.
+- **Nobody will ever find it again.** If you are sure that the database is the newest one,
+  stop the program and run this as its system user. The Flight Recorder hears of it.
+
+  ```bash
+  ktp-admin witness renew /srv/ktp/oracle
+  ```
+
+- **You move the witness.** Stop the program, move both files to the new directory, and
+  declare it.
+- **You move a program to another disk.** Stop it, move its directory, and start it. The
+  witness stays where it is.
+- **Somebody starts a copy while the program runs.** If the copy can serve, the program that
+  was there first does no more work, and only the copy can start again. A copy that cannot
+  serve, for example because the port is in use, changes nothing.
+- **Somebody sets the database back while the program runs.** It notices that before it
+  writes to the witness the next time, and does no more work. The files stay as they are.
+- **You take `witness` out of the declaration.** The program still notes what has to be
+  named, for as long as the Flight Recorder keeps such records, and writes it when the
+  witness is declared again. If you put back an old copy meanwhile, nothing can notice what
+  is lost since the last time that the witness was written.
+
+#### After a loss
+
+The program says that its database is older than its witness, that another copy has used
+the witness, or that the witness belongs to another database. The last one also comes if the
+copy is from before the first start with this witness. First keep a copy of both files and
+of what the program has printed. Then:
+
+1. Look for the newest database, for example on the old disk. If you find it, use that one.
+   Nothing else has to be done.
+2. If it is gone for good, do not go on with the old copy, also not with `witness renew`. It
+   has forgotten which requests were used, so somebody could use them again. There is no
+   command yet that brings an old copy back safely. Make the program again under a new
+   name.
+3. Enter again what was taken away. The program lists it, up to twenty changes with the
+   names of their records, and `changes.json` has all of them. If it says that there can be
+   older ones, or others that the witness never heard of, look in the Flight Recorder.
+
+**What it cannot do.** If both places are set back together, for example as one virtual
+machine, nothing notices. So the second place must not be part of the same snapshot. The
+status page warns if both are on the same disk, as far as the computer tells. Somebody who
+can write in both places can also deceive the program: the witness is there for mistakes
+and for a restored disk, and not against the owner of the computer. The program looks at both
+files again right before it replaces one, but it cannot notice somebody who writes in that
+same moment. If the computer's clock is ahead by up to 31 days and nobody confirms the
+time, changes can go that much too early, [as in the Flight
+Recorder](#how-long-records-are-kept). After a power cut the
+Flight Recorder can hear twice that a witness was renewed. All times and sizes here, and
+the list of what is named, are this package's choice. KTP-RECOVERY only says that an old
+copy must not bring back what was taken away.
+
+A witness is not declared in the draft. Without one, `witness` on the status page is `null`,
+and so it is in the record of each start.
+
 ## How programs call each other
 
 A program checks the other one's certificate before it sends anything. The
@@ -420,7 +515,8 @@ choice. The start of each program and each change of a signing key are records t
 record of a new key holds its public half, so old signatures can be checked long after
 the program has forgotten the key.
 
-**After a loss.** Never put back an older copy of one database alone.
+**After a loss.** Never put back an older copy of a database. With [a second
+place](#a-second-place) the program notices it.
 
 - *A program's database is lost or old.* It would have forgotten which requests were
   used and which keys were revoked. Revoke its certificate, declare a program with a

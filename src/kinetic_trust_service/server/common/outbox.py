@@ -55,6 +55,8 @@ class Outbox:
         self._now = now
         self._again = again
         self.watchers = []
+        # Hears of each new record, with its number, in the transaction that puts it.
+        self.named = None
         self._start = None
         self._started = False
         self._failure = None
@@ -63,7 +65,10 @@ class Outbox:
     def put(self, db, record):
         """Add a record in the transaction ``db``, or raise ValueError."""
         _, raw = pack_record(record)
-        db.execute("INSERT INTO outbox (at, raw) VALUES (?, ?)", (self._now(), raw))
+        query = "INSERT INTO outbox (at, raw) VALUES (?, ?)"
+        number = db.execute(query, (self._now(), raw)).lastrowid
+        if self.named is not None:
+            self.named(db, number, record)
 
     def announce(self, content):
         """Record the start of the program, if this has not happened yet."""

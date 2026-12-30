@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import httpx
 
+from kinetic_trust_service.server.admin import main as admin
 from kinetic_trust_service.server.common.files import write_private
 from kinetic_trust_service.server.common.program import Program
 from kinetic_trust_service.server.common.start import raise_file_limit
@@ -71,17 +72,23 @@ class Commands(unittest.TestCase):
         return process
 
     def wait_for(self, process):
-        """Ask for the program's health until it answers."""
+        """Ask for the program's health until it is well. It answers before that, for
+        example while it does not have its witness yet."""
         identity = self.zone.issue("auditor", "somebody")
         address = f"https://localhost:{self.body['programs']['recorder']['port']}"
         with httpx.Client(verify=identity.context(server=False), http2=True) as client:
+            reply = None
             for _ in range(200):
                 self.assertIsNone(process.poll())
                 try:
-                    return client.get(address + "/v1/health")
+                    reply = client.get(address + "/v1/health")
                 except httpx.ConnectError:
-                    time.sleep(0.05)
-        self.fail("the program does not answer")
+                    pass
+                if reply is not None and reply.status_code == 200:
+                    return reply
+                time.sleep(0.05)
+        self.assertIsNotNone(reply, "the program does not answer")
+        return reply
 
 
 class Making(Commands):
@@ -149,6 +156,48 @@ class Running(Commands):
         self.assertIn("ktp-recorder: Address in use\n", printed)
         closed.assert_called_once()
         files.assert_called_once()
+
+    def test_an_old_copy_says_what_is_missing(self):
+        place = self.zone.home / "witness"
+        place.mkdir(mode=0o700)
+        self.body["programs"]["recorder"]["witness"] = str(place)
+        self.zone.declare(version=2, programs=self.body["programs"])
+        self.create()
+        self.certify()
+        run = "run", self.home, "--zone", self.zone.directory
+        path = self.home / "state.db"
+        old = path.read_bytes()
+
+        def start_once():
+            process = self.spawn()
+            self.assertEqual(self.wait_for(process).status_code, 200)
+            process.terminate()
+            process.wait(20)
+
+        start_once()
+        path.write_bytes(old)
+        code, printed = self.run_command(*run)
+        self.assertEqual(code, 1)
+        self.assertIn("ktp-recorder: ", printed)
+        self.assertIn("belongs to another database", printed)
+        # Its operator puts the witness away and says that this is on purpose.
+        for file in place.iterdir():
+            file.unlink()
+        start_once()
+        old = path.read_bytes()
+        start_once()
+        path.write_bytes(old)
+        code, printed = self.run_command(*run)
+        self.assertEqual(code, 1)
+        self.assertIn("the database is older than its witness", printed)
+        for file in place.iterdir():
+            file.unlink()
+        code, printed = self.run_command(*run)
+        self.assertEqual(code, 1)
+        self.assertIn("ktp-admin witness renew", printed)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(admin(["witness", "renew", str(self.home)]), 0)
+        start_once()
 
     def test_a_passphrase_can_come_from_a_file(self):
         file = self.zone.home / "passphrase"

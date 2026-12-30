@@ -277,6 +277,29 @@ class Noting(MeasuringCase):
         self.assertEqual(content["transition"]["direction"], "promotion")
         self.assertEqual(content["duration_in_previous_tier_seconds"], 62)
 
+    def test_an_agent_that_sleeps_from_the_beginning(self):
+        """Nothing else would tell whoever has an old copy of the database."""
+        self.pass_time(1, **CRISIS)
+        after = self.score()
+        self.take()
+        (content,) = self.kinds("tier_transition")
+        self.assertEqual(
+            content,
+            {
+                "transition": {
+                    "from_tier": None,
+                    "to_tier": "hibernation",
+                    "direction": "demotion",
+                    "e_trust_at_transition": after,
+                },
+                "duration_in_previous_tier_seconds": None,
+            },
+        )
+        self.assertEqual(self.kinds("trust_score_change"), [])
+        self.pass_time(1, **CRISIS)
+        self.take()
+        self.assertEqual(len(self.kinds("tier_transition")), 1)
+
     def score(self):
         return self.measuring.measure(AGENT, REPORT, request_id="r-1").trust
 

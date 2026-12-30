@@ -3,10 +3,14 @@
 import asyncio
 import json
 import logging
+import shutil
+import sqlite3
 import threading
 import time
 import unittest
+from contextlib import closing
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -24,14 +28,22 @@ from kinetic_trust_service.server.common.program import (
     ProgramRefused,
     create_program,
 )
+from kinetic_trust_service.server.common.records import new_record
 from kinetic_trust_service.server.common.store import StoreRefused
 from kinetic_trust_service.server.common.web import Route, json_response
+from kinetic_trust_service.server.common import witness as witnesses
+from kinetic_trust_service.server.common.witness import (
+    WITNESS_TABLES,
+    Witness,
+    WitnessRefused,
+)
 
+from .test_records import NOW
 from .test_web import client_for
 from .zone import PASSPHRASE, Zone, no_more_threads, zone_rules
 
 MODULE = "kinetic_trust_service.server.common.program"
-NOTES = (("CREATE TABLE note (text TEXT)",),)
+NOTES = (("CREATE TABLE note (text TEXT)",), WITNESS_TABLES)
 OWN = "this program's certificate is revoked or has ended"
 
 
@@ -343,6 +355,7 @@ class Running(ProgramCase):
                 },
                 "time_servers": {"declared": 0, "checked": False},
                 "revoked_certificates_list": 1,
+                "witness": None,
                 "problems": [],
                 "warnings": [],
             },
@@ -413,16 +426,18 @@ class Running(ProgramCase):
 
 
 class SigningCase(ProgramCase):
+    tables = (*SIGNING_TABLES, WITNESS_TABLES)
+
     def setUp(self):
         super().setUp()
-        self.home = self.zone.program("oracle", upgrades=SIGNING_TABLES)
+        self.home = self.zone.program("oracle", upgrades=self.tables)
 
     def open(self):
         program = Program(
             self.home,
             self.zone.directory,
             kind="oracle",
-            upgrades=SIGNING_TABLES,
+            upgrades=self.tables,
             purposes=("trust-proof", "readiness-decision"),
             ask=self.fail,
         )
@@ -553,6 +568,265 @@ class SigningKeys(SigningCase):
         self.home = self.zone.program("recorder", upgrades=NOTES)
         await ProgramCase.start(self, ProgramCase.open(self))
         self.assertEqual((await self.get("/v1/keys")).status_code, 404)
+
+
+WITNESS = "kinetic_trust_service.server.common.witness"
+
+
+class SecondPlaceCase(SigningCase):
+    """The program has a witness."""
+
+    def setUp(self):
+        super().setUp()
+        self.place = self.zone.home / "witness"
+        self.place.mkdir(mode=0o700)
+        self.body["programs"]["oracle"]["witness"] = str(self.place)
+        self.declare_again()
+
+    def declare_again(self):
+        self.body["version"] += 1
+        self.zone.declare(**{k: v for k, v in self.body.items() if k != "zone"})
+
+    @staticmethod
+    def take_and_close(program):
+        """Do what a program does that serves and then ends."""
+        program.witness.take()
+        program.close()
+
+
+class SecondPlace(SecondPlaceCase):
+    """A directory on another disk knows how far the database had come."""
+
+    def newest(self):
+        return json.loads((self.place / "newest.json").read_bytes())["number"]
+
+    def put(self, program, event="soul_answered", at=NOW):
+        record = new_record("system_event", at=at, content={"event": event})
+        with program.store.write() as db:
+            program.outbox.put(db, record)
+
+    def started(self, program):
+        """Return what the Flight Recorder hears about the start."""
+        with program.store.read() as db:
+            rows = db.execute("SELECT raw FROM outbox ORDER BY number").fetchall()
+        contents = [json.loads(raw)["content"] for (raw,) in rows]
+        return [c for c in contents if c["event"] == "program_started"]
+
+    async def test_it_is_written_while_the_program_runs(self):
+        program = self.open()
+        await self.start(program)
+        # The start itself, and the two first keys.
+        await self.until(lambda: self.newest() == 3)
+        found = (await self.get("/v1/status")).json()
+        self.assertEqual(found["witness"], {"start": "first", "number": 3})
+
+    async def test_nothing_is_lost_if_the_program_ends_at_once(self):
+        with patch("kinetic_trust_service.server.common.witness._PAUSE", 60):
+            program = self.open()
+            stop, task = await self.start(program)
+            await self.until(lambda: self.started(program))
+            stop.set()
+            await task
+        self.assertEqual(self.newest(), 3)
+
+    async def test_nobody_has_declared_one(self):
+        del self.body["programs"]["oracle"]["witness"]
+        self.declare_again()
+        program = self.open()
+        await self.start(program)
+        self.assertIsNone((await self.get("/v1/status")).json()["witness"])
+        self.assertEqual(self.started(program)[0]["witness"], None)
+        self.assertEqual(list(self.place.iterdir()), [])
+
+    def test_an_old_copy_does_not_start(self):
+        """It also stays as it is, so somebody can look at it."""
+        self.take_and_close(self.open())
+        copy = (self.home / "state.db").read_bytes()
+        self.declare_again()
+        program = self.open()
+        self.put(program)
+        self.take_and_close(program)
+        (self.home / "state.db").write_bytes(copy)
+        for _ in range(2):
+            with self.assertRaisesRegex(WitnessRefused, "is missing") as caught:
+                self.open()
+            self.assertIn("soul_answered", "".join(caught.exception.more))
+        with closing(sqlite3.connect(self.home / "state.db")) as db:
+            query = "SELECT value FROM floors WHERE name = 'declaration'"
+            (version,) = db.execute(query).fetchone()
+        self.assertEqual(version, self.body["version"] - 1)
+
+    async def test_a_copy_that_cannot_serve(self):
+        """The program that serves goes on."""
+        program = self.open()
+        await self.start(program)
+        await self.until(lambda: self.newest() == 3)
+        other = self.zone.home / "copy"
+        shutil.copytree(self.home, other)
+        self.home, home = other, self.home
+        with patch.object(Witness, "_check"):
+            second = self.open()
+        self.home = home
+        with self.assertRaises(OSError):
+            await second.run([], asyncio.Event())
+        self.put(program)
+        await self.until(lambda: self.newest() == 4)
+        self.assertIsNone(program.witness.problem())
+
+    async def test_another_one_was_faster(self):
+        """Then this one ends, and leaves its port."""
+        program = self.open()
+        with patch.object(Witness, "take", side_effect=WitnessRefused("too late")):
+            with self.assertRaisesRegex(WitnessRefused, "too late"):
+                await program.run([], asyncio.Event())
+        await self.start(program)
+
+    async def test_what_happens_while_none_is_declared(self):
+        self.take_and_close(self.open())
+        place = self.body["programs"]["oracle"].pop("witness")
+        self.declare_again()
+        program = self.open()
+        self.put(program)
+        program.close()
+        self.body["programs"]["oracle"]["witness"] = place
+        self.declare_again()
+        self.take_and_close(self.open())
+        changes = json.loads((self.place / "changes.json").read_bytes())["changes"]
+        self.assertEqual([line["event"] for line in changes], ["soul_answered"])
+
+    async def test_names_are_forgotten_while_none_is_declared(self):
+        self.take_and_close(self.open())
+        del self.body["programs"]["oracle"]["witness"]
+        self.declare_again()
+        program = self.open()
+        # Nobody may keep the content of a record from 1970 any longer.
+        self.put(program, at=0)
+        await self.start(program)
+
+        def names():
+            with program.store.read() as db:
+                return db.execute("SELECT line FROM unnamed").fetchall()
+
+        await self.until(lambda: not names())
+
+    async def test_names_are_kept_as_long_as_the_records(self):
+        self.body["records"]["kept"]["system_event"]["days"] = 400
+        self.declare_again()
+        program = self.open()
+        kept = self.body["records"]["kept"]
+        self.assertEqual(
+            program.witness._days, {name: rule["days"] for name, rule in kept.items()}
+        )
+        # A date that nobody confirms after a long pause deletes nothing.
+        program.store.raise_floor("retention", 1)
+        self.assertFalse(program.witness._tidying.is_due(0))
+        program.close()
+        with patch(f"{MODULE}.TrustedClock.confirmed", return_value=True):
+            self.assertTrue(self.open().witness._tidying.is_due(0))
+
+    async def test_the_place_is_gone(self):
+        """The status page says so at once. After an hour nothing more happens here."""
+        program = self.open()
+        await self.start(program)
+        self.place.rename(self.zone.home / "elsewhere")
+        await self.until(program.witness.warnings)
+        found = (await self.get("/v1/status")).json()
+        self.assertIn("the witness was not written", found["warnings"][0])
+        self.assertNotIn("witness", " ".join(found["problems"]))
+        hour = 3600
+        clock = "kinetic_trust_service.server.common.witness._steady"
+        with patch(clock, lambda: time.monotonic() + hour):
+            found = (await self.get("/v1/status")).json()
+        self.assertIn("the witness was not written for an hour", found["problems"])
+
+    async def test_a_witness_on_the_same_disk(self):
+        """Whoever loses one of them, or sets it back, does that with both."""
+        program = self.open()
+        stop, task = await self.start(program)
+        (warning,) = (await self.get("/v1/status")).json()["warnings"]
+        self.assertIn("the same disk", warning)
+        stop.set()
+        await task
+        program.close()
+        with patch(f"{WITNESS}.disk_of", lambda path: str(path)):
+            program = self.open()
+            await self.start(program)
+            self.assertEqual((await self.get("/v1/status")).json()["warnings"], [])
+
+    async def test_a_place_that_does_not_answer(self):
+        """Nobody has to wait for it, also not whoever stops the program."""
+        program = self.open()
+        stop, task = await self.start(program)
+        await self.until(lambda: self.newest() == 3)
+        go_on = threading.Event()
+        self.addCleanup(go_on.set)
+
+        def hang(path):
+            go_on.wait()
+            raise OSError(5, "Input/output error")
+
+        def disk(path, disk_of=witnesses.disk_of):
+            return hang(path) if Path(path) == self.place else disk_of(path)
+
+        with (
+            patch(f"{WITNESS}.check_place", hang),
+            patch(f"{WITNESS}.disk_of", disk),
+            patch(f"{WITNESS}._LONGEST_END", 0.3),
+            patch(f"{WITNESS}._LONG_SILENCE", 0.2),
+        ):
+            self.put(program)
+            await self.until(program.witness.warnings)
+            for _ in range(3):
+                found = (await self.get("/v1/status")).json()
+                self.assertIn("not written for a minute", found["warnings"][0])
+            stop.set()
+            with self.assertLogs("kinetic_trust_service.server", "ERROR") as logged:
+                await asyncio.wait_for(task, 5)
+        self.assertIn("did not answer", logged.output[-1])
+        names = {each.name for each in threading.enumerate() if not each.daemon}
+        self.assertNotIn("witness", names)
+
+    async def test_it_does_not_answer_when_the_program_starts(self):
+        """Then the program can still be stopped."""
+        program, go_on = self.open(), threading.Event()
+        self.addCleanup(go_on.set)
+        stop = asyncio.Event()
+        with patch.object(Witness, "take", lambda witness: go_on.wait()):
+            task = asyncio.create_task(program.run([], stop))
+            await asyncio.sleep(0.2)
+            self.assertFalse(task.done())
+            stop.set()
+            await asyncio.wait_for(task, 5)
+
+    async def test_the_flight_recorder_hears_how_it_was_found(self):
+        for expected in ("first", "same", "renewed", "same"):
+            with self.subTest(expected=expected):
+                if expected == "renewed":
+                    for path in self.place.iterdir():
+                        path.unlink()
+                    Witness.renew(self.home / "state.db")
+                program = self.open()
+                with patch.object(program.clock, "read") as read:
+                    read.return_value = SimpleNamespace(healthy=False)
+                    program._announce()
+                self.assertEqual(self.started(program), [])
+                program._announce()
+                self.assertEqual(self.started(program)[0]["witness"], expected)
+                with program.store.write() as db:
+                    db.execute("DELETE FROM outbox")
+                self.take_and_close(program)
+
+    def test_the_power_fails_before_the_flight_recorder_hears_it(self):
+        program = self.open()
+        program._announce()
+        program.close()
+        for path in self.place.iterdir():
+            path.unlink()
+        Witness.renew(self.home / "state.db")
+        self.take_and_close(self.open())
+        program = self.open()
+        program._announce()
+        self.assertEqual(self.started(program)[-1]["witness"], "renewed")
 
 
 class Remembering(ProgramCase):

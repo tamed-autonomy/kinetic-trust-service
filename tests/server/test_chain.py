@@ -83,6 +83,19 @@ class ChainCase(unittest.TestCase):
         self.assertEqual(caught.exception.code, code)
 
 
+class Naming(ChainCase):
+    def test_only_what_the_recorder_does_itself_is_told_to_its_witness(self):
+        """Each other program has a witness of its own."""
+        told = []
+        self.chain.named = lambda db, number, record: told.append(
+            (number, record["content"]["event"])
+        )
+        self.send(event())
+        self.chain.note({"event": "hold_placed"})
+        self.send(event())
+        self.assertEqual(told, [(2, "hold_placed")])
+
+
 class Appending(ChainCase):
     def test_every_record_follows_the_one_before(self):
         first = self.send(decision())

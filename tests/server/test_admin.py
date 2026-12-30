@@ -27,8 +27,9 @@ from kinetic_trust_service.server.common.declaration import (
 )
 from kinetic_trust_service.server.common.files import write_private
 from kinetic_trust_service.server.common.sealed import seal
+from kinetic_trust_service.server.common.witness import WitnessRefused
 
-from .test_program import ProgramCase, SigningCase
+from .test_program import ProgramCase, SecondPlaceCase, SigningCase
 from .test_recorder import RecorderCase
 from kinetic_trust_service.server.common.versions import SOFTWARE
 
@@ -325,6 +326,22 @@ class Admin(Commands, unittest.TestCase):
         for word in ("zone", "certificate", "secret"):
             self.assertIn(word, done.stdout)
         self.assertEqual(self.run_command()[0], 2)
+
+
+class GivingUpAWitness(Commands, SecondPlaceCase):
+    """What happens after that is tested with a real program."""
+
+    def test_only_one_that_was_there(self):
+        self.refused("has no witness", "witness", "renew", self.home)
+        self.refused("state.db", "witness", "renew", self.zone.directory)
+        program = self.open()
+        self.refused("runs already", "witness", "renew", self.home)
+        self.take_and_close(program)
+        printed = self.do("witness", "renew", self.home)
+        self.assertIn("newest.json or changes.json is still there", printed)
+        # Somebody who has two copies of the database does not get two witnesses.
+        with self.assertRaisesRegex(WitnessRefused, "belongs to another database"):
+            self.open()
 
 
 class ResettingTheClock(Commands, ProgramCase):

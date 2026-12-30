@@ -14,6 +14,7 @@ from functools import partial
 from pathlib import Path
 from shutil import disk_usage
 
+from .calendar import Calendar
 from .certificates import (
     SERVERS,
     Identity,
@@ -36,6 +37,7 @@ from .sealed import create_secret, load_secret
 from .store import Store
 from .versions import SOFTWARE
 from .web import Limits, Refusal, Route, Server, json_response
+from .witness import NEWEST_RECORD, Unwitnessed, Witness, note_change
 
 __all__ = ["SIGNING_TABLES", "Program", "ProgramRefused", "create_program"]
 
@@ -88,9 +90,21 @@ class Program:
     ``tasks`` are coroutine functions that run as long as the program does.
     A program that signs names its ``purposes``, the main one first. It also has an
     ``outbox`` for its records, and can do nothing without the Flight Recorder.
+    ``newest`` is a query for the number of its newest record, for its ``witness``. Its
+    ``upgrades`` make the tables for that, also if none is declared now.
     """
 
-    def __init__(self, directory, zone_directory, *, kind, upgrades, ask, purposes=()):
+    def __init__(
+        self,
+        directory,
+        zone_directory,
+        *,
+        kind,
+        upgrades,
+        ask,
+        purposes=(),
+        newest=NEWEST_RECORD,
+    ):
         directory, zone_directory = Path(directory), Path(zone_directory)
         self._directory = directory
         key, operator = read_operator_key(zone_directory)
@@ -127,8 +141,6 @@ class Program:
             if known != (1, operator):
                 raise ProgramRefused("the zone has another operator than before")
             self.declaration.check_floors(self.store.floor)
-            for name, edition in self.declaration.editions.items():
-                self.store.raise_floor(name, *edition)
             self.revocations = Revocations(
                 self.identity.revoked,
                 self.identity.authority,
@@ -142,6 +154,28 @@ class Program:
             with suppress(RevocationsUnavailable):
                 if not self._has_standing():
                     raise ProgramRefused(_NO_STANDING)
+            # An old copy stays as it is, so nothing is written before this. Only its
+            # tables have the newest form by now.
+            self.witness = None
+            kept = body["records"]["kept"]
+            dates = {
+                "days": {name: rule["days"] for name, rule in kept.items()},
+                "clock": self.clock,
+                "calendar": Calendar(
+                    self.store,
+                    now=self.clock.milliseconds,
+                    sure=self.clock.confirmed,
+                ),
+            }
+            if "witness" in self._address:
+                self.witness = Witness(
+                    *(self.store, self._address["witness"]),
+                    newest=newest,
+                    home=directory,
+                    **dates,
+                )
+            for name, edition in self.declaration.editions.items():
+                self.store.raise_floor(name, *edition)
             self.keys = self.outbox = None
             if purposes:
                 self.outbox = Outbox(
@@ -150,6 +184,7 @@ class Program:
                     connect=partial(self.client, "recorder"),
                     now=self.clock.milliseconds,
                 )
+                self.outbox.named = note_change
                 self.keys = Keys(
                     self.store,
                     self.identity.secret,
@@ -175,6 +210,12 @@ class Program:
             self.advice.append(self.keys.warnings)
             self.jobs += [self._announce, self.keys.make_missing]
             self.tasks.append(self.outbox.deliver)
+        if self.witness is not None:
+            self.checks.append(self.witness.problem)
+            self.advice += [self.witness.warnings, self.witness.warn_of_one_disk]
+            self.tasks.append(self.witness.keep)
+        else:
+            self.jobs.append(Unwitnessed(self.store, **dates).forget)
         # A program that others rely on tells them about a revoked key. This returns
         # headers for the answer to the operator.
         self.tell_revocation = None
@@ -241,9 +282,11 @@ class Program:
             check=self._check_declaration,
         )
         await server.start(self._address["listen"], self._address["port"])
+        stopping = asyncio.create_task(stop.wait())
+        if self.witness is not None and not await self._begin(server, stopping):
+            return
         self.port = server.port
         _LOG.info("%s listens on port %d", self.ktp_id, self.port)
-        stopping = asyncio.create_task(stop.wait())
         running = [asyncio.create_task(task()) for task in self.tasks]
         try:
             await asyncio.wait(
@@ -260,6 +303,25 @@ class Program:
         for task in ended:
             task.result()
         self._remember()
+        if self.witness is not None:
+            await self.witness.end()
+
+    async def _begin(self, server, stopping):
+        """Take the witness, and return whether that came before the end. A copy that
+        cannot serve does not stop the program that does, so the server comes first."""
+        taking = asyncio.create_task(self.witness.begin())
+        try:
+            await asyncio.wait({stopping, taking}, return_when=asyncio.FIRST_COMPLETED)
+            if taking.done():
+                taking.result()
+                return True
+        except BaseException:
+            stopping.cancel()
+            await server.stop()
+            raise
+        taking.cancel()
+        await server.stop()
+        return False
 
     def client(self, kind, **more):
         """Return a client for another program that the zone declares."""
@@ -285,6 +347,7 @@ class Program:
             "event": "program_started",
             "version": SOFTWARE["service"],
             "declaration": self._declared(),
+            "witness": self.witness and self.witness.start,
         }
 
     def _declared(self):
@@ -296,6 +359,8 @@ class Program:
     def _announce(self):
         if self.clock.read().healthy:
             self.outbox.announce(self.start_event())
+            if self.witness is not None:
+                self.witness.announced()
 
     def _check_declaration(self, caller, headers):
         """Programs that follow different declarations must not work together."""
@@ -363,6 +428,7 @@ class Program:
                     "checked": self.clock.checked,
                 },
                 "revoked_certificates_list": self.revocations.floor[0],
+                "witness": self.witness and self.witness.shown(),
                 "problems": problems,
                 "warnings": warnings,
                 **self._key_info(),
