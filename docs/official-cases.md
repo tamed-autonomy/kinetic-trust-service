@@ -4,12 +4,16 @@ KTP v3.0.0 comes with
 [35 files of cases](https://github.com/nmcitra/ktp-rfc/tree/v3.0.0/specifications/conformance).
 Kinetic Trust Library [runs most of them](https://github.com/tamed-autonomy/kinetic-trust-library/blob/main/docs/traceability/ktp-v3-suite-inventory.md)
 against its own functions. This page is about the [server programs](server.md). It
-covers five files that say what a running server has to do with a request.
+covers six files that say what a running server has to do with a request, or with a
+breach.
 
 `tests/server/test_official_cases.py` starts a real Oracle, enforcement point and
-Flight Recorder, connects as an agent, and does what a case describes. The cases are
-the released files, byte for byte. Of their 175 cases, 92 are run this way. **This is not
-a claim of conformance**, and nobody outside this project has checked it.
+Flight Recorder, connects as an agent, and does what a case describes.
+`tests/server/test_official_repairs.py` does it for the repair of breaches. Such a repair
+takes days, so nearly all of its tests use the Oracle's own parts with a clock that the
+test sets, and not the running programs. The cases are the released files, byte for byte.
+Of their 221 cases, 130 are run in one of these ways. **This is not a claim of
+conformance**, and nobody outside this project has checked it.
 
 - Where a case gives numbers that cannot be made in a running zone, such as a trust of
   exactly 50, the test brings about the same situation with other numbers.
@@ -18,7 +22,7 @@ a claim of conformance**, and nobody outside this project has checked it.
   refused if nothing is wrong with its content, but then for another reason.
 - "Not run" means that no test sends it to the server. It says nothing about Library.
 
-The other 30 files are not run against the server. Most are about what it
+The other 29 files are not run against the server. Most are about what it
 [does not do](duties.md#what-the-server-programs-do), such as hand-backs,
 federation and sponsors. But `trust-proof-v3`, `readiness-lifecycle-v1` and
 `zone-boundary-v1` also say something about a running server. So far only Library runs
@@ -221,3 +225,80 @@ all of them. The RFC proposes more tests for Basic, but does not specify them ye
   No agent of this server can be trusted with so much.
 - `constraint-tighten`, `constraint-equal`, `constraint-relax`:
   The rules of this server cannot tighten the limits of a decision.
+
+## `breach-reconciliation-v1`
+
+The numbers of a case are those of its own zone. The tests compare how much a breach
+takes from the standing that an agent has here, and use the capacity and the number of
+breaches of a case where it gives them.
+
+### Run
+
+- `BR01-breach-no-record-readiness-refused`, `BR06-reissue-on-silence`, `BR39-ceiling-holds-before-the-record`, `BR11-post-breach-descendant-seeks-readiness`:
+  Without a repair, no agent of the lineage can act again, however much time passes.
+- `BR02-complete-record-permit-at-ceiling`, `BR07-anchored-record-silence-is-not-amendment`, `BR14-tier-cap-with-standing-untouched`, `BR15-pre-record-acts-offered-to-lift-ceiling`:
+  After a whole repair it can act below its new ceiling. No silence, no time and no older
+  act changes that ceiling.
+- `BR09-record-unanchored`:
+  A repair counts when the Flight Recorder has confirmed its record.
+- `BR05a-readiness-from-pre-breach-evidence`, `BR05b-readiness-fresh-after-record`:
+  Only a readiness test from after the repair counts.
+- `BR12-ended-actor-sponsor-and-terminator-anchor`:
+  Who answered for an agent that is gone repairs its breach. There are no sponsors here,
+  so the owner does that alone.
+- `BR13-repeat-breach-smaller-delta`:
+  The next breach costs at least as much as the one before, also if the rules ask for
+  less by then.
+- `BR40-zone-containment-is-not-an-entry`:
+  What the zone does to an agent is no breach of the agent.
+- `BR03-verifier-is-breaching-party`, `BR18-zone-affected-authority-absent-or-verifier-not-independent`:
+  Nobody verifies a repair in which they take part, and the authority of the zone is one
+  of the parties if a breach affected only the zone.
+- `BR04a-residual-harm-omitted`, `BR17-route-not-published-or-not-followed`:
+  Without an answer of everybody whom the breach affected, a repair counts only if the
+  verifier confirms that they were asked on the published way.
+- `BR36-record-without-acknowledgment-incomplete`:
+  Who answers for the agent has to acknowledge the breach.
+- `BR04b-residual-harm-unrepairable`, `BR35-affected-party-declares-unrepaired-raises-delta`, `BR35b-affected-party-declaration-never-lowers-delta`:
+  Harm that remains can only make a breach more expensive.
+- `BR16-affected-party-declines-after-route`, `BR19-affected-party-attends-later-and-amends`:
+  Who does not take part stops no repair, and can still come later.
+- `BR20-seek-and-not-attend`:
+  Who asks for a repair and does not come owes another breach. The operator enters it,
+  and until then the repair does not go on.
+- `BR37-affected-agent-terminator-declines`:
+  Who answers for an affected agent has to come, or their own lineage has a breach.
+- `BR22-stock-falls-only-on-record-index-falls-with-arrivals`, `BR27b-above-one-stock-falls-on-interval-records`:
+  Only repairs make the number of open breaches smaller, also those that prove no
+  capacity.
+- `BR27-crisis-landmark-stock-outruns-capacity`:
+  Where twice as many breaches come as the zone can repair, it is in a crisis.
+- `BR28-one-lineage-barrage-capped-in-arrival`:
+  One lineage cannot drive the whole zone with many breaches.
+- `BR29-declared-capacity-not-demonstrated-revised-down`, `BR34-record-within-repairer-interval-not-demonstrated-capacity`:
+  What the zone has shown counts, and not what it declares. Repairs of somebody who has
+  not rested show nothing.
+- `BR33-crossing-back-below-threshold-is-not-recovery`:
+  Fewer breaches alone end no tier.
+- `BR26-declared-criticality-invalid-against-measured-reproduction`:
+  If repairs cause more breaches than the declared criticality allows, nothing goes on.
+- `BR08-theater-delta-zero-on-hard-entry`, `BR23-repair-capacity-undeclared`, `BR41-profile-declares-zone-act-as-entry`:
+  No program starts with a breach that costs nothing, without a capacity, or with a class
+  of breaches that is an act of the zone.
+- `BR25-silent-veto-storm-arrival-unchanged`:
+  Refusals are no breaches, however many there are. This one runs against the server.
+
+### Not run
+
+- `BR10-anchor-verifies-signature-algorithm-retired`:
+  There is only one algorithm here, so none is retired.
+- `BR21-root-above-unreconciled-count-opens-bond`, `BR21b-zero-count-reconciliation-reopens-sponsorship`:
+  There are no sponsors.
+- `BR24-index-heard-inward-not-outward`:
+  A zone of this server is in no other zone.
+- `BR30-crisis-declared-by-governing-authority-alone`, `BR31-tier-touches-the-precondition`:
+  Nobody can declare an emergency or a contingency.
+- `BR32-mutual-aid-verifier-not-independent`:
+  There is no federation. Every verifier is checked in the same way.
+- `BR38-operator-without-power-to-stop-is-not-the-party`:
+  The declaration names an owner for every agent, and nobody who directs one for them.
