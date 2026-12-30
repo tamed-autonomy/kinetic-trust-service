@@ -286,7 +286,10 @@ class Reading(PublishedCase):
 
     def test_only_an_oracle_speaks_for_the_zone(self):
         for kind in ("pep", "recorder", "operator"):
-            self.publisher(self.zone.issue(kind, f"{kind}-1")).write()
+            signer = self.publisher(self.zone.issue(kind, f"{kind}-1"))
+            # Before that, the certificate does not count yet.
+            self.now = int(time.time() * 1000)
+            signer.write()
             with self.subTest(kind=kind):
                 self.refused(f"ktp-zone: {kind}:zone:test:{kind}-1 is no Oracle")
 
