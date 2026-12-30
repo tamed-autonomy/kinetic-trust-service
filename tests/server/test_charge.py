@@ -898,6 +898,30 @@ class Showing(ChargeCase):
         self.ask(ONE, "alone", changes=5)
         self.assertIsNone(self.charge.shown()["trouble"])
 
+    def test_a_standby_that_has_just_got_everything(self):
+        """What it said before that is about the time when it missed something."""
+        self.begin()
+        for well in (True, False):
+            with self.subTest(well=well):
+                self.ask(ONE, "alone", changes=5)
+                for _ in range(2):
+                    self.ask(TWO, changes=4, well=well)
+                self.ask(ONE, "together", changes=5)
+                self.assertIsNone(self.charge.shown()["trouble"])
+                self.assertEqual(self.charge.warnings(), [])
+                # But the operator has to wait until it has said that itself.
+                with self.assertRaises(Refusal):
+                    self.charge.give("oracle-2", "why", loses=False, by=OPERATOR)
+        # From now on, what it says counts, and also if it says nothing.
+        self.ask(TWO, "take", changes=5, well=False)
+        self.assertRegex(self.charge.shown()["trouble"], "a problem of its own")
+        self.ask(TWO, "take", changes=4)
+        self.assertRegex(self.charge.shown()["trouble"], "can be an old copy")
+        self.ask(ONE, "alone", changes=5)
+        self.ask(ONE, "together", changes=5)
+        self.steady = 30
+        self.assertRegex(self.charge.shown()["trouble"], "said nothing")
+
     def test_a_standby_that_is_not_complete(self):
         self.assertEqual(self.charge.warnings(), [])
         self.begin()

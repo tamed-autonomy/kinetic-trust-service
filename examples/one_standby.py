@@ -25,6 +25,7 @@ from one_report import (  # noqa: E402
 )
 
 SECOND = "oracle-2"
+READY = "has everything, and can take over"
 LONGEST_WAIT = 120
 
 
@@ -80,7 +81,7 @@ class Standby(Example):
             # Nobody is in charge before both of them have said something.
             say("The second Oracle starts, and gets everything that the first one has")
             await self.start_second()
-            await self.until_it_says(f"{SECOND} has everything", "oracle", "show")
+            await self.until_it_says(f"{SECOND} {READY}", "oracle", "show")
         await super().wait_for(kind)
 
     async def work(self):
@@ -109,7 +110,7 @@ class Standby(Example):
 
         say("The first Oracle comes back, and follows the other one now")
         await self.launch("oracle")
-        await self.until_it_says("oracle-1 has everything", "oracle", "show")
+        await self.until_it_says(f"oracle-1 {READY}", "oracle", "show")
         await self.until_it_says("It is in charge", "program", "status", "oracle")
 
         say("An auditor reads what the Flight Recorder kept")

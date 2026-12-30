@@ -116,6 +116,8 @@ class Charge:
         self._steady = steady
         self._lock = Lock()
         self._claims = {}
+        # What the standby said last before it had everything.
+        self._outdated = None
         self._why = None
         # How often the one in charge would have begun with less than it has named.
         self._refused = 0
@@ -205,7 +207,7 @@ class Charge:
         claim = self._claims.get(self._state.complete)
         if self._steady() - (claim.at if claim else self._began) >= _SILENCE:
             return f"it has said nothing for {_SILENCE} seconds"
-        if claim is None or (claim.well and claim.current):
+        if claim is None or claim is self._outdated or (claim.well and claim.current):
             return None
         if claim.current:
             return "it has a problem of its own"
@@ -408,6 +410,7 @@ class Charge:
             if always:
                 self._store_state(replace(state, number=state.number + 1))
             return
+        self._outdated = self._claims.get(complete)
         word = "incomplete" if complete is None else "complete"
         self._keep(
             replace(state, number=state.number + 1, complete=complete),

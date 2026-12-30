@@ -296,6 +296,8 @@ class Reading(PublishedCase):
     def test_files_of_two_oracles(self):
         self.publishing.write()
         second = self.zone.issue("oracle", "oracle-2")
+        # Before that, its certificate does not count yet.
+        self.now = int(time.time() * 1000)
         raw = sign_page(
             "keys.json", self.pages["keys.json"], second.signer(), at=self.now
         )
