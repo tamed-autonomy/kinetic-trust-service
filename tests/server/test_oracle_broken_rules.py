@@ -538,6 +538,18 @@ class Tiers(RuleCase):
         self.open(changed("margins/allow", 0.35))
         self.assertEqual(len(self.order_other()["amendment"]["cites"]), 2)
 
+    def test_a_higher_tier_names_what_led_to_the_lower_one(self):
+        self.enter_tier()
+        (first,) = self.look()
+        names = self.led_to(first["breach_id"])
+        self.change()
+        self.now += 30 * DAY
+        self.assertEqual(self.knowledge.account()["tier"], "reserve-gone")
+        names.append(self.enter())
+        self.tier("debt-growth")
+        _, second = self.open_rules()
+        self.assertEqual(self.led_to(second["breach_id"]), names)
+
     def test_a_tier_under_other_rules_breaks_those(self):
         """The old rules are not repaired yet. The other ones have let it get worse."""
         self.enter_tier()
@@ -1003,6 +1015,7 @@ class Amending(RuleCase):
         # These happened under the rules that are repaired, or even before those.
         self.enter(late=self.now - before)
         self.enter(late=DAY)
+        self.enter(late=DAY)
         self.assertEqual(self.open_rules(), [])
         self.enter()
         self.assertEqual(len(self.open_rules()), 1)
@@ -1192,8 +1205,8 @@ class Amending(RuleCase):
     def test_a_clock_that_was_ahead_during_the_repair_does_not_date_the_rules(self):
         """Without time servers, nobody else notices it."""
         right = self.now
-        for confirmed in (True, False):
-            with self.subTest(confirmed=confirmed):
+        for confirmed, again in ((True, False), (False, False), (False, True)):
+            with self.subTest(confirmed=confirmed, again=again):
                 self.setUp()
                 self.close(self.names[0])
                 self.now = right + 300 * DAY
@@ -1203,6 +1216,8 @@ class Amending(RuleCase):
                 if confirmed:
                     self.confirm()
                 self.now = right + 5000
+                if again:
+                    self.open(changed("margins/allow", 0.3))
                 self.confirm()
                 self.look()
                 self.check_dates()
