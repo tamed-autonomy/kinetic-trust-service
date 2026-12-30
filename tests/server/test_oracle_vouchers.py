@@ -1,13 +1,17 @@
 """How the Oracle keeps who stands behind an agent, and what they say later."""
 
 import copy
+import re
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import rfc8785
 
 from kinetic_trust_service.server.common.records import write_time
+from kinetic_trust_service.server.common.refusal import Refusal
 from kinetic_trust_service.server.common.rules import digest
+from kinetic_trust_service.server.common.sources import Roots, no_credit_reason
 from kinetic_trust_service.server.vouch.case import check_case
 
 from .oracle import AGENT, NOW, OPERATOR, OTHER, KnowledgeCase, registration
@@ -80,6 +84,9 @@ class VoucherCase(KnowledgeCase):
 
     def breaches(self):
         return self.knowledge.breaches.listed()
+
+    def states(self):
+        return [each["state"] for each in self.vouchers.listed()]
 
 
 def found_by(judge, signed):
@@ -189,7 +196,8 @@ class Entering(VoucherCase):
                 self.refused(400, text, self.vouchers.enter, other, by=OPERATOR)
                 false = found_by(judge, signed)
                 if false is not None:
-                    self.refused(400, text, self.vouchers.state, false, by=OPERATOR)
+                    text = "does not fit any more"
+                    self.refused(409, text, self.vouchers.state, false, by=OPERATOR)
 
     def test_what_was_signed_for_an_earlier_registration_does_not_count(self):
         """It could describe the agent as it is again since."""
@@ -221,6 +229,16 @@ class Entering(VoucherCase):
         change(AGENT, {"transaction_count": 9}, by=OPERATOR)
         # Nobody has signed for that.
         self.enter(attested(at=now))
+
+    def test_a_change_there_and_back_in_the_same_second_counts(self):
+        signed = attested()
+        for owner in ("team-others", "team-reports"):
+            self.now += 100
+            changes = {"metadata": {"owner": owner}}
+            self.knowledge.agents.change(AGENT, changes, by=OPERATOR)
+        self.refused(400, "since", self.vouchers.enter, signed, by=OPERATOR)
+        self.pass_time(1)
+        self.enter(attested(at=NOW + 1))
 
     def test_a_zone_can_take_no_chain_this_long(self):
         rules = copy.deepcopy(JUDGED)
@@ -373,12 +391,71 @@ class Replacing(VoucherCase):
         self.pass_time(10)
         self.enter(attested(name="attestation-2", at=NOW + 10))
         self.pass_time(10)
-        self.state(found(signed, "misattestation"))
-        states = [each["state"] for each in self.vouchers.listed()]
-        self.assertEqual(states, ["misattestation", "current"])
-        for kind in ("withdraw-without-cause", "withdraw-for-cause"):
-            ended = stated(signed, kind)
-            self.refused(409, "attestation-2", self.vouchers.state, ended, by=OPERATOR)
+        self.state(found(signed, "misattestation", at=NOW + 9))
+        self.assertEqual(self.states(), ["misattestation", "current"])
+        self.assertEqual(
+            self.known(), [("attestation-1", "finding"), ("attestation-2",)]
+        )
+
+    def test_the_order_of_entering_two_files_changes_nothing(self):
+        """Otherwise the operator could keep one back, and choose what counts."""
+        for kind, at, state in (
+            ("finding", NOW + 10, "misattestation"),
+            ("finding", NOW + 20, "misattestation"),
+            ("withdraw-for-cause", NOW + 9, "for_cause_pending"),
+            ("withdraw-for-cause", NOW + 20, "for_cause_pending"),
+        ):
+            for new_one_first in (True, False):
+                with self.subTest(kind=kind, at=at, new_one_first=new_one_first):
+                    self.setUp()
+                    signed = self.enter()
+                    new = attested(name="attestation-2", at=NOW + 10)
+                    self.pass_time(20)
+                    if kind == "finding":
+                        said = found(signed, "misattestation", at=at)
+                    else:
+                        said = stated(signed, kind, at=at)
+                    if new_one_first:
+                        self.enter(new)
+                        self.state(said)
+                        self.assertEqual(self.states(), [state, "overtaken"])
+                        contents = [record["content"] for record in self.records()]
+                        self.assertIn(
+                            {
+                                "event": "attestation_ended",
+                                "attestation_id": "attestation-2",
+                                "why": "overtaken",
+                            },
+                            contents,
+                        )
+                    else:
+                        self.state(said)
+                        text = "attestation-1"
+                        self.refused(409, text, self.vouchers.enter, new, by=OPERATOR)
+                    self.assertEqual(self.known(), [("attestation-1", kind)])
+                    self.assertEqual(
+                        len(self.breaches()), int(kind == "withdraw-for-cause")
+                    )
+
+    def test_what_is_said_about_one_ends_no_other_attestation(self):
+        signed = self.enter()
+        self.enter(attested(person=SECOND, name="attestation-2"))
+        self.register(agent_id=OTHER)
+        about = {**DRAFT["agent"], "agent_id": OTHER, **self.other_names()}
+        self.enter(attested({**DRAFT, "agent": about}, name="attestation-3"))
+        self.pass_time(20)
+        self.state(stated(signed, "withdraw-for-cause"))
+        self.assertEqual(self.states(), ["for_cause_pending", "current", "current"])
+        # Library hears of both, whoever has the last word.
+        self.assertEqual(
+            self.known(),
+            [("attestation-1", "withdraw-for-cause"), ("attestation-2",)],
+        )
+
+    def other_names(self):
+        with self.store.read() as db:
+            found = self.knowledge.agents.find(db, OTHER)
+        return {"lineage_id": found["lineage_id"], **found["metadata"]}
 
     def test_one_that_was_found_false_stays_that(self):
         signed = self.enter()
@@ -566,6 +643,21 @@ class Withdrawing(VoucherCase):
         self.now = END * 1000
         self.refused(400, "signature", self.vouchers.state, wrong, by=OPERATOR)
 
+    def test_a_declaration_that_does_not_fit_names_nobody(self):
+        """Whoever asks can be outside the zone, and has to sign something first."""
+        other = copy.deepcopy(JUDGED)
+        other["external_root"]["adjudicator"] = SECOND
+        without = {kid: ENTRIES[kid] for kid in ENTRIES if kid != KIDS[ATTESTOR]}
+        for entries, body in ((without, None), (ENTRIES, other)):
+            self.entries = entries
+            self.open(body)
+            with self.assertRaises(Refusal) as caught:
+                self.vouchers.state(self.claim, by=OPERATOR)
+            self.assertEqual(caught.exception.status, 409)
+            text = str(caught.exception.args)
+            for name in (ATTESTOR, SECOND, JUDGE, "key-"):
+                self.assertNotIn(name, text)
+
     def test_after_the_end_nobody_can_say_anything(self):
         """KTP-CORE 5.1: a finding comes before the declared end."""
         self.state(self.claim)
@@ -665,11 +757,86 @@ class Changing(VoucherCase):
 
     def test_a_change_saves_no_agent_from_a_cause(self):
         signed = self.enter()
+        self.pass_time(6)
         self.change(metadata={"name": "Somebody else"})
         self.pass_time(10)
         claim = stated(signed, "withdraw-for-cause")
         self.assertIsNotNone(self.state(claim))
         self.assertEqual(len(self.breaches()), 1)
+        self.pass_time(10)
+        self.state(found(signed, "rejected", claim))
+        self.assertEqual(self.breaches(), [])
+
+    def test_a_cause_from_after_the_change_is_none_of_theirs(self):
+        """They have signed for something else, and the breach would be somebody's who
+        has nothing to do with it."""
+        others = {"metadata": {"owner": "team-others"}, "lineage_id": "lineage-2"}
+        for replaced in (False, True):
+            for change in ("owner", "lineage"):
+                with self.subTest(replaced=replaced, change=change):
+                    self.setUp()
+                    signed = self.enter()
+                    if replaced:
+                        self.enter(attested(name="attestation-2"))
+                    self.pass_time(10)
+                    if change == "owner":
+                        self.change(metadata=others["metadata"])
+                    else:
+                        self.knowledge.agents.remove(AGENT, by=OPERATOR)
+                        self.register(
+                            metadata={
+                                name: DRAFT["agent"][name]
+                                for name in ("name", "purpose", "owner")
+                            },
+                            lineage_id="lineage-2",
+                        )
+                    self.pass_time(10)
+                    late = stated(signed, CAUSE_KIND, at=NOW + 20, happened_at=NOW + 10)
+                    self.refused(
+                        409, "had changed", self.vouchers.state, late, by=OPERATOR
+                    )
+                    self.assertEqual(self.breaches(), [])
+                    before = stated(
+                        signed, CAUSE_KIND, at=NOW + 20, happened_at=NOW + 9
+                    )
+                    self.state(before)
+                    (breach,) = self.breaches()
+                    self.assertEqual(breach["lineage_id"], "lineage-1")
+                    self.assertEqual(breach["terminator"], "team-reports")
+
+    def test_a_cause_from_before_belongs_to_who_answered_then(self):
+        self.pass_time(10)
+        self.change(metadata={"owner": "team-others"})
+        self.pass_time(10)
+        about = {**DRAFT["agent"], "owner": "team-others"}
+        signed = self.enter(attested({**DRAFT, "agent": about}, at=NOW + 20))
+        self.state(stated(signed, CAUSE_KIND, at=NOW + 20, happened_at=NOW + 5))
+        self.assertEqual(self.breaches()[0]["terminator"], "team-reports")
+
+    def test_the_judge_cannot_become_the_owner_and_judge(self):
+        signed = self.enter()
+        self.pass_time(10)
+        claim = stated(signed, CAUSE_KIND)
+        self.state(claim)
+        self.change(metadata={"owner": JUDGE.upper()})
+        self.pass_time(10)
+        for finding in (
+            found(signed, "rejected", claim),
+            found(signed, "misattestation"),
+        ):
+            text = "their own case"
+            self.refused(409, text, self.vouchers.state, finding, by=OPERATOR)
+        self.assertEqual(len(self.breaches()), 1)
+        self.change(metadata={"owner": "team-reports"})
+        self.state(found(signed, "rejected", claim))
+        self.assertEqual(self.breaches(), [])
+
+    def test_the_judge_can_decide_about_an_agent_that_was_removed(self):
+        signed = self.enter()
+        self.pass_time(10)
+        claim = stated(signed, CAUSE_KIND)
+        self.state(claim)
+        self.knowledge.agents.remove(AGENT, by=OPERATOR)
         self.pass_time(10)
         self.state(found(signed, "rejected", claim))
         self.assertEqual(self.breaches(), [])
@@ -867,6 +1034,78 @@ class Showing(VoucherCase):
         self.open()
         self.assertRegex(self.warned()[0], f"{JUDGE} has to decide .*attestation-1")
 
+    def test_without_a_key_or_with_another_judge_what_was_said_stays_visible(self):
+        """The status page itself wants the key of who attested something false gone."""
+        other = copy.deepcopy(JUDGED)
+        other["external_root"]["adjudicator"] = SECOND
+        without = {kid: ENTRIES[kid] for kid in ENTRIES if kid != KIDS[ATTESTOR]}
+        for said, state, text in (
+            ("cause", "for_cause_pending", f"{JUDGE} has to decide .*attestation-1"),
+            ("false", "misattestation", f"{JUDGE} has to decide .*attestation-1"),
+            ("sustained", "for_cause_sustained", None),
+            ("rejected", "for_cause_rejected", "attested something false"),
+            ("misattestation", "misattestation", "attested something false"),
+            ("both", "misattestation", "attested something false"),
+        ):
+            for change in ("key", "judge"):
+                with self.subTest(said=said, change=change):
+                    self.entries = ENTRIES
+                    self.setUp()
+                    signed = self.enter()
+                    self.pass_time(20)
+                    claim = stated(signed, "withdraw-for-cause")
+                    if said != "misattestation":
+                        self.state(claim)
+                    if said in ("both", "false"):
+                        self.state(found(signed, "misattestation"))
+                    if said == "both":
+                        self.state(found(signed, "sustained", claim))
+                    elif said not in ("cause", "false"):
+                        answered = None if said == "misattestation" else claim
+                        self.state(found(signed, said, answered))
+                    self.assertEqual(self.by_library(), state)
+                    self.assertEqual(self.states(), [state])
+                    self.entries = ENTRIES if change == "judge" else without
+                    self.open(other if change == "judge" else None)
+                    self.assertEqual(self.states(), [state])
+                    warned = self.warned()
+                    if text is not None:
+                        self.assertTrue(any(re.search(text, each) for each in warned))
+                    self.assertEqual(
+                        any("can withdraw it or judge" in each for each in warned),
+                        said in ("cause", "false"),
+                    )
+                    self.now = END * 1000
+                    expected = "unresolved_lapse" if said == "cause" else state
+                    self.assertEqual(self.states(), [expected])
+
+    def by_library(self):
+        """Return why nobody gives an agent credit, in the word of Library."""
+        with self.store.read() as db:
+            roots = self.vouchers.known(db, AGENT)
+        known = SimpleNamespace(roots=roots, agent={"generation": 3})
+        found = Roots.of(self.rules.policy, AGENT, known)
+        return no_credit_reason(found.select(evaluated_at=self.now // 1000))
+
+    def test_nobody_but_the_judge_of_an_attestation_is_named(self):
+        """The rules can name another one since."""
+        signed = self.enter()
+        self.pass_time(10)
+        name = self.state(stated(signed, "withdraw-for-cause"))
+        other = copy.deepcopy(JUDGED)
+        other["external_root"]["adjudicator"] = SECOND
+        self.open(other)
+        (shown,) = self.vouchers.listed()
+        self.assertEqual(shown["adjudicator"], JUDGE)
+        self.assertTrue(any(f"{JUDGE} has to decide" in e for e in self.warned()))
+        text = f"Only {JUDGE}"
+        self.refused(
+            409, text, self.knowledge.breaches.withdraw, name, "x", by=OPERATOR
+        )
+        draft = self.vouchers.draft(AGENT)
+        new = attested(draft, name="attestation-2", at=NOW + 10)
+        self.refused(409, f"First {JUDGE}", self.vouchers.enter, new, by=OPERATOR)
+
     def test_the_status_says_that_nobody_can_judge(self):
         self.entries = {kid: ENTRIES[kid] for kid in ENTRIES if kid != KIDS[JUDGE]}
         self.open()
@@ -994,6 +1233,39 @@ class Standing(VoucherCase):
         names = ["attestation-1", "attestation-2"]
         self.assertEqual(corrected["attestations"], names)
         self.assertEqual(self.at_breach(NOW + 25), lower)
+
+    def test_a_standing_can_have_more_digits_than_library_takes(self):
+        """Whoever signs chooses the numbers, and the operator needs the status page."""
+        before = self.base()
+        self.enter(attested(exposure={**EXPOSURE, "amount": 1e-60, "capacity": 1}))
+        self.assertEqual(self.base(), before)
+        found = [text for text in self.knowledge.warnings() if "no agent" in text]
+        self.assertRegex(found[0], "the highest standing is 12.7")
+
+    def test_who_spoke_before_a_breach_counts_by_a_clock_that_was_ahead(self):
+        """The date of what somebody said comes back to now as well."""
+        signed = self.enter(attested(exposure=HALF))
+        self.pass_time(10)
+        self.now += 50 * DAY * 1000
+        self.state(stated(signed, "withdraw-for-cause"))
+        self.now = (NOW + 20) * 1000
+        self.open()
+        self.pass_time(10)
+        lower = self.at_breach(NOW + 25)
+        self.assertGreater(self.at_breach(NOW + 15), lower)
+
+    def test_what_was_said_ahead_of_time_gives_no_credit_back(self):
+        """The clocks of the Oracle and of the judge can both be ahead."""
+        signed = self.enter(attested(exposure=HALF))
+        raised = self.base()
+        self.now += 50 * DAY * 1000
+        self.state(found(signed, "misattestation", at=NOW + 50 * DAY))
+        lower = self.base()
+        self.assertGreater(raised, lower)
+        self.now = (NOW + 20) * 1000
+        self.open()
+        self.assertEqual(self.base(), lower)
+        self.assertEqual(self.states(), ["misattestation"])
 
     def test_the_standing_follows_the_time(self):
         """Nobody has to change anything for an attestation to end."""

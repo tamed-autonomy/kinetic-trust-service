@@ -198,7 +198,8 @@ class Agents:
     @staticmethod
     def same_since(db, agent, of):
         """Return since when an agent has been registered without a break in which
-        ``of`` its registration was not what it is now."""
+        ``of`` its registration was not what it is now, and whether it was anything
+        else before."""
         query = """SELECT body, coalesce(since, registered_at) FROM agents
                    WHERE agent_id = ?"""
         raw, start = db.execute(query, (agent,)).fetchone()
@@ -210,9 +211,9 @@ class Agents:
         )
         for raw, first, until in before.fetchall():
             if until != start or of(read_object(raw.encode())) != now:
-                break
+                return start, True
             start = first
-        return start
+        return start, False
 
     @staticmethod
     def during(db, start, end):

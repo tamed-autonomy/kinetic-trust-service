@@ -356,8 +356,9 @@ class Knowledge:
         """Name the actions that no agent can do, however calm the zone is."""
         if not standings:
             return []
-        best = max(standings)
-        # Cut, because a rounded one could look sufficient.
+        # Cut, because a rounded one could look sufficient. Library takes no number with
+        # as many digits as an exact one can have.
+        best = max(standings).quantize(Decimal("0.001"), ROUND_DOWN)
         shown = best.quantize(Decimal("0.1"), ROUND_DOWN)
         tier = TIERS.index(classify_trust_tier(best))
         found = []

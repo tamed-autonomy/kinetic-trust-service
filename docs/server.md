@@ -629,7 +629,9 @@ counts only as long as the key that signed it stands in `people`, and lasts unti
 of the attestation at least. Who signs also signs the name of the judge. If you name
 another judge, everybody has to sign again. As long as an attestation does not count for
 one of these reasons, the Oracle takes no withdrawal and no decision about it either. The
-status page says so.
+status page says so. **So do not change the judge or a key while somebody has withdrawn
+for a cause.** That person cannot sign again before the first judge has decided, or before
+the attestation has ended.
 
 1. You write down for the person what they stand behind:
 
@@ -660,7 +662,9 @@ status page says so.
 
 If several people stand behind an agent, only the one with the most points counts, and they
 are never added up. A new attestation of the same person replaces their last one. It has
-to be signed after everything that they and the judge have said about the others.
+to be signed after everything that they and the judge have said about the others. If you
+enter such a statement later than the new attestation, it ends the new one too. So it does
+not matter in which order you enter them.
 
 If the lineage, the name, the purpose or the owner of the agent changes, or if you remove
 the agent, all of its attestations end, because these people have signed for something
@@ -676,7 +680,7 @@ The Oracle deletes an attestation, with all that was said about it, after the da
 and until the breach for a cause is repaired and its names are deleted. The Flight Recorder
 keeps its records of them for as long as any `system_event`.
 
-**How it ends.** Only the person can withdraw it, and nobody can stop them from it:
+**How it ends.** Only the person can withdraw it, and that needs no consent:
 
 ```bash
 ktp-vouch withdraw signed.json --key dana.key --out withdrawal.json --without-cause
@@ -689,7 +693,8 @@ ktp-vouch withdraw signed.json --key dana.key --out withdrawal.json \
 - **For a cause**, it ends at once. For KTP-REPAIR the cause is a breach of the agent, so
   the Oracle enters one, of the class `withdrawal-for-cause`. **As with
   [every breach](#breaches), that can stop the whole zone.** The person was harmed by it,
-  and takes part in the repair.
+  and takes part in the repair. A cause also counts if a newer attestation has replaced
+  this one, but not if it happened after the agent had changed.
 
 You cannot take that breach back with `ktp-admin breach withdraw`, because somebody else
 has signed it. Only the judge can find that there was no cause.
@@ -761,8 +766,9 @@ To stop one agent without stopping the zone, remove it or suspend its readiness 
 If you find out later that it was a breach, you can still enter it. It then belongs to
 the lineage that the agent had at the time of `--at`.
 
-`standing_at_breach` in the record is the standing at the time when you enter the
-breach, from the registration that held when it happened.
+`standing_at_breach` in the record is calculated when you enter the breach, from the
+registration that held when it happened, and from who stood behind the agent then. An
+attestation of then counts only if the declaration of now still has its key and its judge.
 
 `--affected` names somebody who was harmed. If that is an agent, use its KTP
 identifier: its owner at the time of `--at` then takes part in its place, whatever you
@@ -1504,6 +1510,8 @@ program stops, it takes no new request and gives the running ones ten seconds.
 - KTP-CORE lets a chain of several people and institutions stand behind an agent. Here it
   always has two members, the person and the institution. If
   `rules.external_root.hop_bound` is less than 2, nobody can stand behind an agent.
+- KTP-AUDIT has a type of record that is called `attestation`, for a transaction that went
+  well. What people outside the zone sign is a `system_event` here.
 - KTP-CORE does not say how somebody finds that an attestation is false if nobody has
   withdrawn it. Here such a decision names the attestation itself.
 - KTP-REPAIR keeps a reconciliation open to those whom the breach affected, and names no

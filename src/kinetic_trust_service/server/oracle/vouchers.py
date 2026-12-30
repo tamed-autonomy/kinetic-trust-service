@@ -19,6 +19,7 @@ from ..common.attestations import (
     check_attestation,
 )
 from ..common.documents import moment, read_object
+from ..common.people import alike
 from ..common.records import new_record, write_time
 from ..common.rules import digest
 from ..common.sources import Roots, no_credit_reason
@@ -60,6 +61,8 @@ VOUCHER_TABLES = (
 )
 
 _REPLACED, _CHANGED = "replaced", "agent_changed"
+# Something was said about an earlier one of the same person, after this one was signed.
+_OVERTAKEN = "overtaken"
 # KTP-REPAIR has this class for every zone.
 _CLASS = "withdrawal-for-cause"
 # How long before the end of an attestation the status says so.
@@ -89,6 +92,11 @@ class Voucher:
     @property
     def said(self):
         return self.root["statements"]
+
+    @property
+    def judge(self):
+        """Who can judge this one. The rules can name somebody else by now."""
+        return self.root["attestation"]["adjudicator"]
 
     def says(self, *kinds):
         """Tell whether there is a statement of one of these kinds."""
@@ -126,11 +134,6 @@ class Vouchers:
         self._kept = kept_days * 86_400
         agents.changed.append(self._agent_changed)
         breaches.withdrawing.append(self._check_withdrawal)
-
-    @property
-    def judge(self):
-        """Who decides whether something attested was false."""
-        return self._attestations.adjudicator
 
     def _second(self):
         return self._clock.milliseconds() // 1000
@@ -206,6 +209,21 @@ class Vouchers:
             return no_credit_reason(selection)
         return read_object(selection.selected.projection_bytes)["status"]
 
+    def _outcome(self, voucher):
+        """Return what became of one that somebody has judged or withdrawn for a cause.
+
+        This follows from what was said, and not from the keys and the judge that the
+        declaration has now.
+        """
+        findings = {s["finding"] for s in voucher.said if s["kind"] == FINDING}
+        if FALSE in findings:
+            return FALSE
+        if open_claim(voucher.said) is None:
+            return f"for_cause_{findings.pop()}"
+        if voucher.end <= self._second():
+            return "unresolved_lapse"
+        return "for_cause_pending"
+
     def draft(self, agent):
         """Return what somebody needs to stand behind an agent."""
         with self._store.read() as db:
@@ -235,8 +253,13 @@ class Vouchers:
         for name, value in _described(registered).items():
             if signed["agent"][name] != value:
                 raise bad(f"agent.{name}: here this is {value!r}")
-        since = self._agents.same_since(db, registered["agent_id"], _described)
-        if signed["start_time"] < since // 1000:
+        since, was_other = self._agents.same_since(
+            db, registered["agent_id"], _described
+        )
+        # A signature has whole seconds, and nobody knows what came first in one. That
+        # matters only if the agent was something else before.
+        since = -(-since // 1000) if was_other else since // 1000
+        if signed["start_time"] < since:
             raise bad(
                 "start_time: the agent was removed or has changed since this was "
                 "signed. They have to sign another one"
@@ -319,7 +342,7 @@ class Vouchers:
             if open_claim(old.said) is not None:
                 raise conflict(
                     f"{new.person} has withdrawn {old.name} for a cause. First "
-                    f"{self.judge} has to decide about that"
+                    f"{old.judge} has to decide about that"
                 )
         # Otherwise somebody could keep one from before, and enter it after that.
         if old.start > new.start:
@@ -337,6 +360,30 @@ class Vouchers:
             (why, self._clock.milliseconds(), name),
         )
 
+    def _end_alone(self, db, voucher, why):
+        """End one that nothing takes the place of, and record that."""
+        self._end(db, voucher.name, why)
+        self._record(
+            db,
+            voucher.agent,
+            event="attestation_ended",
+            attestation_id=voucher.name,
+            why=why,
+        )
+
+    def _overtake(self, db, voucher, signed):
+        """End a newer one that nobody could enter after this statement.
+
+        So it does not matter which of the two files comes first, and nobody can keep one
+        back. ``_check_renewal`` says the same about the other order.
+        """
+        which = """WHERE agent_id = ? AND person = ? AND attestation_id != ?
+                       AND over IS NULL AND end_time > ?"""
+        asked = voucher.agent, voucher.person, voucher.name, self._second()
+        for newer in self._read(db, which, *asked):
+            if signed["kind"] == FOR_CAUSE or newer.start <= signed["signed_at"]:
+                self._end_alone(db, newer, _OVERTAKEN)
+
     def _agent_changed(self, db, agent):
         """End what somebody signed for an agent that is not what they know."""
         registered = self._agents.find(db, agent)
@@ -344,14 +391,7 @@ class Vouchers:
         which = "WHERE agent_id = ? AND over IS NULL AND end_time > ? ORDER BY number"
         for voucher in self._read(db, which, agent, self._second()):
             if voucher.root["attestation"]["agent"] != now:
-                self._end(db, voucher.name, _CHANGED)
-                self._record(
-                    db,
-                    agent,
-                    event="attestation_ended",
-                    attestation_id=voucher.name,
-                    why=_CHANGED,
-                )
+                self._end_alone(db, voucher, _CHANGED)
 
     def state(self, signed, *, by):
         """Take a withdrawal or a finding. Return the name of the breach that a cause
@@ -360,6 +400,12 @@ class Vouchers:
             voucher = self._find(db, signed.get("attestation_id"))
             # Before this says anything about the attestation. Whoever asks can be
             # outside the zone.
+            _, instrument = self._attestations.read(voucher.agent, voucher.root)
+            if instrument is None:
+                raise conflict(
+                    "The declaration does not fit any more to who signed this "
+                    "attestation, so nothing can be said about it now"
+                )
             with checked():
                 self._attestations.check(
                     voucher.agent, voucher.root["attestation"], [*voucher.said, signed]
@@ -368,10 +414,13 @@ class Vouchers:
             kind, breach = signed["kind"], None
             self._check_open(db, voucher, kind)
             _check_turn(voucher.said, signed)
+            self._overtake(db, voucher, signed)
             if kind == FOR_CAUSE:
                 breach = self._enter_breach(db, voucher, signed, by=by)
-            elif kind == FINDING and signed["finding"] != "sustained":
-                self._take_back(db, signed, by=by)
+            elif kind == FINDING:
+                self._check_owner(db, voucher)
+                if signed["finding"] != "sustained":
+                    self._take_back(db, signed, by=by)
             name = digest(signed)
             db.execute(
                 """INSERT INTO attestation_statements
@@ -397,12 +446,12 @@ class Vouchers:
 
     def _check_open(self, db, voucher, kind):
         """KTP-CORE 5.1: the judge can find something false until the declared end, also
-        if there is a newer one."""
+        if there is a newer one. A cause is a breach of the agent in any case."""
         if voucher.end <= self._second():
             raise conflict(
                 "This attestation has ended, and KTP takes nothing about it any more"
             )
-        if voucher.over == _REPLACED and kind != FINDING:
+        if voucher.over == _REPLACED and kind == WITHOUT_CAUSE:
             newer = self._read(
                 db,
                 """WHERE agent_id = ? AND person = ? ORDER BY number DESC LIMIT 1""",
@@ -410,12 +459,32 @@ class Vouchers:
             )
             raise conflict(f"{newer[0].name} has replaced this one")
 
+    def _check_owner(self, db, voucher):
+        """KTP-CORE 5.1: the judge is not the agent, and its owner speaks for it. The
+        owner can have changed since somebody signed the name of the judge."""
+        registered = self._agents.find(db, voucher.agent)
+        owner = registered and registered["metadata"]["owner"]
+        if owner is not None and alike(owner) == alike(voucher.judge):
+            raise conflict(
+                f"{owner} answers for the agent now, and nobody judges their own case"
+            )
+
     def _enter_breach(self, db, voucher, signed, *, by):
         """KTP-REPAIR: the agent has committed it by what gave the cause."""
         at, person = signed["happened_at"] * 1000, voucher.person
+        agent = self._agents.find_then(db, voucher.agent, at)
+        if (
+            signed["happened_at"] >= voucher.start
+            and _described(agent) != voucher.root["attestation"]["agent"]
+        ):
+            # The breach would be that of a lineage and an owner that they do not know.
+            raise conflict(
+                "happened_at: the agent had changed by then, and this attestation had "
+                "ended with that"
+            )
         return self._breaches.add(
             db,
-            self._agents.find_then(db, voucher.agent, at),
+            agent,
             entry_class=_CLASS,
             breached_at=at,
             entered_at=self._clock.milliseconds(),
@@ -434,10 +503,12 @@ class Vouchers:
 
     def _check_withdrawal(self, db, breach):
         """Refuse that the operator takes back what somebody else has signed."""
-        query = "SELECT 1 FROM attestation_statements WHERE breach_id = ?"
-        if db.execute(query, (breach,)).fetchone() is not None:
+        query = "SELECT attestation_id FROM attestation_statements WHERE breach_id = ?"
+        found = db.execute(query, (breach,)).fetchone()
+        if found is not None:
+            judge = self._find(db, *found).judge
             raise conflict(
-                f"Somebody has signed that there was a cause. Only {self.judge} can "
+                f"Somebody has signed that there was a cause. Only {judge} can "
                 "find that there was none, before the attestation ends. Otherwise this "
                 "needs its repair"
             )
@@ -529,7 +600,7 @@ class Vouchers:
                 "attestation_id": voucher.name,
                 "agent_id": voucher.agent,
                 "person": voucher.person,
-                "adjudicator": voucher.root["attestation"]["adjudicator"],
+                "adjudicator": voucher.judge,
                 "institution": voucher.root["attestation"]["institution"],
                 "exposure": voucher.root["attestation"]["exposure"],
                 "start_time": write_time(voucher.start * 1000),
@@ -541,9 +612,9 @@ class Vouchers:
 
     def _shown(self, voucher):
         """Return why it is over. What the judge has to say about it comes first."""
-        if voucher.over is None or voucher.says(*_JUDGED):
-            return self._state(voucher)
-        return voucher.over
+        if voucher.says(*_JUDGED):
+            return self._outcome(voucher)
+        return voucher.over or self._state(voucher)
 
     def warnings(self):
         """Say what somebody has to do about the attestations."""
@@ -552,21 +623,20 @@ class Vouchers:
             living = self._read(db, "WHERE end_time > ? ORDER BY number", now)
         if living and not self._attestations.can_judge(at=now):
             found.append(
-                f"no key of {self.judge} in people counts now, so nobody can judge "
-                "whether something attested was false"
+                f"no key of {self._attestations.adjudicator} in people counts now, so "
+                "nobody can judge whether something attested was false"
             )
         for voucher in living:
             if open_claim(voucher.said) is not None:
                 found.append(
-                    f"{self.judge} has to decide until {moment(voucher.end)} whether "
+                    f"{voucher.judge} has to decide until {moment(voucher.end)} whether "
                     f"{voucher.person} had a cause to withdraw {voucher.name}"
                 )
             state = self._state(voucher)
             if voucher.over is None and state in _CREDIT:
                 last = ends.get(voucher.agent, voucher)
                 ends[voucher.agent] = max(last, voucher, key=lambda each: each.end)
-            elif (text := self._warning(voucher, state)) is not None:
-                found.append(text)
+            found += self._warned(voucher, state)
         for voucher in ends.values():
             if voucher.end <= now + _SOON:
                 found.append(
@@ -575,21 +645,23 @@ class Vouchers:
                 )
         return found
 
-    def _warning(self, voucher, state):
-        name, person = voucher.name, voucher.person
-        if state in (FALSE, "for_cause_rejected"):
-            return (
+    def _warned(self, voucher, state):
+        """``state`` is what Library makes of it with the keys and the judge of now."""
+        name, person, found = voucher.name, voucher.person, []
+        if self._shown(voucher) in (FALSE, "for_cause_rejected"):
+            found.append(
                 f"{person} attested something false ({name}). KTP lowers the standing "
                 "of who does that, and people have none in this zone. Without their "
                 "keys in people, nothing that they signed counts"
             )
-        if state == "unverifiable" and voucher.over is None:
-            return (
+        waits = voucher.over is None and not voucher.says(FINDING)
+        if state == "unverifiable" and (waits or open_claim(voucher.said) is not None):
+            found.append(
                 f"{name} does not count, because people or rules.external_root in the "
                 "declaration do not fit any more to who signed it. As long as that is "
                 "so, nobody can withdraw it or judge it"
             )
-        return None
+        return found
 
 
 def _check_turn(said, signed):

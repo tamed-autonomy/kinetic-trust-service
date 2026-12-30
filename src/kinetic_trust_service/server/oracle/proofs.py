@@ -21,7 +21,7 @@ from ..common.keys import KeyRefused
 from ..common.proof_check import PROOF, SIGNED_WITH
 from ..common.records import new_record, write_time
 from ..common.refusal import Refusal
-from ..common.rules import ALGORITHM
+from ..common.rules import ALGORITHM, digest
 from ..common.sources import Roots, claims_of, digest_of, root_ends, root_outcomes
 from .entries import bad, unknown, unknown_agent
 from .registry import Registry
@@ -66,11 +66,17 @@ def _rests_on(measured):
         # Library did not come that far.
         return {"evidence": evidence}
     outcomes = root_outcomes(measured.standing.roots)
+    known = zip(evidence["roots"], measured.evidence.roots, outcomes, strict=True)
     return {
         "evidence": evidence,
         "attestations": [
-            {"digest": digest, **outcome}
-            for digest, outcome in zip(evidence["roots"], outcomes, strict=True)
+            {
+                "digest": whole,
+                # Without the statements. Library decides between equal ones by this.
+                "attestation_digest": digest(root["attestation"]),
+                **outcome,
+            }
+            for whole, root, outcome in known
         ],
     }
 

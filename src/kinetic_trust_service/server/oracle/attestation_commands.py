@@ -24,6 +24,7 @@ _STATES = {
     "unverifiable": "the declaration does not fit any more to who signed it",
     "replaced": "a newer one has replaced it",
     "agent_changed": "the agent is not the same any more",
+    "overtaken": "something was said about an earlier one after this was signed",
 }
 # These can still become something else.
 _LIVING = {"current", "non_renewable", "for_cause_pending", "unverifiable"}

@@ -392,9 +392,11 @@ class Roots:
             deployment_digest=digest_of(policy.deployment, policy.algorithm),
         )
 
-    def verify(self, evidence, **scope):
+    def verify(self, evidence, *, evaluated_at, **scope):
         found = self._found[evidence]
-        if found is None:
+        # Library leaves out what is said later than now. Somebody has said it all the
+        # same, with a clock that was ahead, and it gives no credit back.
+        if found is None or any(e.event_time > evaluated_at for e in found.events):
             raise RootVerificationFailure("unverifiable")
         return found
 

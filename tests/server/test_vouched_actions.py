@@ -3,6 +3,7 @@
 import unittest
 
 from kinetic_trust_service.server.common.refusal import Refusal
+from kinetic_trust_service.server.common.rules import digest
 
 from .enforcing import EVIDENCE, FACTS, EnforcingCase
 from .oracle import AGENT, OPERATOR
@@ -75,6 +76,13 @@ class Acting(VouchedCase):
         self.assertEqual(
             [each["digest"] for each in found["attestations"]],
             found["evidence"]["roots"],
+        )
+        # Library decides between equal ones by this.
+        with self.store.read() as db:
+            roots = self.knowledge.vouchers.known(db, AGENT)
+        self.assertEqual(
+            [each["attestation_digest"] for each in found["attestations"]],
+            [digest(root["attestation"]) for root in roots],
         )
         return [
             (each["outcome"], each["score"], each["selected"])

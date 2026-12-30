@@ -20,8 +20,14 @@ _KEYS = {"EdDSA": ("OKP", "Ed25519", ("x",)), "ES256": ("EC", "P-256", ("x", "y"
 
 
 def alike(name):
-    """Return the same text for names that somebody could take for each other."""
-    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", name).casefold())
+    """Return the same text for names that somebody could take for each other.
+
+    Letters of other alphabets can look the same as well, and stay different here.
+    """
+    text = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", name).casefold())
+    # Nobody sees these.
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    return " ".join(text.split()).removeprefix("person:")
 
 
 @dataclass(frozen=True)

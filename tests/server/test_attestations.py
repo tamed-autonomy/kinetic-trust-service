@@ -5,6 +5,7 @@ import unittest
 
 from kinetic_trust_service.server.common.forms import DeclarationRefused
 from kinetic_trust_service.server.common.jws import check_over, sign_over
+from kinetic_trust_service.server.common.people import alike
 from kinetic_trust_service.server.common.rules import digest
 from kinetic_trust_service.server.common.attestations import (
     ATTESTATION,
@@ -201,7 +202,8 @@ class Attestations(unittest.TestCase):
         right = attested()
         for judge in (
             *(ATTESTOR, "team-reports", "Team-Reports", "person:DANA"),
-            "\uff50erson:dana",
+            *("\uff50erson:dana", "dana", "Dana", "person:da\u200bna"),
+            "team-reports\u200e",
         ):
             with (
                 self.subTest(judge),
@@ -209,6 +211,14 @@ class Attestations(unittest.TestCase):
             ):
                 attested({**DRAFT, "adjudicator": judge})
             self.refused("own case", {**right, "adjudicator": judge})
+
+    def test_names_that_somebody_could_take_for_each_other(self):
+        for name in ("Review  Board", "review\u00a0board", "Review\u200b Board\u200e"):
+            with self.subTest(name):
+                self.assertEqual(alike(name), alike("Review Board"))
+        for name in ("ReviewBoard", "The Review Board", "Revi\u0435w Board"):
+            with self.subTest(name):
+                self.assertNotEqual(alike(name), alike("Review Board"))
 
 
 class Statements(unittest.TestCase):
