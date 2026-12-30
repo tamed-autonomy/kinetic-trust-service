@@ -9,6 +9,7 @@ from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.common.rules import digest
 from kinetic_trust_service.server.oracle.account import Account
 from kinetic_trust_service.server.oracle.breaches import Breaches
+from kinetic_trust_service.server.oracle.broken_rules import BrokenRules
 
 from .oracle import AGENT, NOW, OPERATOR, OTHER, registration
 from .repairing import (
@@ -82,7 +83,7 @@ class RepairCase(BreachCase):
 class FromBefore(BreachCase):
     """A database with a breach from before there were repairs."""
 
-    UPGRADES = BreachCase.UPGRADES[:-2]
+    UPGRADES = BreachCase.UPGRADES[:-3]
 
     def know(self, put):
         if self.UPGRADES is not FromBefore.UPGRADES:
@@ -91,6 +92,7 @@ class FromBefore(BreachCase):
         with (
             patch.object(Account, "_keep_profile"),
             patch.object(Breaches, "_keep_shares"),
+            patch.object(BrokenRules, "_keep_definition"),
         ):
             return super().know(put)
 

@@ -107,8 +107,11 @@ class Storing(WrongClockCase):
         self.assertEqual((found["open"], found["stopped"]), (1, False))
         self.assertTrue(self.repair().reentry_eligible)
         self.assertFalse(self.repair(OTHER).reentry_eligible)
-        record = self.records()[-1]["content"]
-        self.assertEqual(record["event"], "times_corrected")
+        (record,) = (
+            record["content"]
+            for record in self.records()
+            if record["content"]["event"] == "times_corrected"
+        )
         self.assertEqual(len(record["breaches"]), 2)
         # Once is enough.
         self.work()

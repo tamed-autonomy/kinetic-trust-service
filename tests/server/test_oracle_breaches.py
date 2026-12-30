@@ -437,6 +437,7 @@ class Entering(BreachCase):
                 "breached_at": write_time(self.now),
                 "entered_at": write_time(self.now),
                 "anchor": None,
+                "rule": None,
                 "terminator": "team-reports",
                 "affected": ["zone:test"],
                 "parties": {"zone:test": ["zone:test"]},

@@ -469,6 +469,46 @@ class Amending(RuleCase):
         self.enter()
         self.assertEqual(len(self.open_rules()), 1)
 
+    def test_who_goes_back_to_the_broken_rules_has_changed_nothing(self):
+        self.amend()
+        self.now += 5000
+        self.open(changed("margins/allow", 0.35))
+        self.assertEqual(self.open_rules(), [])
+        self.now += 5000
+        self.open()
+        self.assertEqual(len(self.open_rules()), 1)
+
+    def test_a_repair_that_is_gone_carries_no_amendment(self):
+        self.ready()
+        self.speak(self.order_other())
+        self.knowledge.breaches.withdraw(self.names[0], "A mistake", by=OPERATOR)
+        self.refused(409, "does not accept", self.verify)
+
+    def test_a_wrong_clock_does_not_date_the_rules(self):
+        """A date in the future would make every breach one from before the change."""
+        self.close(self.names[0])
+        right = self.now
+        self.clock.distrust()
+        self.now += 900 * DAY
+        self.open(changed("margins/allow", 0.3))
+        self.now = right + 5000
+        self.clock.trust()
+        self.speak(self.order_other())
+        self.verify()
+        self.confirm()
+        self.now += 5000
+        self.recur()
+        self.assertEqual(len(self.open_rules()), 1)
+
+    def test_a_change_counts_only_with_its_record(self):
+        self.confirm()
+        self.recur(entry_class=AWAY)
+        broken = self.fail_to_record().broken
+        with self.assertRaises(OSError):
+            broken.look()
+        self.assertEqual(len(self.repairs.listed()), 7)
+        self.assertEqual(len(self.open_rules()), 2)
+
     def test_the_repair_stays_open_to_everybody_it_bound(self):
         order = self.amend()
         before = self.evidence().ledger

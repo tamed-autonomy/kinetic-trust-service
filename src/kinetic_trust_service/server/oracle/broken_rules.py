@@ -111,11 +111,12 @@ class BrokenRules:
         query = "SELECT since FROM definitions ORDER BY number DESC LIMIT 1"
         return db.execute(query).fetchone()[0]
 
-    def _breaches(self, db, pattern, *, at, until=None):
+    def _breaches(self, db, pattern, *, at, changed=None):
         """Return the name of each breach that belongs to a pattern at a moment.
 
         One that happened before the last amendment does not, unless the zone went back
-        to the rules from before it. With ``until`` this leaves out all later ones.
+        to the rules from before it. With ``changed``, the moment from which other rules
+        counted, this leaves out what happened and was entered later.
         """
         rows = db.execute(
             """SELECT breach_id FROM agent_breaches
@@ -126,14 +127,16 @@ class BrokenRules:
                        WHERE json_extract(rule, '$.pattern') = :pattern
                            AND json_extract(rule, '$.definition') <> :definition
                            AND reconciled.anchor IS NOT NULL), 0)
-                   AND breached_at < coalesce(:until, breached_at + 1)
+                   AND (:changed IS NULL OR breached_at < :changed
+                       OR entered_at <= :at)
                ORDER BY number""",
             {
                 "start": self._start(at),
                 "pattern": pattern,
                 "tier": TIER,
                 "definition": self._rules.definition,
-                "until": until,
+                "changed": changed,
+                "at": at,
             },
         )
         return [name for (name,) in rows]
@@ -220,9 +223,10 @@ class BrokenRules:
         return name
 
     def _led_to(self, db, breach):
-        """Return the breaches that led to one of the rules, until those changed."""
+        """Return the breaches that led to one of the rules, and all others until these
+        changed. That moment can be a few seconds early, if the clock was not sure."""
         entered_at, pattern = read_time(breach["entered_at"]), breach["rule"]["pattern"]
-        return self._breaches(db, pattern, at=entered_at, until=self.since(db))
+        return self._breaches(db, pattern, at=entered_at, changed=self.since(db))
 
     @staticmethod
     def _repairs_of(db, names):
