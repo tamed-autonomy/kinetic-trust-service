@@ -11,8 +11,9 @@ from functools import partial
 from ..common.client import Link
 from ..common.daily import DAILY_TABLES, Daily
 from ..common.geometry import GEOMETRY
-from ..common.program import SIGNING_TABLES, Program
+from ..common.program import SIGNING_FORGET, SIGNING_TABLES, Program
 from ..common.refusal import Refusal
+from ..common.restored import RESTORED_TABLES
 from ..common.start import start
 from ..common.web import Response, Route, json_response
 from ..common.witness import WITNESS_TABLES
@@ -22,7 +23,7 @@ from .gate import ENFORCEMENT_TABLES, Gate
 from .observing import OBSERVING_TABLES, Observing
 from .questions import QUESTION_TABLES, Questions
 
-__all__ = ["UPGRADES", "Enforcer", "main"]
+__all__ = ["FORGET", "UPGRADES", "Enforcer", "main"]
 
 UPGRADES = (
     *SIGNING_TABLES,
@@ -32,6 +33,16 @@ UPGRADES = (
     DAILY_TABLES,
     QUESTION_TABLES,
     WITNESS_TABLES,
+    RESTORED_TABLES,
+)
+
+# What must not count in a restored enforcement point. Its requests need a new replay
+# domain, and the answers to its questions belong to the former one. The names that led
+# from one question to the next stay, because they still show what was done.
+FORGET = (
+    *SIGNING_FORGET,
+    "DELETE FROM answers",
+    "DELETE FROM questions",
 )
 
 _READERS = frozenset({"operator", "auditor"})

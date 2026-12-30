@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import Path
 
@@ -32,11 +32,15 @@ from .store import Store, StoreRefused
 
 __all__ = [
     "NEWEST_RECORD",
+    "ROUTINE_TYPES",
     "WITNESS_TABLES",
     "Unwitnessed",
     "Witness",
     "WitnessRefused",
+    "describe_change",
+    "name_change",
     "note_change",
+    "read_since",
 ]
 
 _LOG = logging.getLogger("kinetic_trust_service.server")
@@ -92,7 +96,7 @@ _steady = time.monotonic
 
 # These take nothing away, or a program makes them again by itself. All others are named,
 # also those that nobody has thought of here.
-_ROUTINE_TYPES = frozenset(
+ROUTINE_TYPES = frozenset(
     {
         "authorization_decision",
         "trust_score_change",
@@ -103,19 +107,23 @@ _ROUTINE_TYPES = frozenset(
 _ROUTINE_EVENTS = frozenset(
     {
         "act_attested",
+        "chain_gap",
         "action_refused",
         "chain_read",
         "chain_shortened",
         "contents_deleted",
+        "copy_made",
         # Nobody can enter it again. At midnight it is over.
         "daily_limit_reached",
         "date_confirmed",
         "execution_observed",
         "key_created",
+        "key_handed_over",
         "program_started",
         "receipt_unknown",
         "records_searched",
         "requests_not_recorded",
+        "restore_confirmed",
         "stop_unconfirmed",
         "supervision_unused",
         "tier_changed",
@@ -142,7 +150,7 @@ def _is_routine(record):
     if kind == "tier_transition":
         # The next measurement finds each of them again, but this one lasts longer.
         return content["transition"]["to_tier"] != "hibernation"
-    return kind in _ROUTINE_TYPES or content.get("event") in _ROUTINE_EVENTS
+    return kind in ROUTINE_TYPES or content.get("event") in _ROUTINE_EVENTS
 
 
 def disk_of(path):
@@ -184,7 +192,7 @@ def _can_repeat(said):
     return True
 
 
-def _line(number, record):
+def name_change(number, record):
     """Return what the witness has to know of a record, or None."""
     if _is_routine(record):
         return None
@@ -207,7 +215,7 @@ def _line(number, record):
 def note_change(db, number, record):
     """Note what a witness has to name, in the transaction ``db`` that records it. This
     also counts while the witness is not declared for some time."""
-    if (line := _line(number, record)) is not None:
+    if (line := name_change(number, record)) is not None:
         db.execute(
             "INSERT INTO unnamed SELECT ?, ? WHERE EXISTS (SELECT 1 FROM witness)",
             (number, rfc8785.dumps(line).decode()),
@@ -279,7 +287,7 @@ def _count(number, what):
     return f"{number} {what} is" if number == 1 else f"{number} {what}s are"
 
 
-def _describe(line):
+def describe_change(line):
     """Return a change in one line."""
     words = [line["at"], line["event"], line["agent_id"]]
     if line["content"] is None:
@@ -287,7 +295,9 @@ def _describe(line):
     else:
         more = {name: line[name] for name in _SAID[:-1] if line[name] is not None}
         more |= {k: v for k, v in line["content"].items() if k != "event"}
-        text = json.dumps(more) if more else ""
+        # A long text must not hide a short word that decides.
+        more = sorted(more.items(), key=lambda member: len(json.dumps(member[1])))
+        text = json.dumps(dict(more)) if more else ""
         is_long = len(text) > _SHOWN_CONTENT
         words.append(text[:_SHOWN_CONTENT] + " …" * is_long)
     return "  ".join(["", *filter(None, words), f"({line['record_id']})"])
@@ -295,7 +305,7 @@ def _describe(line):
 
 def _list(lines, *, more=False):
     """Return the lines that name some changes. ``more`` says that there can be others."""
-    found = [_describe(line) for line in lines[:_SHOWN]]
+    found = [describe_change(line) for line in lines[:_SHOWN]]
     if len(lines) > _SHOWN:
         found.append(f"  and {len(lines) - _SHOWN} more in {_CHANGES}")
     if more:
@@ -376,12 +386,33 @@ def _read_file(place, name, owner, *numbers, brief=False):
     )
 
 
+def _read_floors(db):
+    rows = db.execute("SELECT name, value, digest FROM floors")
+    return {name: [value, digest] for name, value, digest in rows}
+
+
+def _are_floors(found):
+    return type(found) is dict and all(
+        type(each) is list and list(map(type, each)) == [int, str]
+        for each in found.values()
+    )
+
+
+def _without_time(floors):
+    """The time goes on always. That alone is no reason to write."""
+    return {k: v for k, v in floors.items() if k not in ("clock", "retention")}
+
+
 def _read_head(place, owner):
     """Return how far a witness has come, or None."""
-    found = _read_file(place, _NEWEST, owner, "number", "named")
-    if found is not None and not _is_id(found.get("run")):
+    head = _read_file(place, _NEWEST, owner, "number", "named")
+    if head is None:
+        return None
+    # The first version did not write any. The next change adds them.
+    head.setdefault("floors", {})
+    if not (_is_id(head.get("run")) and _are_floors(head["floors"])):
         raise WitnessRefused(f"{place / _NEWEST}: this file is damaged")
-    return found
+    return head
 
 
 def _read_count(place, owner):
@@ -430,6 +461,61 @@ def _read_both(place, owner):
     return head, changes
 
 
+@dataclass(frozen=True)
+class Since:
+    """What a witness knows and an old copy does not: how many records are ``lost``, which
+    changes are ``missing``, whether the witness has ``forgotten`` older ones that could
+    be missing, too, and the ``floors`` below which nothing counts any more. With
+    ``at_most``, fewer records can be lost."""
+
+    lost: int
+    missing: list
+    forgotten: bool
+    floors: dict
+    at_most: bool = False
+
+
+def _look_since(head, changes, number, own=()):
+    """Compare the files with a database that has told them the numbers up to ``number``.
+
+    ``own`` has changes that it could not name yet. If the place was gone when a copy was
+    made, the files can name them by now.
+    """
+    there = {line["record_id"] for line in own}
+    missing = [
+        line
+        for line in changes.lines
+        if line["number"] > number and line["record_id"] not in there
+    ]
+    lost = max(0, max(head["number"] if head else 0, changes.last) - number)
+    floors = head["floors"] if head else {}
+    return Since(lost, missing, changes.dropped > number, floors)
+
+
+def read_since(place, *, name, owner, number, newest, own=()):
+    """Compare the witness of a database with a copy of that. ``name``, ``number`` and
+    ``own`` are what the copy knows of its witness, as in ``_look_since``, and ``newest``
+    is the number of its newest record."""
+    place = Path(place)
+    check_place(place)
+    head, changes = _read_both(place, owner)
+    if head is None:
+        raise WitnessRefused(f"{place}: there is no witness")
+    if head["id"] == name:
+        since = _look_since(head, changes, number, own)
+        # The copy can have records of which it had not told the witness.
+        return replace(since, at_most=since.lost > 0 and newest > number)
+    # It was declared or renewed after the copy, or else before. The numbers go on.
+    since = _look_since(head, changes, newest)
+    if not since.lost:
+        raise WitnessRefused(
+            f"{place}: this witness is not the one of the copy, and knows of nothing "
+            "after the copy. Restore it without a witness"
+        )
+    # It cannot name anything from before its own beginning.
+    return replace(since, forgotten=True)
+
+
 class Witness:
     """The files of one program in ``place``, a directory that only its user can open.
 
@@ -456,7 +542,7 @@ class Witness:
         self._failure = self._final = None
         self._last = _steady()  # when all was well
         self._tidying = _Tidying(clock, calendar)
-        self._written = None  # the last number, and when that was
+        self._written = None  # the last number, the floors, and when that was
         # What the first file can say if nobody else has written it, and what the second
         # one can say of itself.
         self._heads = self._counts = ()
@@ -509,29 +595,21 @@ class Witness:
 
         It notes each number before the files get it. So they are never ahead of it,
         unless it is an old copy. That stays so, however many records it adds later.
-
-        ``own`` has the changes that it could not name yet. If the place was gone when
-        the copy was made, the files can name them by now.
+        ``own`` has the changes that it could not name yet.
         """
-        there = {line["record_id"] for line in own}
-        missing = [
-            line
-            for line in changes.lines
-            if line["number"] > noted and line["record_id"] not in there
-        ]
-        lost = max(head["number"] if head else 0, changes.last) - noted
-        if lost > 0:
+        since = _look_since(head, changes, noted, own)
+        if since.lost:
             text = (
                 f"the database is older than its witness in {self._place}: "
-                f"{'up to ' if number > noted else ''}{_count(lost, 'record')} missing"
+                f"{'up to ' if number > noted else ''}{_count(since.lost, 'record')} "
+                "missing"
             )
-            forgotten = changes.dropped > noted
-            if missing or forgotten:
+            if since.missing or since.forgotten:
                 more = ["These have to be entered again:"]
-                more += _list(missing, more=forgotten)
+                more += _list(since.missing, more=since.forgotten)
             else:
                 more = ["Nothing in them has to be entered again."]
-            raise WitnessRefused(text, [*more, _AFTER_A_LOSS], missing)
+            raise WitnessRefused(text, [*more, _AFTER_A_LOSS], since.missing)
         if head and head["run"] not in runs:
             more = [
                 "Go on with the other copy. This one does not have what the other one "
@@ -632,7 +710,7 @@ class Witness:
 
     def _write(self, now):
         with self._store.read() as db:
-            number = self._number(db)
+            number, floors = self._number(db), _read_floors(db)
             rows = db.execute(_UNNAMED).fetchall()
             query = "SELECT run, next, number, dropped FROM witness"
             *runs, noted, dropped = db.execute(query).fetchone() or (None, None, -1, 0)
@@ -643,8 +721,8 @@ class Witness:
         names = first or tidy or bool(rows)
         is_due = (
             names
-            or self._written[0] != number
-            or now - self._written[1] >= _AT_LEAST_EVERY
+            or self._written[:2] != (number, _without_time(floors))
+            or now - self._written[2] >= _AT_LEAST_EVERY
         )
         if not is_due and now - self._last < _LOOK_EVERY:
             return
@@ -653,9 +731,9 @@ class Witness:
         self._is_beside = disk_of(self._place) == disk_of(self._home)
         if is_due:
             new = [json.loads(line) for (line,) in rows] if names else None
-            if not self._update(number, new, tidy, dropped):
+            if not self._update(number, floors, new, tidy, dropped):
                 return
-            self._written = number, now
+            self._written = number, _without_time(floors), now
             if tidy:
                 self._tidying.done(now)
         self._last = now
@@ -682,7 +760,7 @@ class Witness:
         self._final = why
         _LOG.error("%s", why)
 
-    def _update(self, number, new, tidy, dropped):
+    def _update(self, number, floors, new, tidy, dropped):
         """Write both files, or only the first one if ``new`` is None. The names come
         first, so that they are never behind. Return whether nobody else has come
         between. Nothing can notice somebody in the moment of a replacement itself."""
@@ -716,9 +794,8 @@ class Witness:
             self._counts = (*self._counts, (self._id, named, last))
             write_private(self._place / _CHANGES, raw, replace=True)
             self._named = named
-        at = write_time(self._clock.milliseconds())
         head = {**both, "run": self._run, "number": number, "named": self._named}
-        head["at"] = at
+        head |= {"floors": floors, "at": write_time(self._clock.milliseconds())}
         raw = rfc8785.dumps(head)
         if not self._is_ours():
             return False

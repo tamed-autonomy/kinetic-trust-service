@@ -28,6 +28,7 @@ from kinetic_trust_service.server.common.certificates import (
     create_request,
     read_authority,
     read_caller,
+    revoked_at,
 )
 from kinetic_trust_service.server.common.files import (
     FileRefused,
@@ -442,6 +443,24 @@ class Keeping(unittest.TestCase):
         at = int((NOW + timedelta(days=500)).timestamp())
         self.assertTrue(revoked.contains(load(lost).serial_number, at))
         self.assertFalse(revoked.contains(load(identity).serial_number, at))
+
+    def test_since_when_a_certificate_is_revoked(self):
+        """The list says that for as long as the authority counts."""
+        zone = Zone(self)
+        identity, other = (zone.issue("agent", name) for name in ("writer", "other"))
+        serial, path = load(identity).serial_number, zone.directory / "revoked.pem"
+        authority = zone.authority.certificate
+        self.assertIsNone(revoked_at(path, authority, serial))
+        now = datetime.now(UTC).replace(microsecond=0)
+        zone.authority.revoke(identity.certificate.read_bytes(), now=now)
+        self.assertEqual(revoked_at(path, authority, serial), int(now.timestamp()))
+        self.assertIsNone(revoked_at(path, authority, load(other).serial_number))
+        with self.assertRaisesRegex(CertificateRefused, "another authority"):
+            revoked_at(path, Zone(self).authority.certificate, serial)
+        old = Zone(self, now=now - YEAR)
+        with self.assertRaisesRegex(CertificateRefused, "has ended"):
+            path = old.directory / "revoked.pem"
+            revoked_at(path, old.authority.certificate, serial)
 
 
 class Revoked(unittest.TestCase):

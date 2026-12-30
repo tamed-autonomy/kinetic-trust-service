@@ -91,6 +91,7 @@ class Measuring:
         # Readings that are not stored yet. Storing one twice does not matter, but
         # none may be lost.
         self._unsaved = {}
+        knowledge.agents.registered.append(self._begin)
 
     @property
     def knowledge(self):
@@ -123,6 +124,15 @@ class Measuring:
 
     def _memory(self, db, agent):
         return Dormancy(db, agent, self._rules.zone)
+
+    def _begin(self, db, agent):
+        """Let a new agent sleep in a restored Oracle. The former one could have known it,
+        and why it slept."""
+        db.execute(
+            """INSERT OR IGNORE INTO agent_dormancy
+               SELECT ?, ?, 1, NULL, ? WHERE EXISTS (SELECT 1 FROM restored)""",
+            (agent, self._rules.zone, self._now() // 1000),
+        )
 
     def state(self, agent):
         """Return whether an agent sleeps, or None if it was never measured."""

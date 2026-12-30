@@ -16,9 +16,10 @@ from ..common.client import Link
 from ..common.daily import DAILY_TABLES, Daily
 from ..common.entries import bad, checked, unknown_agent
 from ..common.forms import check_number, check_object
-from ..common.program import SIGNING_TABLES, Program
+from ..common.program import SIGNING_FORGET, SIGNING_TABLES, Program
 from ..common.proof_check import DECISION, PROOF
 from ..common.records import write_time
+from ..common.restored import RESTORED_TABLES
 from ..common.start import start
 from ..common.turns import Turns
 from ..common.web import Refusal, Response, Route, json_response
@@ -39,7 +40,7 @@ from .proofs import LONGEST_PROOF, PROOF_TABLES, Proofs
 from .repairs import REPAIR_TABLES
 from .stops import Stops
 
-__all__ = ["UPGRADES", "Oracle", "main"]
+__all__ = ["FORGET", "UPGRADES", "Oracle", "main"]
 
 UPGRADES = (
     *SIGNING_TABLES,
@@ -53,6 +54,24 @@ UPGRADES = (
     ACT_TABLES,
     DAILY_TABLES,
     WITNESS_TABLES,
+    RESTORED_TABLES,
+)
+
+# What must not count in a restored Oracle without being entered again. Every agent
+# sleeps, because nobody knows whether it had to since the copy. No framework has answered,
+# and nobody has a proof. The tests of the agents end, but their numbers go on, far beyond
+# those that the former Oracle can have used.
+FORGET = (
+    *SIGNING_FORGET,
+    "UPDATE agent_dormancy SET hibernating = 1, recovering_since = NULL",
+    """INSERT OR IGNORE INTO agent_dormancy
+       SELECT agent_id, :zone, 1, NULL, registered_at / 1000 FROM agents""",
+    "DELETE FROM agent_reading",
+    "DELETE FROM agent_score",
+    "DELETE FROM soul_answers",
+    "DELETE FROM proofs",
+    """UPDATE assessments
+       SET epoch = epoch + 1000000, ordered = NULL, attestation = NULL""",
 )
 
 # An agent can have a history of 500 acts.

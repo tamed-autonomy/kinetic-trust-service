@@ -43,6 +43,7 @@ from .common.store import Store
 from .common.versions import SOFTWARE
 from .common.witness import Witness
 from .oracle.assessor import AssessmentRefused
+from .backup import add_backup_commands
 from .enforcement.commands import add_bypass_commands
 from .oracle.commands import add_commands
 
@@ -204,7 +205,8 @@ def _certificate_revoke(options):
 def _clock_reset(options):
     """Without this, a program would wait until its wrong time comes."""
     now = int(time.time())
-    before = Store.lower_floor(options.program / "state.db", "clock", now, "retention")
+    path, dates = options.program / "state.db", {"retention": now, "copy": now * 1000}
+    before = Store.lower_floor(path, "clock", now, **dates)
     print(f"The latest time was {moment(before)}. It is now {moment(now)}.")
 
 
@@ -443,6 +445,7 @@ def _parser():
     found.add_argument("--reason", choices=REASONS, required=True)
     add_commands(subject, command, asking)
     add_bypass_commands(subject, asking)
+    add_backup_commands(subject, command, asking)
     return parser
 
 

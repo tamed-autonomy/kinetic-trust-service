@@ -30,7 +30,7 @@ class Example(unittest.TestCase):
             env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
             capture_output=True,
             text=True,
-            timeout=300,
+            timeout=600,
         )
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(done.stderr, "")
@@ -93,6 +93,31 @@ class Example(unittest.TestCase):
             r'"text": "All programs are running."',
             r"supervisor:zone:example:supervisor-1 has not answered",
             r"supervisor:zone:example:supervisor-1 agreed to request-",
+            r"request-[0-9a-f-]+ was done, by the decision dr-",
+            r"verified: True",
+            r"Everything is stopped",
+        )
+
+    def test_from_a_lost_disk_to_a_checked_chain(self):
+        self.says(
+            "one_restore.py",
+            r"Created \S+/recorder\.zone\.example\.recorder-1\.\S+ with \d+ bytes\.",
+            r"Created \S+/oracle\.zone\.example\.oracle-1\.\S+ with",
+            r"Created \S+/pep\.zone\.example\.pep-1\.\S+ with",
+            r"After that, the council forbids the action",
+            r"AUTHZ_SOUL_VETO",
+            r"The disk with all three programs is lost",
+            r"This was recorder:zone:example:recorder-1 until \S+Z",
+            r"The copy misses (up to )?\d+ records?, by the witness of the former program",
+            r"Confirmed\. The program works again",
+            r"This was oracle:zone:example:oracle-1 until \S+Z",
+            r"  \S+Z  soul_answered  \{",
+            r"This was pep:zone:example:pep-1 until \S+Z",
+            # What was forbidden after the copy stays so.
+            r"AUTHZ_SOUL_VETO",
+            r"The council allows it again",
+            r"the Oracle refuses: AGENT_HIBERNATING",
+            r"Every agent sleeps after a restore",
             r"request-[0-9a-f-]+ was done, by the decision dr-",
             r"verified: True",
             r"Everything is stopped",

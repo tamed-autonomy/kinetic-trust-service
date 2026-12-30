@@ -381,6 +381,18 @@ class ResettingTheClock(Commands, ProgramCase):
         self.assertLess(abs(store.floor("retention")[0] - time.time()), 5)
         self.assertEqual(store.floor("revocations")[0], now + 10**8)
 
+    def test_so_is_the_date_of_the_last_copy(self):
+        """Otherwise nobody hears for years that none was made."""
+        program = self.open()
+        now = int(time.time())
+        program.store.raise_floor("clock", now + 10**8)
+        program.store.raise_floor("copy", (now + 10**8) * 1000, "sha256:a")
+        program.close()
+        self.do("clock", "reset", self.home)
+        program = self.open()
+        self.assertLess(abs(program.store.floor("copy")[0] / 1000 - time.time()), 5)
+        self.assertEqual(program._warn_without_copies(), [])
+
     def test_a_date_that_is_right_is_kept(self):
         """It says how long the pause was."""
         program = self.open()

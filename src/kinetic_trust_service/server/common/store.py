@@ -172,18 +172,18 @@ class Store:
             os.close(held)
 
     @staticmethod
-    def lower_floor(path, name, value, *others):
+    def lower_floor(path, name, value, **others):
         """Set a number back, and return what it was. No program does this itself.
 
-        Those of the ``others`` that are ahead as well are set back with it.
+        Those of the ``others`` that are above their value are set back with it.
         """
         with Store.alone(path) as db:
             query = "SELECT value FROM floors WHERE name = ?"
             before = (db.execute(query, (name,)).fetchone() or (0,))[0]
             if before <= value:
                 raise StoreRefused(f"{path}: {name} is not ahead")
-            query = "UPDATE floors SET value = ?1 WHERE name = ?2 AND value > ?1"
-            db.executemany(query, [(value, each) for each in (name, *others)])
+            query = "UPDATE floors SET value = ?2 WHERE name = ?1 AND value > ?2"
+            db.executemany(query, [(name, value), *others.items()])
         return before
 
     def _value(self, query):
@@ -238,7 +238,14 @@ class Store:
     @contextmanager
     def read(self):
         """Lend a connection that shows one moment and cannot write."""
-        with closing(_connect(self._path, "ro")) as db, _transaction(db, "BEGIN"):
+        with self.look(self._path) as db:
+            yield db
+
+    @staticmethod
+    @contextmanager
+    def look(path):
+        """Do the same with a file whose program can run or not."""
+        with closing(_connect(path, "ro")) as db, _transaction(db, "BEGIN"):
             yield db
 
     def floor(self, name):
@@ -252,13 +259,18 @@ class Store:
     def raise_floor(self, name, value, digest=""):
         """Remember a number, unless a higher one is known."""
         with self.write() as db:
-            db.execute(
-                """INSERT INTO floors VALUES (?, ?, ?)
-                   ON CONFLICT (name) DO UPDATE
-                   SET value = excluded.value, digest = excluded.digest
-                   WHERE excluded.value > value""",
-                (name, value, digest),
-            )
+            self.raise_in(db, name, value, digest)
+
+    @staticmethod
+    def raise_in(db, name, value, digest=""):
+        """Do this in the transaction ``db``."""
+        db.execute(
+            """INSERT INTO floors VALUES (?, ?, ?)
+               ON CONFLICT (name) DO UPDATE
+               SET value = excluded.value, digest = excluded.digest
+               WHERE excluded.value > value""",
+            (name, value, digest),
+        )
 
     def shred(self):
         """Overwrite deleted content in the log beside the file as well.

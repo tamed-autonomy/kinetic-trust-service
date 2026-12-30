@@ -39,6 +39,17 @@ YEAR = 365 * 24 * 60 * 60
 DAY = 24 * 60 * 60 * 1000
 
 
+def handed_over(record):
+    """Return what a restored program sends about the key of the former one."""
+    content = {**record["content"], "event": "key_handed_over"}
+    return {**record, "record_id": new_name("system_event"), "content": content}
+
+
+def given_up(record):
+    content = {"event": "key_retired", "key_id": record["content"]["key_id"]}
+    return {**record, "record_id": new_name("system_event"), "content": content}
+
+
 class SignedCase(EnforcingCase):
     """What the enforcement point sends is stored in a real chain."""
 
@@ -284,6 +295,19 @@ class Wrong(SignedCase):
         self.store_record(key, OTHER_PEP)
         self.store_record(decision)
         self.assertSignatures(0, unchecked=1)
+
+    def test_those_that_a_restored_program_sends_for_the_former_one(self):
+        """It shows the key first, which is not its own, and takes it back at the end."""
+        self.send()
+        self.send(request_id="request-2")
+        key, *decisions = self.sent()
+        self.store_record(key)
+        self.store_record(handed_over(key), OTHER_PEP)
+        self.store_record(decisions[0], OTHER_PEP)
+        self.assertSignatures(1)
+        self.store_record(given_up(key), OTHER_PEP)
+        self.store_record(decisions[1], OTHER_PEP)
+        self.assertSignatures(1, problem="record 5 is wrong: DG_CARRIER_KEY")
 
     def test_a_key_that_was_announced_later(self):
         self.send()
@@ -533,6 +557,18 @@ class Kept(SignedCase):
             by=OPERATOR,
         )
         self.later(365)
+        self.assertSignatures(1)
+        self.later(2)
+        self.assertEqual(self.kept(), [])
+
+    def test_the_key_of_a_former_program(self):
+        """It stays as long as what the next one has sent for it."""
+        self.send()
+        key, decision = self.sent()
+        self.pep = OTHER_PEP
+        for record in (handed_over(key), decision, given_up(key)):
+            self.store_record(record)
+        self.later(899)
         self.assertSignatures(1)
         self.later(2)
         self.assertEqual(self.kept(), [])

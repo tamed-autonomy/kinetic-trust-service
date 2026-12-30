@@ -114,10 +114,12 @@ class Example:
     async def make_zone(self):
         await self.admin("zone", "create", self.zone, "--zone", ZONE)
         draft = json.loads(await self.admin("declaration", "draft", self.zone))
-        for address in draft["programs"].values():
+        for kind, address in draft["programs"].items():
             with socket.socket() as free:
                 free.bind(("127.0.0.1", 0))
                 address["port"] = free.getsockname()[1]
+            if (place := self.second_place(kind)) is not None:
+                address["witness"] = str(place)
         draft["records"] |= {"owner": "Audit", "authority": "The data policy"}
         rules = draft["rules"]
         rules["soul_veto"]["frameworks"] = ["example-council"]
@@ -144,6 +146,9 @@ class Example:
 
     def change(self, rules):
         """Change what the zone declares. This example leaves it as it is."""
+
+    def second_place(self, kind):
+        """Return where a program notes how far it has come. Here none does."""
 
     def supervision(self):
         """Return who has to agree to an action. Nobody has to here."""
@@ -187,6 +192,10 @@ class Example:
         path.write_text(json.dumps(value))
         return path
 
+    def name_of(self, kind):
+        """Return the name of a component, which its certificate shows."""
+        return "monitor" if kind == "sensor" else f"{kind}-1"
+
     async def certify(self, kind, *more):
         """Let a component make its key, and the operator certify it."""
         home = self.home / kind
@@ -198,18 +207,21 @@ class Example:
                 *("certificate", "request", "--key", key),
                 *("--secret", secret, "--out", home / "tls.csr"),
             )
-        name = "monitor" if kind == "sensor" else f"{kind}-1"
         await self.admin(
             *("certificate", "issue", self.zone, "--request", home / "tls.csr"),
-            *("--kind", kind, "--name", name, "--out", home / "tls.pem", *more),
+            *("--kind", kind, "--name", self.name_of(kind)),
+            *("--out", home / "tls.pem", *more),
         )
 
     async def start(self, kind):
-        """Make a program, run it, and wait until it can work."""
-        module, home = PROGRAMS[kind], self.home / kind
-        await self.do(module, "create", home, "--zone", self.zone)
+        """Make a program, and run it."""
+        await self.do(PROGRAMS[kind], "create", self.home / kind, "--zone", self.zone)
         await self.certify(kind, "--host", "localhost")
-        with (self.home / f"{kind}.log").open("wb") as log:
+        await self.launch(kind)
+
+    async def launch(self, kind):
+        module, home = PROGRAMS[kind], self.home / kind
+        with (self.home / f"{kind}.log").open("ab") as log:
             self.running.append(
                 await asyncio.create_subprocess_exec(
                     sys.executable,

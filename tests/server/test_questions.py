@@ -16,6 +16,7 @@ from kinetic_trust_service.server.common.rules import ALGORITHM
 from kinetic_trust_service.server.common.supervisors import read_supervisors
 
 from kinetic_trust_service.server.enforcement.case import _Operator
+from kinetic_trust_service.server.enforcement.app import FORGET
 from kinetic_trust_service.server.enforcement.questions import Bond
 
 from .enforcing import TEXT, geometry_of
@@ -650,6 +651,25 @@ class FirstName(SupervisedCase):
         self.assertNotIn("earlier_request_id", found)
         # A name from a question belongs to one request, whatever comes after it.
         self.assertEqual(self.gate.result(agent, asked.request_id), done)
+
+    def test_a_restored_program_knows_the_names(self):
+        """It forgets the question. What was done stays done, and says so."""
+        asked = self.ask_first()
+        self.agree(asked)
+        done = self.send(self.again(asked)).found
+        self.now += 1000
+        self.ask_first(request_id="request-2")
+        with self.pep_store.write() as db:
+            for statement in FORGET:
+                db.execute(statement)
+        self.rules.replay_domain = "urn:ktp:replay:zone:test:2"
+        agent = self.people["agent"].caller().ktp_id
+        self.assertEqual(
+            self.gate.result(agent, "request-1"),
+            {**done, "earlier_request_id": "request-1"},
+        )
+        self.assertIsNone(self.gate.result(agent, "request-2"))
+        self.assertEqual(self.questions.listed(self.people["agent"].caller()), [])
 
     def test_the_report_is_not_there(self):
         """The request was permitted, and then the write failed."""

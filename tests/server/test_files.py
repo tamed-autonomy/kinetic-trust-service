@@ -1,5 +1,6 @@
 """Private files: who can read them, and what is inside them."""
 
+import errno
 import fcntl
 import json
 import os
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 from kinetic_trust_service.server.common.files import (
     FileRefused,
-    _sync,
+    sync,
     read_private,
     check_new,
     check_place,
@@ -117,7 +118,7 @@ class Files(unittest.TestCase):
                 directory = stat.S_ISDIR(os.fstat(handle).st_mode)
                 synced.append((directory, self.path.exists()))
 
-            with patch(f"{MODULE}._sync", sync):
+            with patch(f"{MODULE}.sync", sync):
                 write_private(self.path, b"key", replace=replace)
             with self.subTest(replace=replace):
                 self.assertEqual(synced, [(False, replace), (True, True)])
@@ -143,6 +144,24 @@ class Files(unittest.TestCase):
             with self.assertRaisesRegex(FileRefused, "belongs to another user"):
                 check_place(self.home)
 
+    def test_a_place_for_files_that_others_can_read(self):
+        """A sticky directory is no place, because anybody can make a file there."""
+        other = self.home / "other"
+        other.symlink_to(self.home)
+        for mode in (0o700, 0o755):
+            self.home.chmod(mode)
+            check_place(self.home, secret=False)
+            check_place(other, secret=False)
+        for mode in (0o777, 0o1777, 0o770):
+            self.home.chmod(mode)
+            with self.assertRaisesRegex(FileRefused, "other users can write"):
+                check_place(self.home, secret=False)
+        self.home.chmod(0o700)
+        write_private(self.path, b"a file")
+        for path in (self.path, self.home / "missing"):
+            with self.assertRaisesRegex(FileRefused, "there is no such directory"):
+                check_place(path, secret=False)
+
     def test_macos_needs_more_than_an_ordinary_sync(self):
         """There, fsync leaves the data in the memory of the disk."""
         handle = 5  # Nothing is done with it.
@@ -150,11 +169,34 @@ class Files(unittest.TestCase):
             patch(f"{MODULE}.os.fsync") as ordinary,
             patch(f"{MODULE}.fcntl.fcntl") as full,
         ):
-            _sync(handle)
+            sync(handle)
         if sys.platform == "darwin":
             full.assert_called_once_with(handle, fcntl.F_FULLFSYNC)
         else:
             ordinary.assert_called_once_with(handle)
+
+    @unittest.skipUnless(hasattr(fcntl, "F_FULLFSYNC"), "only macOS has this")
+    def test_a_disk_in_the_network_can_do_less(self):
+        """Such a one often knows only the ordinary way. SQLite does the same then."""
+        for code, does_less in (
+            (errno.ENOTSUP, True),
+            (errno.EINVAL, True),
+            (errno.ENOTTY, True),
+            (errno.EIO, False),
+            (errno.ENOSPC, False),
+        ):
+            with (
+                self.subTest(code=errno.errorcode[code]),
+                patch(f"{MODULE}.os.fsync") as ordinary,
+                patch(f"{MODULE}.fcntl.fcntl", side_effect=OSError(code, "No")),
+            ):
+                if does_less:
+                    sync(5)
+                    ordinary.assert_called_once_with(5)
+                else:
+                    with self.assertRaises(OSError):
+                        sync(5)
+                    ordinary.assert_not_called()
 
     def test_only_a_plain_file_is_read(self):
         write_private(self.path, b"key")

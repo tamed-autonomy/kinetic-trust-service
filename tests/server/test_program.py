@@ -21,14 +21,15 @@ from kinetic_trust_service.server.common.declaration import (
     DeclarationRefused,
     create_operator_key,
 )
-from kinetic_trust_service.server.common.files import FileRefused
+from kinetic_trust_service.server.common.files import FileRefused, write_private
 from kinetic_trust_service.server.common.program import (
     SIGNING_TABLES,
     Program,
     ProgramRefused,
     create_program,
 )
-from kinetic_trust_service.server.common.records import new_record
+from kinetic_trust_service.server.common.records import new_record, write_time
+from kinetic_trust_service.server.common.restored import RESTORED_TABLES, add_copy
 from kinetic_trust_service.server.common.store import StoreRefused
 from kinetic_trust_service.server.common.web import Route, json_response
 from kinetic_trust_service.server.common import witness as witnesses
@@ -43,7 +44,8 @@ from .test_web import client_for
 from .zone import PASSPHRASE, Zone, no_more_threads, zone_rules
 
 MODULE = "kinetic_trust_service.server.common.program"
-NOTES = (("CREATE TABLE note (text TEXT)",), WITNESS_TABLES)
+NOTES = (("CREATE TABLE note (text TEXT)",), WITNESS_TABLES, RESTORED_TABLES)
+LOG = "kinetic_trust_service.server"
 OWN = "this program's certificate is revoked or has ended"
 
 
@@ -356,6 +358,7 @@ class Running(ProgramCase):
                 "time_servers": {"declared": 0, "checked": False},
                 "revoked_certificates_list": 1,
                 "witness": None,
+                "last_copy": None,
                 "problems": [],
                 "warnings": [],
             },
@@ -426,7 +429,7 @@ class Running(ProgramCase):
 
 
 class SigningCase(ProgramCase):
-    tables = (*SIGNING_TABLES, WITNESS_TABLES)
+    tables = (*SIGNING_TABLES, WITNESS_TABLES, RESTORED_TABLES)
 
     def setUp(self):
         super().setUp()
@@ -455,6 +458,13 @@ class SigningCase(ProgramCase):
         self.addAsyncCleanup(self.operator.aclose)
         return found
 
+    @staticmethod
+    def distrust(clock):
+        return patch.object(clock, "latest", int(time.time()) + 1000)
+
+    async def post(self, path, body):
+        return await self.operator.post(self.url + path, json=body)
+
 
 class SigningKeys(SigningCase):
     async def test_nothing_is_recorded_with_a_clock_that_nobody_trusts(self):
@@ -472,9 +482,6 @@ class SigningKeys(SigningCase):
             self.assertEqual(waiting(), 0)
             program.clock.latest = int(time.time())
             await self.until(lambda: waiting() == 3)
-
-    async def post(self, path, body):
-        return await self.operator.post(self.url + path, json=body)
 
     async def test_the_first_start_makes_the_keys(self):
         await self.start(self.open())
@@ -571,6 +578,199 @@ class SigningKeys(SigningCase):
 
 
 WITNESS = "kinetic_trust_service.server.common.witness"
+
+
+class Copied(SigningCase):
+    """The command that copies a program leaves a note, and the program takes it."""
+
+    def leave(self, at, text=None):
+        note = {"at": write_time(at), "number": 7, "digest": "sha256:" + "0" * 64}
+        path = self.home / "copied.json"
+        write_private(path, text or json.dumps(note).encode(), replace=True)
+
+    def copies(self, program):
+        with program.store.read() as db:
+            rows = db.execute("SELECT raw FROM outbox ORDER BY number").fetchall()
+        contents = [json.loads(raw)["content"] for (raw,) in rows]
+        return [c for c in contents if c["event"] == "copy_made"]
+
+    async def test_each_copy_has_one_record(self):
+        program = self.open()
+        now, digest = program.clock.milliseconds(), "sha256:" + "0" * 64
+        with patch(f"{MODULE}._LOOK_EVERY", 0.01):
+            await self.start(program)
+            self.assertIsNone((await self.get("/v1/status")).json()["last_copy"])
+            self.leave(now - 5000)
+            await self.until(lambda: self.copies(program))
+            self.leave(now)
+            await self.until(lambda: len(self.copies(program)) == 2)
+            # An older note, or the same one, is no news.
+            self.leave(now - 5000)
+            await asyncio.sleep(0.1)
+        self.assertEqual(
+            self.copies(program)[1:],
+            [
+                {
+                    "event": "copy_made",
+                    "at": write_time(now),
+                    "newest_record": 7,
+                    "copy": digest,
+                }
+            ],
+        )
+        found = (await self.get("/v1/status")).json()
+        self.assertEqual(found["last_copy"], {"at": write_time(now), "copy": digest})
+
+    async def test_a_note_that_nobody_can_read(self):
+        """It is no reason to stop working."""
+        program = self.open()
+        await self.start(program)
+        now = write_time(program.clock.milliseconds())
+        good = {"at": now, "number": 7, "digest": "sha256:" + "0" * 64}
+        for text in (
+            *(b" ", b"[]", b"{}"),
+            *(
+                json.dumps({**good, name: wrong}).encode()
+                for name, wrong in (
+                    ("at", 1),
+                    ("number", None),
+                    ("number", True),
+                    ("number", -1),
+                    ("digest", None),
+                    ("digest", "x" * 2000),
+                )
+            ),
+        ):
+            self.leave(0, text)
+            with self.subTest(text), self.assertLogs(LOG, "WARNING"):
+                program._look_for_copies()
+        self.assertEqual(self.copies(program), [])
+
+    async def test_without_any_copy(self):
+        """It looks every few seconds, and that is nothing to complain about."""
+        program = self.open()
+        await self.start(program)
+        with self.assertNoLogs(LOG, "WARNING"):
+            program._look_for_copies()
+
+    async def test_with_a_clock_that_nobody_trusts(self):
+        """The record would have a wrong time, and it can wait."""
+        program = self.open()
+        await self.start(program)
+        self.leave(program.clock.milliseconds())
+        with self.distrust(program.clock):
+            program._look_for_copies()
+            self.assertEqual(self.copies(program), [])
+        program._look_for_copies()
+        self.assertEqual(len(self.copies(program)), 1)
+
+    async def test_a_copy_from_the_future(self):
+        """The clock was wrong then. Its note must not hide those that come after it."""
+        program = self.open()
+        await self.start(program)
+        now = program.clock.milliseconds()
+        self.leave(now + 10**9)
+        program._look_for_copies()
+        self.assertEqual(self.copies(program), [])
+        self.leave(now)
+        program._look_for_copies()
+        self.assertEqual(len(self.copies(program)), 1)
+
+    async def test_a_program_that_cannot_record_anything_now(self):
+        program = self.open()
+        await self.start(program)
+        self.leave(program.clock.milliseconds())
+        program.can_record = lambda: False
+        program._look_for_copies()
+        self.assertEqual(self.copies(program), [])
+
+    async def test_the_last_copy_is_old(self):
+        """Nobody has to make copies. Whoever does hears that one is missing."""
+        program = self.open()
+        self.assertEqual(program._warn_without_copies(), [])
+        now, hour = program.clock.milliseconds(), 60 * 60 * 1000
+        for hours, count in ((26, 1), (24, 0)):
+            program.store.raise_floor("copy", now - hours * hour, "digest")
+            with self.subTest(hours=hours):
+                self.assertEqual(len(program._warn_without_copies()), count)
+
+
+class Restored(SigningCase):
+    """What an operator can ask and say. How a copy comes back is tested elsewhere."""
+
+    def setUp(self):
+        super().setUp()
+        lines = [{"number": number} for number in range(1, 251)]
+        with closing(sqlite3.connect(self.home / "state.db")) as db, db:
+            # The witnesses of two former programs. Each has numbers of its own.
+            for name, part in (("a", lines[:120]), ("b", lines[120:])):
+                add_copy(
+                    db,
+                    was=f"oracle:{name}",
+                    copied_at=0,
+                    newest=0,
+                    digest="",
+                    replay_domain=1,
+                    receipts=[],
+                    waiting=[],
+                    lost=len(part),
+                    at_most=False,
+                    missing=part,
+                    forgotten=False,
+                )
+
+    async def test_its_copies_know_the_newest_domain(self):
+        """Whoever restores one later must not use the requests of this one again."""
+        self.zone.declare(version=2, replay_domain=7)
+        self.assertEqual(self.open().store.floor("replay_domain")[0], 7)
+
+    async def missing(self, query):
+        reply = await self.get(f"/v1/restored{query}")
+        self.assertEqual(reply.status_code, 200, reply.text)
+        found = reply.json()["restored"]
+        return [line["number"] for line in found["missing"]], found["more"]
+
+    async def test_a_long_list_comes_in_parts(self):
+        await self.start(self.open())
+        for query, first, last, more in (
+            ("", 1, 100, True),
+            ("?after=0", 1, 100, True),
+            ("?after=100", 101, 200, True),
+            ("?after=149", 150, 249, True),
+            ("?after=150", 151, 250, False),
+            ("?after=200", 201, 250, False),
+            ("?after=250", 1, 0, False),
+        ):
+            with self.subTest(query):
+                numbers = list(range(first, last + 1))
+                self.assertEqual(await self.missing(query), (numbers, more))
+        for query in ("?after=", "?after=-1", "?after=x", "?after=1&more=1", "?more=1"):
+            with self.subTest(query):
+                reply = await self.get(f"/v1/restored{query}")
+                self.assertEqual(reply.status_code, 400, reply.text)
+        reply = await self.get("/v1/restored", kind="agent")
+        self.assertEqual(reply.status_code, 403)
+
+    async def test_who_confirms_and_how(self):
+        program = self.open()
+        await self.start(program)
+        path = "/v1/restored/confirm"
+        for body in ({}, {"reason": 1}, {"reason": "Done", "more": 1}):
+            with self.subTest(body):
+                self.assertEqual((await self.post(path, body)).status_code, 400)
+        reply = await self.post(path, {"reason": "a\nb"})
+        self.assertEqual(reply.status_code, 400)
+        with self.distrust(program.clock):
+            reply = await self.post(path, {"reason": "Done"})
+            self.assertEqual(reply.status_code, 503)
+        auditor = client_for(self.zone.issue("auditor", "somebody"))
+        self.addAsyncCleanup(auditor.aclose)
+        reply = await auditor.post(self.url + path, json={"reason": "Done"})
+        self.assertEqual(reply.status_code, 403)
+        self.assertTrue(program.restored.is_open)
+        reply = await self.post(path, {"reason": "Done"})
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertFalse(program.restored.is_open)
 
 
 class SecondPlaceCase(SigningCase):

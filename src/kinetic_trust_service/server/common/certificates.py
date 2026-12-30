@@ -296,6 +296,16 @@ def _read_list(raw, authority):
     return found, number.value.crl_number
 
 
+def revoked_at(path, authority, serial):
+    """Return the second since when a certificate is revoked, or None. Raise
+    CertificateRefused if nobody can tell."""
+    found, _ = _read_list(read_public(path, limit=2**26), authority)
+    if datetime.now(UTC) >= found.next_update_utc:
+        raise CertificateRefused("the list of revoked certificates has ended")
+    entry = found.get_revoked_certificate_by_serial_number(serial)
+    return entry and int(entry.revocation_date_utc.timestamp())
+
+
 class Revocations:
     """Follow the zone's list of revoked certificates.
 

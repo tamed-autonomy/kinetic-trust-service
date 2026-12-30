@@ -129,10 +129,13 @@ class Report:
 
 @dataclass(frozen=True)
 class Search:
-    """What to look for. Times are in milliseconds, and ``end`` is not included."""
+    """What to look for. Times are in milliseconds, and ``end`` is not included. Only the
+    records that follow the one with the number ``after`` in the chain are found."""
 
+    after: int | None = None
     start: int | None = None
     end: int | None = None
+    record_id: str | None = None
     agent_id: str | None = None
     record_type: str | None = None
     result: str | None = None  # "allowed" or "denied"
@@ -144,16 +147,26 @@ class Search:
         """Return the filters that are in use, as a caller writes them."""
         return {
             name: write_time(value) if name in ("start", "end") else value
-            for name in ("start", "end", "agent_id", "record_type", "result", "reason")
-            if (value := getattr(self, name)) is not None
+            for name in self.__dataclass_fields__
+            if name not in ("limit", "cursor")
+            and (value := getattr(self, name)) is not None
         }
 
 
 @dataclass(frozen=True)
 class Page:
+    """``deleted`` has for each sender how many records of this type and time have lost
+    their content. Nobody knows which of them belong here, too."""
+
     total: int
     records: list
     cursor: str | None
+    deleted: dict
+
+
+def _is_kin(one, other):
+    """Tell whether two programs are of one kind, so that one can follow the other."""
+    return one.partition(":")[0] == other.partition(":")[0]
 
 
 def _hash(raw):
@@ -234,8 +247,10 @@ def _conditions(search):
     """Return the parts of a search as SQL, and their values."""
     denied = "silent_veto"
     found = [
+        ("position > ?", search.after),
         ("at >= ?", search.start),
         ("at < ?", search.end),
+        ("record_id = ?", search.record_id),
         ("agent_id = ?", search.agent_id),
         ("record_type = ?", search.record_type),
         ("reason = ?", search.reason),
@@ -250,14 +265,32 @@ class Chain:
 
     ``now`` gives milliseconds since 1970, and ``steady`` seconds that never jump.
     ``authority`` is the certificate of whoever issues them in the zone.
+
+    A restored recorder goes on with the chain of its ``formers``, which had other names.
+    ``gap`` is the last record in the copy, and nobody has a receipt of this recorder for
+    it or an older one. ``describe_gap`` returns what the next record says of the gap.
     """
 
-    def __init__(self, store, *, owner, now, authority=None, steady=time.monotonic):
+    def __init__(
+        self,
+        store,
+        *,
+        owner,
+        now,
+        authority=None,
+        formers=(),
+        gap=0,
+        describe_gap=None,
+        steady=time.monotonic,
+    ):
         self._store = store
         self.owner = owner
+        self._names = (owner, *formers)
+        self._describe_gap = describe_gap
         self._now = now
         self._authority = authority
         self._steady = steady
+        self._gap = gap
         self._broken = None
         self._behind = None
         # Hears of each record of the recorder itself, with its position, in the
@@ -351,14 +384,31 @@ class Chain:
         ).fetchone()
         if known is not None:
             position, record_hash, its_sender, its_raw = known
-            # A content that was deleted cannot be compared any more.
-            if its_sender != sender or its_raw not in (raw, None):
+            # A restored program does not know what the former one has sent. A content that
+            # was deleted cannot be compared any more.
+            if not _is_kin(its_sender, sender) or its_raw not in (raw, None):
                 raise RecordRefused(
                     "RECORD_CONFLICT", "Another record has this record_id"
                 )
             return Receipt(name, position, record_hash)
         if sender != self.owner:
             self._compare(db, sender, after)
+        if self._describe_gap is not None and self._is_at_gap(db):
+            # Whoever reads the chain has to see this before anything that comes after.
+            gap = new_record(
+                "system_event", at=received_at, content=self._describe_gap()
+            )
+            self._store_next(db, gap, self.owner, received_at, *pack_record(gap))
+        return self._store_next(db, record, sender, received_at, at, raw)
+
+    def _is_at_gap(self, db):
+        """Whether nothing was stored since the gap."""
+        (newest,) = db.execute("SELECT max(position) FROM chain").fetchone()
+        return (newest or 0) == self._gap
+
+    @staticmethod
+    def _store_next(db, record, sender, received_at, at, raw):
+        name = record["record_id"]
         newest = db.execute(
             "SELECT position, record_hash FROM chain ORDER BY position DESC LIMIT 1"
         ).fetchone()
@@ -388,9 +438,9 @@ class Chain:
     def _compare(self, db, sender, after):
         """Refuse a record if one side has forgotten what the other one knows."""
         newest = db.execute(
-            """SELECT position, record_hash FROM chain WHERE sender = ?
-               ORDER BY position DESC LIMIT 1""",
-            (sender,),
+            """SELECT position, record_hash FROM chain
+               WHERE sender = ? AND position > ? ORDER BY position DESC LIMIT 1""",
+            (sender, self._gap),
         ).fetchone()
         if newest == after:
             return
@@ -398,15 +448,19 @@ class Chain:
         if newest is None and after[0] <= cut:
             # All of its records are so old that they were cut off.
             return
-        known = (
-            after is None
-            or after[0] <= cut
-            or db.execute(
-                """SELECT 1 FROM chain
-               WHERE position = ? AND record_hash = ? AND sender = ?""",
-                (*after, sender),
-            ).fetchone()
-        )
+        known = after is None or after[0] <= cut
+        if not known:
+            (its_sender,) = db.execute(
+                "SELECT sender FROM chain WHERE position = ? AND record_hash = ?", after
+            ).fetchone() or (None,)
+            if its_sender not in (None, sender) and _is_kin(its_sender, sender):
+                # It has just sent a record again that the former program had sent.
+                return
+            known = its_sender == sender
+        if known and newest is None:
+            # It is from before the gap. The former recorder ended before it could answer,
+            # so the sender has sent its record again, and has this receipt from here.
+            return
         if known:
             _LOG.error("%s has forgotten its newest records", sender)
             raise RecordRefused(
@@ -503,8 +557,9 @@ class Chain:
             found = db.execute(
                 """SELECT content_hash, salt, raw
                    FROM chain JOIN contents USING (position)
-                   WHERE position = ? AND sender = ? AND record_type = 'system_event'""",
-                (position, self.owner),
+                   WHERE position = ? AND record_type = 'system_event'
+                   AND sender IN (SELECT value FROM json_each(?))""",
+                (position, json.dumps(self._names)),
             ).fetchone()
         except sqlite3.Error:
             return {}
@@ -637,6 +692,7 @@ class Chain:
                     WHERE position <= ? AND {where}""",
                 (newest, *values),
             ).fetchone()
+            deleted = self._deleted(db, search, newest)
             rows = db.execute(
                 f"""SELECT {_CHAIN}, salt, raw
                     FROM contents JOIN chain USING (position)
@@ -662,7 +718,28 @@ class Chain:
             }
         )
         cursor = f"{newest}-{positions[-1]}" if more else None
-        return Page(total, records, cursor)
+        return Page(total, records, cursor, deleted)
+
+    @staticmethod
+    def _deleted(db, search, newest):
+        """Count the records without a content that a search could have found."""
+        conditions = [
+            ("position <= ?", newest),
+            ("position > ?", search.after),
+            ("record_type = ?", search.record_type),
+            # It came after it was written.
+            ("received_at >= ?", search.start),
+        ]
+        conditions = [each for each in conditions if each[1] is not None]
+        return dict(
+            db.execute(
+                f"""SELECT sender, count(*) FROM chain
+                    WHERE deleted_by IS NOT NULL
+                    AND {" AND ".join(text for text, _ in conditions)}
+                    GROUP BY sender""",
+                [value for _, value in conditions],
+            )
+        )
 
     @staticmethod
     def _shown(entry, record_hash, salt, raw):

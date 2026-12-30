@@ -166,6 +166,7 @@ class Agents:
         self._now = now
         self._ended = ended
         self.changed = []
+        self.registered = []
 
     @staticmethod
     def find(db, agent):
@@ -351,6 +352,8 @@ class Agents:
                     *histories.begin(db, body, anew=True),
                 ),
             )
+            for hear in self.registered:
+                hear(db, agent)
             self._record(db, agent, event="agent_registered", by=by, registration=body)
 
     def change(self, agent, changes, *, by):

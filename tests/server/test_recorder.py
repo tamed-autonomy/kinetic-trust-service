@@ -3,9 +3,11 @@
 import asyncio
 import hashlib
 import json
+import sqlite3
 import threading
 import time
 from base64 import urlsafe_b64encode
+from contextlib import closing
 from unittest.mock import patch
 
 import rfc8785
@@ -15,6 +17,7 @@ from kinetic_trust_service.server.common.records import (
     read_time,
     write_time,
 )
+from kinetic_trust_service.server.common.restored import add_copy
 from kinetic_trust_service.server.recorder.app import UPGRADES, Recorder
 from kinetic_trust_service.server.recorder.chain import Report
 from kinetic_trust_service.server.recorder.signatures import SignatureReport
@@ -133,6 +136,82 @@ class SecondPlace(RecorderCase):
         self.last = {}
         await self.begin()
         self.assertEqual(await self.starts(), ["first", "same"])
+
+
+class Restored(RecorderCase):
+    """The recorder came back from a copy, and an operator has to say that all is well."""
+
+    def setUp(self):
+        super().setUp()
+        with closing(sqlite3.connect(self.home / "state.db")) as db, db:
+            add_copy(
+                db,
+                was="recorder:zone:test:recorder-0",
+                copied_at=self.at() - DAY,
+                newest=0,
+                digest="sha256:b",
+                replay_domain=1,
+                receipts=[],
+                waiting=[],
+                lost=None,
+                at_most=False,
+                missing=[],
+                forgotten=False,
+            )
+
+    async def begin(self):
+        await super().begin()
+        self.recorder._announced = False
+        await self.until(lambda: self.recorder._announced)
+
+    async def events(self):
+        records = (await self.find(record_type="system_event")).json()["records"]
+        return [each["record"]["content"].get("event") for each in records]
+
+    async def test_nothing_is_stored_for_others_before(self):
+        await self.begin()
+        self.assertRefused(await self.post(), 503, "UNAVAILABLE")
+        # The copy can be from before the first record.
+        self.assertEqual(await self.events(), ["chain_gap", "program_started"])
+        reply = await self.client("operator").post(
+            f"{self.url}/v1/restored/confirm", json={"reason": "No hold was placed"}
+        )
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual((await self.post()).status_code, 202)
+
+    async def test_nobody_confirms_what_cannot_be_recorded(self):
+        """The record of the start says that this was restored, so it comes first. And a
+        broken chain stays as it is."""
+        await self.begin()
+        page = f"{self.url}/v1/restored/confirm"
+        operator, reason = self.client("operator"), {"reason": "Looked"}
+        for why in (
+            patch.object(self.recorder, "_announced", False),
+            patch.object(self.recorder.chain, "problem", lambda: "it is broken"),
+        ):
+            with why:
+                self.assertRefused(
+                    await operator.post(page, json=reason), 503, "UNAVAILABLE"
+                )
+        self.assertNotIn("restore_confirmed", await self.events())
+        self.assertEqual((await operator.post(page, json=reason)).status_code, 200)
+        self.assertIn("restore_confirmed", await self.events())
+
+    async def test_there_is_one_gap(self):
+        """It starts twice before somebody confirms anything."""
+        for _ in range(2):
+            await self.begin()
+            await self.end()
+        await self.begin()
+        self.assertEqual(await self.events(), ["chain_gap", *["program_started"] * 3])
+
+
+class Noting(RecorderCase):
+    async def test_a_chain_that_is_broken_stays_as_it_is(self):
+        await self.begin()
+        self.assertTrue(self.recorder.program.can_record())
+        with patch.object(self.recorder.chain, "problem", lambda: "it is broken"):
+            self.assertFalse(self.recorder.program.can_record())
 
 
 class Storing(RecorderCase):
@@ -258,9 +337,13 @@ class Reading(RecorderCase):
 
     async def test_every_filter_works(self):
         await self.begin()
-        for n in range(3):
-            await self.post(decision(agent_id=f"agent:{n}", reason=f"R{n}"))
+        sent = [decision(agent_id=f"agent:{n}", reason=f"R{n}") for n in range(3)]
+        for record in sent:
+            await self.post(record)
+        name = sent[1]["record_id"]
         reply = await self.find(
+            after="1",
+            record_id=name,
             agent_id="agent:1",
             result="denied",
             reason="R1",
@@ -274,15 +357,18 @@ class Reading(RecorderCase):
             {name: found[name] for name in found if name != "records"},
             {
                 "query": {
+                    "after": 1,
                     "agent_id": "agent:1",
                     "end": "2027-01-15T08:00:00.124Z",
                     "reason": "R1",
+                    "record_id": name,
                     "record_type": "authorization_decision",
                     "result": "denied",
                     "start": "2027-01-15T08:00:00.000Z",
                 },
                 "total_records": 1,
                 "returned_records": 1,
+                "deleted_records": {},
                 "cursor": None,
             },
         )
@@ -312,6 +398,12 @@ class Reading(RecorderCase):
             {"limit": "101"},
             {"limit": "x"},
             {"limit": "٣"},
+            {"after": "-1"},
+            {"after": "x"},
+            {"after": "٣"},
+            {"after": "9" * 30},
+            {"record_id": ""},
+            {"record_id": "x" * 1001},
             {"result": "maybe"},
             {"record_type": "decision"},
             {"cursor": "1"},

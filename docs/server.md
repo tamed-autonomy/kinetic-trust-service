@@ -317,10 +317,11 @@ of what the program has printed. Then:
 
 1. Look for the newest database, for example on the old disk. If you find it, use that one.
    Nothing else has to be done.
-2. If it is gone for good, do not go on with the old copy, also not with `witness renew`. It
-   has forgotten which requests were used, so somebody could use them again. There is no
-   command yet that brings an old copy back safely. Make the program again under a new
-   name.
+2. If it is gone for good, do not go on with the old database, also not with
+   `witness renew`. It has forgotten which requests were used, so somebody could use them
+   again. Make a new program from an [encrypted copy](#copies-and-the-way-back). The old
+   database itself is a good source for one: put the files of the witness away, and run
+   `ktp-admin backup make` for its directory before anything starts there again.
 3. Enter again what was taken away. The program lists it, up to twenty changes with the
    names of their records, and `changes.json` has all of them. If it says that there can be
    older ones, or others that the witness never heard of, look in the Flight Recorder.
@@ -340,6 +341,167 @@ copy must not bring back what was taken away.
 
 A witness is not declared in the draft. Without one, `witness` on the status page is `null`,
 and so it is in the record of each start.
+
+### Copies, and the way back
+
+The witness says that something is lost. It cannot bring it back. For that you need copies
+on another disk. They are encrypted. Whoever keeps them sees only of which program and time
+each one is, how many records there were, and how large it is.
+
+**The key.** Make it on a computer of your own, once for the zone:
+
+```bash
+ktp-admin backup key recovery.key recovery.pub
+```
+
+Only `recovery.key`, with its passphrase, opens a copy. Keep it away from the programs and
+from the copies, and in more than one place: without it, every copy is worthless. A program
+needs only `recovery.pub`. The key is for X25519 and ML-KEM-768 together, by RFC 9180.
+
+**A copy.** Run this as the system user of the program, while it runs, for each of the three
+programs. By KTP-RECOVERY, even a zone of the lowest level loses at most an hour of the
+Flight Recorder and of the trust scores. So let the scheduler of your system do it every
+hour.
+
+```bash
+ktp-admin backup make /srv/ktp/oracle --zone /srv/ktp/zone \
+  --key recovery.pub --to /Volumes/copies/ktp --days 30
+```
+
+- The copy shows the database at one moment. The command waits up to ten seconds until the
+  Flight Recorder has confirmed everything. If it does not, the copy has the records that
+  still wait. The program signs the copy with its certificate, and the command reads all of
+  it again before it gets its name. The name has the whole identifier of the program, so
+  several zones can use one place.
+- The command reads the whole database first. If something in it is damaged, there is no
+  copy, and the older ones stay. The program itself may not have noticed that yet, because it
+  reads only what it needs. So let somebody see it when this command fails.
+- With `--days`, at least 1, it deletes copies of the same program that are older, apart from
+  the newest of them. So if the clock is ahead by years, the last good copy stays. A restored
+  program has a new name, so it never deletes the copies of the former one: do that yourself.
+  A copy still holds what the [retention rules](#how-long-records-are-kept) have deleted
+  since, so do not keep copies longer than you need them.
+- While it works, it writes the file `copying.db` in the directory of the program. That one is
+  not encrypted, like the database beside it, and as large. It is deleted at the end, and at
+  the latest by the next copy. If the program would have too little room beside it, the
+  command makes no copy and says how much is missing.
+- The program looks for its newest copy every few seconds, and tells the Flight Recorder of
+  it. Once there was one, the status page warns if none was made for 25 hours.
+- A copy has neither the secret of the program nor the key of its certificate. The keys with
+  which it signs are in the database, but only that secret opens them. The certificate itself
+  is in the copy, and is no secret.
+- If the program does not run, the copy has the last time that its database knew. So an old
+  database never makes a copy that looks new.
+- The directory of the zone is no program. Copy it with ordinary tools whenever something in
+  it changes, and keep it as secret as it is. Without the key of its authority you have to
+  begin the whole zone again.
+
+`ktp-admin backup check COPY --zone /srv/ktp/zone` shows of which program and time a copy
+is, and that nobody has changed it. If that time is later than now, it says so: one of the
+two clocks was wrong, and nobody knows how old the copy is. The command does not need the
+recovery key. Only a restore shows that the key still opens it, so try that from time to
+time, in a directory that you delete afterwards.
+
+**The way back.** A restored program is a new one, with a new name, key and certificate.
+Otherwise the former one could come back beside it, and nobody could tell them apart.
+
+1. Restore the copy, as the system user of the new program. `--witness` is the second place
+   of the former one, if you still have it:
+
+   ```bash
+   ktp-admin backup restore COPY --zone /srv/ktp/zone --key recovery.key \
+     --to /srv/ktp/oracle-2 --name oracle-2 --witness /Volumes/second/ktp/oracle
+   ```
+
+   Never use a name twice. The command refuses the declared one and all that the copy knows,
+   but it cannot know of a program that was restored after the copy and then lost. Add
+   `--with-passphrase` if the files need [a passphrase](#signing-keys), also if the
+   former program had one.
+2. Revoke the certificate of the former program. `former.pem` in the new directory is the
+   one from the copy. If you have issued a newer one since then, revoke that as well. Issue a
+   certificate for `tls.csr` there.
+3. Declare the new name. After a restore of the enforcement point, also declare a higher
+   `replay_domain`: nobody knows which requests were used since the copy, and in a new
+   domain they do not count. It does not start without that. If the program has a witness,
+   give it a new directory, or put the old files away.
+4. Start every program again. The restored one does no work for agents or other programs yet.
+5. See what is missing, and enter it again. An operator can do that now:
+
+   ```bash
+   ktp-admin restored show /srv/ktp/zone --as ~/ktp oracle
+   ```
+
+   The copy knows the place of its newest record in the chain. So the Flight Recorder names
+   all that it got after that, whatever the clocks said. If you gave a witness, its list comes
+   as well. The command says when more can be missing than it names:
+
+   - The Flight Recorder does not have that record, because it is a new one or was restored
+     itself. Then it names all from two minutes before the copy.
+   - It has already deleted what some of the records say.
+   - The witness began after the copy, or had no room for more names.
+
+   For the Flight Recorder itself there is only the witness. The list shortens long changes.
+   This shows all of one:
+
+   ```bash
+   ktp-admin record show /srv/ktp/zone --as ~/ktp RECORD-ID
+   ```
+
+6. Say that this is done. The Flight Recorder keeps who said it and why. Now the program
+   works:
+
+   ```bash
+   ktp-admin restored confirm /srv/ktp/zone --as ~/ktp oracle --reason "Entered one veto again"
+   ```
+
+If the new program is lost before that, restore it the same way. It then shows what is missing
+since both copies. `examples/one_restore.py` does all this with three programs that are lost
+at once.
+
+What is different in a program that came back:
+
+| Program | After the restore |
+|---|---|
+| Oracle | It has new signing keys, and no proof of the former one counts. Each framework has to answer again, and each agent needs a new readiness test. Every agent sleeps, because nobody knows whether it had to since the copy. It wakes up once it has asked for proofs for a good minute, at least every ten seconds, and was well each time. |
+| Enforcement point | It has new signing keys. All open questions to supervisors are gone. |
+| Flight Recorder | It goes on with the old chain. Its next record is a `chain_gap` as in KTP-RECOVERY, and the other programs go on after that. How many records it lost is known only with a witness, and is a little too high if the former program had not told it of the newest ones in the copy. |
+
+Records that waited for the Flight Recorder in the copy are not lost. The new program sends
+them again as they are. If the former one had sent them after the copy, the Flight Recorder
+knows them by their names, and the chain has them only once. If decisions are among them, the
+new program first shows the public keys that the former one had for them, in records
+`key_handed_over`, and retires these keys afterwards.
+
+**What is lost.** Everything between the copy and the loss that nobody enters again:
+
+- Acts that the Oracle had counted since then. The standing of an agent can only be lower
+  for that, because its breaches are on the list.
+- Agents that were registered since then. Register them again. They sleep at first, like all
+  the others.
+- How many requests each agent has made today. The [limit for
+  a day](#what-one-agent-can-have-recorded) counts again from what the copy knew.
+- Reports in the small store of the enforcement point. The Flight Recorder has their
+  decisions, but not their text.
+- Whatever a program had told neither the Flight Recorder nor its witness when it was lost.
+  Usually these are the last two seconds.
+- Records in the Flight Recorder. The other programs have deleted theirs once it had
+  confirmed them.
+
+**What it cannot do.** Nobody checks what you enter again, or that it is all. Somebody who
+has stolen the key of a program's certificate can sign a copy with an earlier date, also
+after you have revoked it. So look at the time of a copy, and take only copies from a place
+that you trust. If you restore the Flight Recorder, replace the signing keys of the other
+programs before you confirm, with the commands that the restore prints: it may have lost the
+records that show such a key, or when one was revoked. A decision from between the loss and
+the new key can stay without anybody who can check its signature, if the record with its key
+is among the lost ones. Only one computer is supported: there is no second program that takes
+over by itself.
+
+A record type for a gap exists in KTP-RECOVERY, but not in KTP-AUDIT. So `chain_gap` is an
+event in a `system_event` here. KTP-RECOVERY wants it signed by the Oracle and kept for good.
+Here nobody signs it, the chain holds it, and its content is kept for as long as you declare
+for `system_event`. The form of a copy, all times here, and that a confirmation of the
+operator is enough, are this package's choice.
 
 ## How programs call each other
 
@@ -518,13 +680,14 @@ the program has forgotten the key.
 **After a loss.** Never put back an older copy of a database. With [a second
 place](#a-second-place) the program notices it.
 
-- *A program's database is lost or old.* It would have forgotten which requests were
-  used and which keys were revoked. Revoke its certificate, declare a program with a
-  new name, and make that one with `create`.
-- *The recorder's database is lost or old, or its chain is broken.* Keep its directory
-  as evidence. Declare a recorder with a new name, and make it with `create`. The other
-  programs begin a new chain there with the record of their next start. It knows no
-  holds, so place yours again.
+- *A database is lost or old.* It would have forgotten which requests were used and which
+  keys were revoked. [Restore an encrypted copy](#copies-and-the-way-back). If there is
+  none, revoke the program's certificate, declare a program with a new name, and make that
+  one with `create`.
+- *The recorder's chain is broken.* Keep its directory as evidence, and restore a copy from
+  before that. Without one, declare a recorder with a new name, and make it with `create`.
+  The other programs begin a new chain there with the record of their next start. It knows
+  no holds, so place yours again.
 
 An old copy of the recorder's database can also have lost holds, searches and
 deletions without a sign, if no other program has sent a record since. `hold place`
@@ -532,8 +695,9 @@ prints the identifier and the number of its record. Keep them. If `verify` does 
 know that identifier, the hold was lost.
 
 **Searching.** The filters are `agent_id`, `record_type`, `reason`, `result`
-(`denied` for the supervision level `silent_veto`, `allowed` for the others), `start`,
-and `end`, which is not included. Each has at most 1,000 characters. A page has at most 100 records (`limit`) and about
+(`denied` for the supervision level `silent_veto`, `allowed` for the others), `record_id`,
+`start`, and `end`, which is not included. `after` is the number of a record, and finds only
+those that follow it in the chain. A text has at most 1,000 characters. A page has at most 100 records (`limit`) and about
 512 KiB. `cursor` of one page gives the next one. A filter that does not exist is an
 error, so that a mistyped one does not look like a complete result. Each search is
 itself recorded, with who searched and which records they got.
