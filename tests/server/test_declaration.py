@@ -108,6 +108,10 @@ class Content(unittest.TestCase):
             ("limits.requests", 1.5),
             ("limits.connections", None),
             ("limits.body", 1),
+            ("limits.requests", 10_001),
+            ("limits.connections", 10_001),
+            ("limits.daily_requests", 0),
+            ("limits.daily_requests", 1_000_001),
             ("replay_domain", None),
             ("replay_domain", 0),
             ("replay_domain", "1"),
@@ -247,6 +251,13 @@ class Signed(unittest.TestCase):
         self.assertEqual(found.program("pep")["port"], 8445)
         self.assertEqual(found.tag, f"3 {found.digest}")
         self.assertEqual(list(found.rules.actions), [REPORT])
+
+    def test_a_day_has_a_limit_in_any_case(self):
+        """Those from before it had a place for it stay valid."""
+        self.assertEqual(self.load().daily_requests, 20_000)
+        for most in (1, 1_000_000):
+            raw = sign_declaration(changed("limits.daily_requests", most), self.key)
+            self.assertEqual(self.load(raw).daily_requests, most)
 
     def test_the_digest_stands_for_the_content(self):
         again = self.load(sign_declaration(copy.deepcopy(BODY), self.key))

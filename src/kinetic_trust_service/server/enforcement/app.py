@@ -9,6 +9,7 @@ import sys
 from functools import partial
 
 from ..common.client import Link
+from ..common.daily import DAILY_TABLES, Daily
 from ..common.geometry import GEOMETRY
 from ..common.program import SIGNING_TABLES, Program
 from ..common.refusal import Refusal
@@ -26,6 +27,7 @@ UPGRADES = (
     ENFORCEMENT_TABLES,
     (*OBSERVING_TABLES, *BYPASS_TABLES),
     ACT_TABLES,
+    DAILY_TABLES,
 )
 
 _READERS = frozenset({"operator", "auditor"})
@@ -59,6 +61,10 @@ class Enforcer:
             kept_days=kept["days"],
             **shared,
         )
+        daily = Daily(
+            *(program.store, program.declaration.daily_requests),
+            **shared,
+        )
         self.oracle = Link(partial(program.client, "oracle"))
         self.gate = Gate(
             *(rules, program.store),
@@ -66,14 +72,15 @@ class Enforcer:
             keys=program.keys,
             oracle=self.oracle.ask,
             observing=observing,
+            daily=daily,
             # An attempt while something waits for its explanation has a record.
             problems=partial(program.problems, besides=self.bypasses.problem),
             unexplained=self.bypasses.is_open,
         )
         program.outbox.watchers += [observing.confirmed, acts.confirmed]
         program.checks += [self.bypasses.altered, self.bypasses.problem]
-        program.advice.append(acts.warnings)
-        program.jobs += [self.bypasses.look, self.bypasses.forget]
+        program.advice += [acts.warnings, daily.warnings]
+        program.jobs += [self.bypasses.look, self.bypasses.forget, daily.close]
         program.tasks += [
             self.oracle.hold,
             partial(self.bypasses.tell, self.oracle.ask),

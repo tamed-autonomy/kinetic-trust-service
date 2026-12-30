@@ -88,7 +88,8 @@ def _digest_of_proof(proof):
 class Gate:
     """``oracle`` sends one question to the Oracle, as ``Client.ask`` does.
 
-    ``observing`` looks later at what each decision has done. ``problems`` says what
+    ``observing`` looks later at what each decision has done. ``daily`` limits how many
+    decisions about one agent are recorded in a day. ``problems`` says what
     keeps this program from doing its work. With any, nothing is decided, because the
     decision could not be recorded. ``unexplained`` says whether the protected data
     shows something that nobody has permitted. Then every action is refused.
@@ -104,6 +105,7 @@ class Gate:
         keys,
         oracle,
         observing,
+        daily,
         problems=lambda: [],
         unexplained=lambda db: False,
         steady=steady,
@@ -115,6 +117,7 @@ class Gate:
         self._keys = keys
         self._oracle = oracle
         self._observing = observing
+        self._daily = daily
         self._problems = problems
         self._unexplained = unexplained
         self._steady = steady
@@ -146,6 +149,7 @@ class Gate:
         async with self._turns.take(attempt.agent):
             if await asyncio.to_thread(self._problems):
                 raise Refusal(503, "UNAVAILABLE", "No action can be decided now")
+            await asyncio.to_thread(self._daily.admit, attempt.agent)
             decision = await self._decide(case)
         if case.refusal is not None:
             raise case.refusal
@@ -347,6 +351,7 @@ class Gate:
             content=self._content(case, decision, account, carrier),
         )
         self._put(db, record)
+        self._daily.count(db, case.attempt.agent)
         self._observing.decided(db, record, written=written)
         if decision.reason == _VETO:
             self._put(db, self._veto(record))

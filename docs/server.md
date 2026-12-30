@@ -46,7 +46,7 @@ places for answers that only you have. `sign` names the next one that is missing
 | `zone`, `version`, `authority` | The zone, a number that must rise, and the digest of the authority's key |
 | `programs` | For each program its name, the address it listens on, its host name and its port |
 | `time_servers` | Host and port of each time server. The list can be empty. |
-| `limits` | Connections, and requests in a second, that one caller may use |
+| `limits` | Connections, and requests in a second, that one caller may use. `daily_requests` is [how much of one agent is recorded in a day](#what-one-agent-can-have-recorded). Without it, that is 20,000. |
 | `records` | How long the Flight Recorder keeps what, and why. See [below](#how-long-records-are-kept). |
 | `replay_domain` | A number that goes into every Trust Proof. Proofs from before a change of it count no more. |
 | `people` | The public keys of those who answer for agents, who verify a repair, who [stand behind an agent](#who-stands-behind-an-agent), and who judge that. It can be empty. |
@@ -1199,7 +1199,8 @@ readiness test are all about one action.
 
 An agent gets as many proofs in 10 seconds as twice the number of the declared
 actions, and 10 more. After that the answer is 429 with `Retry-After`. Its requests
-are worked on one after the other, so no agent can keep the others waiting.
+are worked on one after the other, so no agent can keep the others waiting. There is also
+[a limit for a day](#what-one-agent-can-have-recorded).
 
 A proof lasts 8 seconds, or less if the agent sets `validity_seconds`, or if the
 readiness test or the attestation behind the agent ends before. KTP allows 10 seconds,
@@ -1492,10 +1493,11 @@ Some answers have the form of KTP-TRANSPORT instead. These attempts are recorded
 | `CALLER_NOT_ADMITTED` | 401 or 503: the certificate of the agent stopped to count while the request waited |
 
 **These have no record**, because the web server turns them away before the enforcement
-point sees them: whoever has no valid certificate, too many requests, headers that
+point sees them: whoever has no valid certificate, too many requests at once, headers that
 occur twice or are too large, a request that follows another declaration, and a wrong
 method or caller on one of the program's own pages. If the program itself cannot work, for
-example without a trusted clock, it answers 503 and records nothing.
+example without a trusted clock, it answers 503 and records nothing. Of too many requests
+[in a day](#what-one-agent-can-have-recorded) it records only the number.
 
 ### What it cannot do yet
 
@@ -1508,12 +1510,38 @@ example without a trusted clock, it answers 503 and records nothing.
 - **Sign a refusal with the facts of now.** Library makes a geometry only of the
   evaluation behind a proof. `decision-geometry.md` wants the inputs that were
   evaluated last.
-- **Limit what one agent writes in a day.** The record of a request without a proof has
-  about 1 KiB, and one of an action that was done has about 25. An agent that uses its
-  limit of 200 requests in 10 seconds without a break makes some gigabytes of records a
-  day, and they stay as long as declared. A full disk stops the zone. So look at the free
-  space, and revoke the certificate of such an agent. The request IDs that were used
-  stay for ever.
+- **Forget the request IDs that were used.** They stay for ever.
+
+### What one agent can have recorded
+
+What an agent asks for leaves records, and they stay as long as declared. The record of
+a request without a proof has about 1 KiB, that of a proof 7, and one of an action that
+was done about 25. A full disk stops the zone. So the Oracle and the enforcement point
+each record only `limits.daily_requests` requests of one agent in a day: the Oracle
+those for a proof, and the enforcement point those for an action.
+
+After that, both answer 429 with `Retry-After` until the day ends, at midnight in UTC.
+**Of these requests there is no record each.** The Flight Recorder gets two
+`system_event`s:
+
+| Event | When |
+|---|---|
+| `daily_limit_reached` | At the first request that was too much |
+| `requests_not_recorded` | On the next day, with the number of them in `refused` |
+
+KTP-AUDIT wants a record of each decision. These requests are not decided, and none of
+them does anything. The status page names each agent that has reached its limit. Look at
+what it does, or declare a larger number. Such an agent does not stop the others.
+While a program does not trust its clock, no day ends.
+
+With 20,000, one agent can fill about 700 MB a day in the Flight Recorder. An agent that
+acts all day needs a new proof for each action every 8 seconds, which makes 10,800.
+Refusals count as well. So declare more for an agent that does many different things all
+day.
+
+The Oracle also remembers each act that was done, because the agent [earned
+something](#what-an-agent-earns) with it or can still do so. That is about half a
+kilobyte, or 10 MB a day at this limit, and nothing deletes it.
 
 ## The agent's side
 

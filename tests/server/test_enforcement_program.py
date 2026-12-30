@@ -78,6 +78,60 @@ class ActingCase(WorkingCase):
         return found
 
 
+class DailyLimit(ActingCase):
+    """Both programs use what the operator has declared."""
+
+    declared = {"limits": {"connections": 8, "requests": 100, "daily_requests": 2}}
+
+    async def warned(self):
+        found = []
+        for url in (self.url, self.pep_url):
+            status = await self.client("operator").get(f"{url}/v1/status")
+            found.append([w for w in status.json()["warnings"] if AGENT in w])
+        return found
+
+    async def test_from_the_declaration_to_the_records_of_the_next_day(self):
+        await self.begin()
+        proofs = [await self.issue() for _ in range(2)]
+        reply = await self.ask("POST", "/v1/trust-proofs", self.wish(), kind="agent")
+        self.assertEqual(reply.status_code, 429, reply.text)
+        for number, proof in enumerate(proofs):
+            reply = await self.act(proof, f"request-{number}")
+            self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual((await self.warned())[1], [])
+        reply = await self.act(proofs[1], "request-2")
+        self.assertEqual(reply.status_code, 429, reply.text)
+        for warnings in await self.warned():
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("had its 2 requests for today", warnings[0])
+        # Now it is tomorrow.
+        for program in (self.oracle.program, self.enforcer.program):
+            with program.store.write() as db:
+                db.execute("UPDATE daily SET day = day - 1")
+        senders = set()
+
+        async def look():
+            reply = await self.client("auditor").get(
+                f"https://localhost:{self.body['programs']['recorder']['port']}"
+                "/v1/flight-recorder/records",
+                params={"record_type": "system_event", "limit": 100},
+            )
+            for entry in reply.json()["records"]:
+                content = entry["record"]["content"]
+                if content.get("event") == "requests_not_recorded":
+                    self.assertEqual((content["limit"], content["refused"]), (2, 1))
+                    senders.add(entry["sender"])
+            return senders
+
+        for _ in range(200):
+            if len(await look()) == 2:
+                break
+            await asyncio.sleep(0.05)
+        self.assertEqual(
+            senders, {self.oracle.program.ktp_id, self.enforcer.program.ktp_id}
+        )
+
+
 class Acting(ActingCase):
     async def test_from_a_proof_to_a_report_and_its_record(self):
         await self.begin()
@@ -325,9 +379,14 @@ class Observing(WatchedCase):
             with self.assertLogs("kinetic_trust_service.server", "WARNING"):
                 reply = await self.act(await self.issue())
                 self.assertEqual(reply.status_code, 200, reply.text)
-                await self.until(self.enforcer.program.advice[-1])
+                await self.until(
+                    lambda: any("counted" in text for text in self.warned())
+                )
             shown = await self.client("operator").get(self.pep_url + "/v1/status")
         self.assertRegex(" ".join(shown.json()["warnings"]), "not counted 1 acts")
+
+    def warned(self):
+        return [text for hint in self.enforcer.program.advice for text in hint()]
 
     def done_until_now(self):
         knowledge = self.oracle.knowledge

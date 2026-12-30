@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives import serialization
 from kinetic_trust_library.v3._jws_keys import public_key
 
 from ..common.client import Link
+from ..common.daily import DAILY_TABLES, Daily
 from ..common.entries import bad, checked, unknown_agent
 from ..common.forms import check_number, check_object
 from ..common.program import SIGNING_TABLES, Program
@@ -49,6 +50,7 @@ UPGRADES = (
     VOUCHER_TABLES,
     BYPASSED_TABLES,
     ACT_TABLES,
+    DAILY_TABLES,
 )
 
 # An agent can have a history of 500 acts.
@@ -93,8 +95,16 @@ class Oracle:
         )
         program.outbox.watchers += self.knowledge.hears
         measuring = Measuring(rules, program.store, self.knowledge, **tools)
+        daily = Daily(
+            *(program.store, program.declaration.daily_requests),
+            put=program.outbox.put,
+            clock=program.clock,
+        )
         self.proofs = Proofs(
-            rules, program.store, measuring, keys=program.keys, **tools
+            *(rules, program.store, measuring),
+            keys=program.keys,
+            daily=daily,
+            **tools,
         )
         self.facts = Facts(rules, measuring, self.proofs, keys=program.keys)
         self.pep = Link(partial(program.client, "pep"))
@@ -103,8 +113,8 @@ class Oracle:
             2 * len(rules.actions) + _MORE_PROOFS, seconds=_LONGEST_WISH
         )
         program.tasks.append(self.pep.hold)
-        program.advice.append(self.knowledge.warnings)
-        program.jobs += [self.proofs.forget, *self.knowledge.jobs]
+        program.advice += [self.knowledge.warnings, daily.warnings]
+        program.jobs += [self.proofs.forget, daily.close, *self.knowledge.jobs]
         program.tell_revocation = partial(self.stops.tell, "key_revoked")
         self.routes = (
             *self._proof_routes(),

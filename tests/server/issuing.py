@@ -1,5 +1,6 @@
 """An Oracle's parts that sign, with a clock that the test sets."""
 
+from kinetic_trust_service.server.common.daily import Daily
 from kinetic_trust_service.server.common.keys import Keys
 from kinetic_trust_service.server.common.records import write_time
 from kinetic_trust_service.server.oracle.app import UPGRADES
@@ -16,6 +17,8 @@ class IssuingCase(Voices, AssessmentCase):
     """A zone in which the agent can get a proof: it is measured, tested and clear."""
 
     UPGRADES = UPGRADES
+    # So many proofs of one agent are recorded in a day.
+    daily_requests = 1000
 
     def register(self, **changes):
         """Register an agent that has seen enough to be more than asleep."""
@@ -46,8 +49,12 @@ class IssuingCase(Voices, AssessmentCase):
         put = put or self.put
         shared = {"put": put, "now": lambda: self.now}
         self.measuring = Measuring(self.rules, self.store, self.knowledge, **shared)
+        self.daily = Daily(self.store, self.daily_requests, put=put, clock=self.clock)
         self.proofs = Proofs(
-            self.rules, self.store, self.measuring, keys=self.keys, **shared
+            *(self.rules, self.store, self.measuring),
+            keys=self.keys,
+            daily=self.daily,
+            **shared,
         )
         self.facts = Facts(self.rules, self.measuring, self.proofs, keys=self.keys)
 

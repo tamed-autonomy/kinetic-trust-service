@@ -97,7 +97,10 @@ def _declaration_draft(options):
                 for kind, port in (("oracle", 8443), ("pep", 8445), ("recorder", 8447))
             },
             "time_servers": [],
-            "limits": {"connections": 8, "requests": 100},
+            "limits": {
+                **{"connections": 8, "requests": 100},
+                "daily_requests": 20_000,
+            },
             "records": RECORDS,
             "replay_domain": 1,
             "people": {},

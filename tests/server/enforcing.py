@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import rfc8785
 
 from kinetic_trust_service.server.common.client import CallFailed, Reply
+from kinetic_trust_service.server.common.daily import Daily
 from kinetic_trust_service.server.common.geometry import GEOMETRY
 from kinetic_trust_service.server.common.keys import Keys
 from kinetic_trust_service.server.common.records import pack_record
@@ -63,6 +64,9 @@ class Direct:
 class EnforcingCase(IssuingCase):
     """The agent has a proof, and the enforcement point is ready for a request."""
 
+    # So many actions of one agent are recorded in a day.
+    daily_actions = 1000
+
     def setUp(self):
         super().setUp()
         self.pep_path = self.path.with_name("pep.db")
@@ -106,6 +110,9 @@ class EnforcingCase(IssuingCase):
         )
         parts = {
             **shared,
+            "daily": Daily(
+                self.pep_store, self.daily_actions, put=self.put, clock=self.clock
+            ),
             "observing": self.observing,
             "unexplained": self.bypasses.is_open,
             "keys": self.pep_keys,
