@@ -302,6 +302,10 @@ class TakingPart(Repairing):
         self.assertEqual(
             (found["entry_class"], found["lineage_id"]), (AWAY, "lineage-2")
         )
+        # This agent sees the reason, but never the breach of somebody else.
+        shown = str(self.knowledge.contests.shown(OTHER))
+        self.assertIn("Nobody took part for", shown)
+        self.assertNotIn(self.breach, shown)
         self.confirm()
         self.assertIsNotNone(self.listed()["closed"])
         self.assertFalse(self.repair(OTHER).reentry_eligible)

@@ -51,6 +51,8 @@ places for answers that only you have. `sign` names the next one that is missing
 | `replay_domain` | A number that goes into every Trust Proof. Proofs from before a change of it count no more. |
 | `people` | The public keys of those who answer for agents, who verify a repair, who [stand behind an agent](#who-stands-behind-an-agent), and who judge that. It can be empty. |
 | `supervision` | Who has to [agree to an action](#who-has-to-agree) that needs supervision. The lists can be empty. |
+| `contests` | Within how many days there has to be [an answer to an agent](#what-an-agent-can-contest), and to whom somebody can turn if there is none or a wrong one. It can be left out. |
+| `published` | A directory for [what people outside can read](#what-people-outside-can-read). It can be left out. |
 | `rules` | What agents can ask for, and how trust is measured. See [below](#the-rules). |
 
 Restart the programs after signing. A program refuses a declaration that is older
@@ -814,6 +816,8 @@ ktp-oracle run /srv/ktp/oracle --zone /srv/ktp/zone
 | `POST /v1/attestations/statement` | Operators, attestors | Takes a signed withdrawal, or what the judge has decided |
 | `POST /v1/breaches/key`, `…/order`, `…/statement`, `…/review` | Operators | Takes the key of somebody who was affected, orders a repair, takes what people signed about it, and gives the verifier all of that |
 | `GET` and `POST /v1/assessments`, `POST /v1/assessments/enter`, `…/suspend` | Operators, `GET` also auditors | Shows and orders readiness tests, takes signed ones, and stops trusting one |
+| `POST /v1/contests`, `GET /v1/agents/{agent_id}/contests` | Agents, for themselves, `GET` also operators and auditors | Takes [what an agent says](#what-an-agent-can-contest) against a breach or a decision, and shows it with the answers |
+| `GET /v1/contests`, `POST /v1/contests/answer` | Operators, `GET` also auditors | Shows all of them, 100 at a time, and answers one |
 | `POST /v1/date` | Operators | Says what date it is, so that the Oracle forgets again what is due after a long pause |
 
 Whatever the operator enters goes to the Flight Recorder, together with who entered
@@ -1031,7 +1035,7 @@ ktp-vouch withdraw signed.json --key dana.key --out withdrawal.json \
   the Oracle enters one, of the class `withdrawal-for-cause`. **As with
   [every breach](#breaches), that can stop the whole zone.** The person was harmed by it,
   and takes part in the repair. A cause also counts if a newer attestation has replaced
-  this one, but not if it happened after the agent had changed.
+  this one, but not if it happened after the agent had changed. The agent can read the cause.
 
 You cannot take that breach back with `ktp-admin breach withdraw`, because somebody else
 has signed it. Only the judge can find that there was no cause.
@@ -1069,6 +1073,42 @@ KTP does not say what a lower one would change. Only the newest reading of a fee
 counts, and none is stored on the disk. After five reports that did not come, a feed
 is silent. If a signal has no reading at all, nobody gets a Trust Proof.
 
+**Report something.** `ktp-sensor` reads a number, or a word that the rules declare, and
+sends it. Your directory needs `secret`, `tls.key` and `tls.pem` with a certificate for a
+sensor:
+
+```bash
+ktp-sensor report /srv/ktp/zone --as /srv/ktp/monitor anomaly --value 12
+ktp-sensor report /srv/ktp/zone --as /srv/ktp/monitor anomaly --every --file /srv/monitor/anomaly
+ktp-sensor report /srv/ktp/zone --as /srv/ktp/monitor anomaly --every --run measure-anomaly --short
+```
+
+With `--every`, it goes on as often as the rules declare for this feed, until a signal ends
+it. Let your system start it. An old number never becomes a new one:
+
+- **A file** counts from when it was written. So write it again for each measurement, also
+  if the number is the same. Write another file beside it and rename that, so that nobody
+  reads half of it. Other users must not be able to write it.
+- **A command** counts from when it began. Its standard output is the reading, and it has to
+  end with 0. After the time in which the feed falls silent, it is killed with everything
+  that it has started. If the system shows a value in a file, such as below `/sys`, use
+  `--run cat`.
+- **Both can name the time themselves:** `{"value": 12, "timestamp": "2027-01-15T08:00:00.000Z"}`.
+  Do that on a disk that keeps only the second of a file, if there can be two in one.
+
+It says each trouble once, with the time, and also when it is over. After each trouble it
+reads the files of the zone and its certificate again. So it goes on by itself once there is
+a declaration that knows the feed, or a word that the source says.
+A program of your own can use `Sensor` in `kinetic_trust_service.server.sense`.
+
+**A silent sensor.** A second feed for the same signal can stand in for the first one. Then
+every decision goes on as before, and nobody would notice that the next silence stops the
+zone. So the Oracle records when a feed falls silent (`feed_silent`) and when it reports
+again (`feed_reports`), with the feed that counts then. The status page warns as long as it
+lasts. After a start, and after the clock was not trusted for a while, each feed has its
+usual time for the first report. KTP-AUDIT has no
+record type for this, so these are events in a `system_event`.
+
 ### Answers of the sovereignty frameworks
 
 Until each framework of the rules has answered about an action, nobody can do it.
@@ -1093,6 +1133,9 @@ everything inside of it, and a framework that would forbid some of it has to ans
 ktp-admin breach enter /srv/ktp/zone --as ~/ktp-operator AGENT_ID act-outside-decision \
   --at 2027-01-15T08:00:00Z --affected zone:example --reason 'What happened'
 ```
+
+The agent [can read the reason](#what-an-agent-can-contest), but not whom it affected. So
+name nobody in the reason who has to stay unknown.
 
 The Oracle also enters one by itself, if the enforcement point finds
 [something that was done after a refusal](#what-was-really-done).
@@ -1410,6 +1453,54 @@ A breach needs its place in the Flight Recorder before it can be repaired. One t
 entered with an earlier version of these programs never gets it. Stop the enforcement
 point, withdraw that breach, enter it again, and start the enforcement point.
 
+### What an agent can contest
+
+An agent can say that a breach on its list or a decision about it was wrong. KTP-REPAIR
+wants that for every breach, and KTP-HUMAN wants a way that never depends on what is
+contested. So this also works for an agent that sleeps, that a breach stops, or that you have
+removed. Declare in `contests` within how many days you answer, and to whom somebody can turn
+after that:
+
+```json
+"contests": {"answer_days": 14, "escalation": "Write to the board: board@example.com"}
+```
+
+The agent hears both when it files. The status page says how many wait and until when, and
+which one is late. Then look at it and answer:
+
+```bash
+ktp-admin contest list /srv/ktp/zone --as ~/ktp-operator
+ktp-admin contest answer /srv/ktp/zone --as ~/ktp-operator contest-… --right \
+  --reason 'The log was of another agent'
+```
+
+- **An answer corrects nothing.** If a breach never happened, withdraw it first: the command
+  does not take `--right` before that. If a decision was wrong, correct what it rests on, and
+  let the agent ask again. No decision is changed afterwards.
+- **A breach that follows from [a withdrawal for a cause](#who-stands-behind-an-agent)** can
+  be taken back only by the judge, and only before the attestation ends. After that nobody
+  can, and you can only answer `--wrong`. Say in the reason why.
+- The Flight Recorder keeps the filing and the answer, with both reasons, and whether the
+  answer was late. The Oracle forgets a contest once it was answered for as many days as
+  `system_event` is kept. One that nobody has answered stays.
+- One thing can be contested once, and 20 contests of one agent can wait at the same time.
+  If the operator did not answer well, the way goes on where `escalation` says, outside of
+  these programs. Nobody checks that somebody is there.
+- For a decision, the Oracle asks the enforcement point whom it was about. If that does not
+  answer within five seconds, the agent has to come back later. Nobody finds the decisions
+  that an enforcement point has forgotten: refusals after the days that their records are
+  kept, and after [a restore](#copies-and-the-way-back) whatever came after the copy.
+- An agent whose certificate was revoked or has ended cannot reach the Oracle. Its owner has
+  to turn to `escalation`.
+- If a framework forbade an action, neither you nor a contest can change that. Only the
+  framework can.
+- An agent sees its own breaches, with the reasons that somebody wrote. If a breach of
+  another agent in its lineage stops it, it does not see that one and cannot contest it. It
+  can contest its own refused decision.
+- After a restore of the Oracle, a contest that was filed after the copy has to be filed
+  again, and one that was answered after the copy waits again. Give the same answer. The
+  Flight Recorder has both.
+
 ### Readiness tests
 
 Before an agent may do something, somebody else has to test that it can. That is the
@@ -1535,6 +1626,75 @@ Neither stops work that has already begun. Changing or removing an agent also re
 its proofs. If an agent revokes its own proof again, nothing changes, so there is no
 stop and no header.
 
+### What people outside can read
+
+Every program asks for a certificate of the zone. So somebody outside cannot ask the Oracle
+how to get a repair, or which keys count. KTP-ZONES and KTP-REPAIR want that published. If
+the declaration names a directory in `published`, the Oracle writes these files there every
+minute, and any web server can show them:
+
+| File | Content |
+|---|---|
+| `ktp-zone` | The page `/.well-known/ktp-zone`, and the names of the other files |
+| `keys.json` | The keys of the Oracle, without the revoked ones, as `/v1/keys` shows them |
+| `revoked-keys.json` | The signed list of its revoked keys |
+| `repair.json` | `profile`: what the rules say about repairs, with the `route`, which tells how to ask for one. `account`: how many breaches are open, what the zone can repair, and its tier. It is `null` if that cannot be told. |
+| `authority.pem`, `revoked.pem` | The certificate of the zone's authority, and its list of revoked certificates |
+
+```bash
+mkdir -m 755 /srv/ktp-public
+```
+
+Make the directory for this alone, as the user of the Oracle, and let only that user write
+there. No program starts if by its name the directory contains its own files or those of the
+zone, or is among them, because a web server would show them. If only a link leads there, the
+Oracle notices that before it writes, and warns. The declaration also refuses one that has
+a [witness](#a-second-place) in it. Let the web server show `ktp-zone` as
+`/.well-known/ktp-zone`, with the type `application/json`, and the others beside it. This
+package has no web server for that.
+
+**Check it.** A web server, or whoever hands the files on, can change them. So the Oracle
+signs each of the first four with the key of its certificate. Whoever has all six files in
+one directory needs only the fingerprint of the zone's authority, which is the `authority`
+of the declaration. They have to get that from you on another way, not from the web server:
+
+```bash
+ktp-zone verify ./files --authority sha256:…
+```
+
+The command asks nobody, and needs no certificate and none of the server's packages. It
+refuses files that were changed, exchanged, signed by something else than an Oracle of this
+zone, or signed with a certificate that has ended or is revoked by the list beside them. Each
+of the four signed files counts for an hour, so an old copy cannot hide for longer that a
+key was revoked. Whoever changes files could still hold back the newest ones for that hour.
+
+**It cannot tell that the list of revoked certificates is an old one.** `revoked.pem` counts
+until the certificate of the authority ends, because the key of the authority is not at hand
+every hour. Whoever has stolen the key of an Oracle can sign new files, and add the list
+from before the theft was noticed. That works until the certificate of that Oracle ends. So
+keep a copy of the newest list, and name it the next time. An older one is refused then:
+
+```bash
+ktp-zone verify ./files --authority sha256:… --revoked ./revoked-from-last-time.pem
+```
+
+The command prints the number of the list. If you doubt it, ask somebody of the zone for the
+present number. For such a case it helps if the certificate of the Oracle counts for only a
+short time.
+
+The command also refuses files that other users can change. If your system makes new files
+writable for a group, run `chmod -R go-w ./files` first.
+
+**Nobody is named.** The files name no agent, no breach and nobody who took part in a
+repair. But in a zone with few agents, the numbers alone can tell those who know it who a
+breach was about. Decide with that in mind whether you publish them.
+
+As long as the Oracle has a problem, for example because its clock is not sure, or the
+Flight Recorder has not confirmed its start, it writes nothing, and the old files end. It
+goes on with its work if it cannot write the files. `ktp-admin program status` warns then, and also if
+there were no new ones for three minutes. The form of the files, the signature, the hour
+and the minute are this package's choice.
+
 ## The enforcement point
 
 It holds what agents want to change, and is the only way to it. Make it as its own
@@ -1547,7 +1707,8 @@ ktp-enforce run /srv/ktp/pep --zone /srv/ktp/zone
 
 It has some pages of its own. `POST /v1/stops` is for the Oracle, `GET
 /v1/requests/{request_id}` tells an agent what came of an earlier request,
-`GET /v1/bypasses` and `POST /v1/bypasses/close` are about
+`GET /v1/decisions/{decision_id}` tells only the Oracle whose decision that was, `GET
+/v1/bypasses` and `POST /v1/bypasses/close` are about
 [what nobody permitted](#what-was-really-done), and those below `/v1/questions` about
 [who has to agree](#who-has-to-agree). Everything
 else is a request for an action, whatever its method and its path. An action that the
@@ -1896,6 +2057,10 @@ sovereignty constraint there is also `X-KTP-Veto-Type`.
 | 403 `POLICY_VIOLATION` | Anything else, such as an action that nobody declared, a breach, no readiness test, a request ID that was used, [somebody who has not agreed](#who-has-to-agree), or [something in the data that nobody permitted](#what-was-really-done) |
 | 503 `ORACLE_UNAVAILABLE` | The Oracle does not answer, or its facts got too old three times before the action could begin |
 
+Each answer that has a record names it in `X-KTP-Decision-ID`. With that name the agent can
+[contest the decision](#what-an-agent-can-contest). The RFC has no header for it, so this one
+is this package's choice.
+
 The agent does not hear the exact reason. The Flight Recorder has it, together with what
 the decision rests on: the geometry, the readings, the answers of the frameworks, the
 breaches, and the whole decision about the readiness test. The record of a refusal says
@@ -1983,7 +2148,16 @@ wants that. It needs the digest that `show` prints.
 declare, or inside of a declared range, or the command does not even ask. If the action is
 refused, it says who refused it, the code, and what to do about it if that is known.
 
-The command first prints the name of the request, so that you can ask for the result if
+If the agent thinks that a refusal or a breach is wrong, it can [contest
+that](#what-an-agent-can-contest). `contests` shows the breaches that stand against it, what
+it has contested, and the answers:
+
+```bash
+ktp-agent contests /srv/ktp/zone --as ~/ktp-writer
+ktp-agent contest /srv/ktp/zone --as ~/ktp-writer dr-… --reason 'The Oracle was only slow'
+```
+
+The command `act` first prints the name of the request, so that you can ask for the result if
 you stop it. The exit code is 0 if the action was done, 1 if it was not, and 3 if nobody
 knows. With 3, use `ktp-agent result` ten seconds later.
 
@@ -2007,6 +2181,9 @@ async with Agent(identity, declaration) as agent:
   After a refusal it gets a new one.
 - It does one thing at a time, because the enforcement point takes one request of an
   agent at a time.
+- `await agent.contest(name, reason)` contests a decision or a breach, and
+  `await agent.contests()` returns what `ktp-agent contests` shows. `Refused` and `Done` have
+  the name of the decision in `decision_id`.
 - `Refused` means that the answer was no. It says what was decided, and KTP-CORE wants no
   more to be read into it. `remedy` and `wait` say what to do, if that is known.
 - After a lost answer it asks what came of the request, and sends it once more if
@@ -2143,9 +2320,10 @@ program stops, it takes no new request and gives the running ones ten seconds.
   every zone, so this guide says them and not the declaration.
 - An unfinished TLS handshake counts for no caller, because nobody knows yet who it
   is.
-- `GET /.well-known/ktp-zone` asks for a certificate, as every page does. So nobody
-  outside the zone can discover it. It leaves out the members of KTP-ZONES that this
-  server has no answer for, such as the zone type, the ingress and the governance.
+- `GET /.well-known/ktp-zone` asks for a certificate, as every page does. For people
+  outside, the Oracle can write it [into a file](#what-people-outside-can-read), which a web
+  server has to show. It leaves out the members of KTP-ZONES that this server has no answer
+  for, such as the zone type, the ingress and the governance.
 - KTP-TRANSPORT shows `AGENT_HIBERNATING` in its example for a refused proof, and
   `AUTHZ_HIBERNATING` in its registry of codes. The Oracle uses the one of the example.
 - KTP-ORACLE gives each revocation a reason, and tells the agent. Here a revoked proof
@@ -2170,6 +2348,12 @@ program stops, it takes no new request and gives the running ones ten seconds.
 - KTP-REPAIR keeps a reconciliation open to those whom the breach affected, and names no
   end. Here nobody can add anything after the days of `reconciliation`, because the names
   are gone then.
+- `hand-back.md` wants a contest to go to somebody who is neither the agent nor the
+  operator nor who measured it. Here [the operator answers](#what-an-agent-can-contest), and
+  `escalation` only names somebody else. So this is no `ContestPath` of that document.
+  KTP-HUMAN also wants a declared deadline for the escalation, the competence of whoever
+  answers, and a safeguard against conflicts of interest. The declaration has no place for
+  these, so write them where `escalation` leads.
 - When Soul refuses a proof, the Oracle answers with `AUTHZ_SOUL_VETO` of
   KTP-TRANSPORT. The headers `X-KTP-Veto` and `X-KTP-Veto-Type` of KTP-CORE belong to
   the refusal of an action, and no action was tried yet.

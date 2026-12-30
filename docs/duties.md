@@ -76,11 +76,13 @@ own store of reports. The [server guide][server] has the details and the limits.
 | Make copies, and restore them without bringing back what was taken away | Commands make encrypted copies, check them, and make a new program from one. It has another name, forgets what must not count, names what is missing, and does no work until the operator says that this is entered again. Nobody checks that word. Somebody has to run the commands, and to keep the copies and their key elsewhere. |
 | Retain, query and erase records | As declared, with holds |
 | Breaches and their repair | An operator enters one, and orders its repair. Everybody signs on a computer of their own, and a verifier checks it. The record in the Flight Recorder closes the breach. The Oracle follows the tier of the zone, and enters by itself that the rules are broken if breaches recur. Nobody checks what a verifier says about their independence, except that they are no party and not the Oracle. The operator publishes the reproduction. |
+| Hear what an agent contests | It can file against a breach or a decision about it, also while it is stopped. An operator answers within the declared days, and the status page says what is late. Who comes after the operator is only named. |
+| Tell people outside how to ask for a repair, and which keys count | If the operator declares a directory, the Oracle writes signed files there every minute, and a command checks them. Showing them on a web server is left to the operator. |
 | Somebody accountable behind an agent | A person outside the zone signs an attestation, and can withdraw it without the operator. The judge whom the rules name decides whether it was false. Nobody checks that the person, the institution and what they can lose are real, except the operator who enters it. |
 
 **It does none of the rest**: people as requesters or supervisors, sponsors and their
-bonds, encrypted evidence archives, review routes, hand-backs, single-use
-grants and leases, effect budgets, enclosures, federation, and work that takes time. It
+bonds, encrypted evidence archives, review routes for anybody but agents, hand-backs,
+single-use grants and leases, effect budgets, enclosures, federation, and work that takes time. It
 refuses what would need them, or its rules cannot say it.
 
 [usage]: https://github.com/tamed-autonomy/kinetic-trust-library/blob/main/docs/native-v3-usage.md

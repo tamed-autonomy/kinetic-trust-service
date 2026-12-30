@@ -8,15 +8,17 @@ import asyncio
 import sys
 from dataclasses import replace
 from functools import partial
+from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
 from kinetic_trust_library.v3._jws_keys import public_key
 
-from ..common.client import Link
+from ..common.client import CallFailed, Link
 from ..common.daily import DAILY_TABLES, Daily
-from ..common.entries import bad, checked, unknown_agent
+from ..common.entries import bad, checked, unknown, unknown_agent
 from ..common.forms import check_number, check_object
-from ..common.program import SIGNING_FORGET, SIGNING_TABLES, Program
+from ..common.keys import KeyRefused
+from ..common.program import SIGNING_FORGET, SIGNING_TABLES, Program, after_in
 from ..common.proof_check import DECISION, PROOF
 from ..common.records import write_time
 from ..common.restored import RESTORED_TABLES
@@ -27,6 +29,7 @@ from ..common.witness import WITNESS_TABLES
 from ..repair.review import LARGEST_STATEMENT
 from .acts import ACT, ACT_TABLES
 from .bypassed import BYPASSED_TABLES
+from .contests import CONTEST_TABLES, DECISION_ID
 from .evidence import (
     AMENDING_TABLES,
     KNOWLEDGE_TABLES,
@@ -37,7 +40,9 @@ from .evidence import (
 from .facts import Facts
 from .measuring import MEASURING_TABLES, Measuring
 from .proofs import LONGEST_PROOF, PROOF_TABLES, Proofs
+from .publishing import Publishing
 from .repairs import REPAIR_TABLES
+from .silence import SILENCE_TABLES
 from .stops import Stops
 
 __all__ = ["FORGET", "UPGRADES", "Oracle", "main"]
@@ -55,6 +60,7 @@ UPGRADES = (
     DAILY_TABLES,
     WITNESS_TABLES,
     RESTORED_TABLES,
+    (*SILENCE_TABLES, *CONTEST_TABLES),
 )
 
 # What must not count in a restored Oracle without being entered again. Every agent
@@ -89,6 +95,21 @@ _LONGEST_WISH = 10
 # In as many seconds an agent needs one proof for each action. This is how many more it
 # can ask for, because refusals and lost answers count as well.
 _MORE_PROOFS = 10
+# So many seconds an agent waits until somebody says whose decision it contests.
+_LONGEST_LOOK = 5
+# So often an agent can file a contest in as many seconds as above, and so many agents can
+# wait for that answer at the same time.
+_FILINGS, _AT_ONCE = 10, 10
+
+
+# The names of the other files, for whoever finds the page of the zone first.
+_PUBLISHED = {
+    "keys": "keys.json",
+    "revoked_keys": "revoked-keys.json",
+    "repair": "repair.json",
+    "authority": "authority.pem",
+    "revoked_certificates": "revoked.pem",
+}
 
 
 class Oracle:
@@ -104,7 +125,7 @@ class Oracle:
             purposes=(PROOF, DECISION, ACT),
         )
         program, rules = self.program, self.program.declaration.rules
-        kept = program.declaration.body["records"]["kept"]["reconciliation"]
+        kept = program.declaration.body["records"]["kept"]
         tools = {"put": program.outbox.put, "now": program.clock.milliseconds}
         self.knowledge = Knowledge(
             rules,
@@ -112,7 +133,9 @@ class Oracle:
             put=program.outbox.put,
             clock=program.clock,
             people=program.declaration.people,
-            kept_days=kept["days"],
+            kept_days=kept["reconciliation"]["days"],
+            contests=program.declaration.contests,
+            contest_days=kept["system_event"]["days"],
         )
         program.outbox.watchers += self.knowledge.hears
         measuring = Measuring(rules, program.store, self.knowledge, **tools)
@@ -133,15 +156,27 @@ class Oracle:
         self._turns = Turns(
             2 * len(rules.actions) + _MORE_PROOFS, seconds=_LONGEST_WISH
         )
+        self._filings = Turns(_FILINGS, seconds=_LONGEST_WISH, at_once=_AT_ONCE)
         program.tasks.append(self.pep.hold)
         program.advice += [self.knowledge.warnings, daily.warnings]
         program.jobs += [self.proofs.forget, daily.close, *self.knowledge.jobs]
         program.tell_revocation = partial(self.stops.tell, "key_revoked")
+        if program.declaration.published is not None:
+            publishing = Publishing(
+                program.declaration.published,
+                self._public_pages,
+                identity=program.identity,
+                now=program.clock.milliseconds,
+                apart_from=(Path(directory), Path(zone_directory)),
+            )
+            program.advice.append(publishing.warnings)
+            program.tasks.append(publishing.keep)
         self.routes = (
             *self._proof_routes(),
             *self._agent_routes(),
             *self._sensor_routes(),
             *self._entry_routes(),
+            *self._contest_routes(),
             *self._attestation_routes(),
         )
 
@@ -190,6 +225,22 @@ class Oracle:
             Route("GET", "/v1/sensors", self._list_feeds, callers=_READERS),
             Route("POST", readings, self._take_reading, callers=_SENSOR),
             Route("POST", f"{readings}/batch", self._take_batch, callers=_SENSOR),
+        )
+
+    def _contest_routes(self):
+        contests = "/v1/contests"
+        return (
+            Route("GET", contests, self._list_contests, callers=_READERS),
+            Route("POST", contests, self._contest, callers=_AGENT),
+            Route(
+                "POST", f"{contests}/answer", self._answer_contest, callers=_OPERATOR
+            ),
+            Route(
+                "GET",
+                "/v1/agents/{agent_id}/contests",
+                self._show_contests,
+                callers=_READERS | _AGENT,
+            ),
         )
 
     def _entry_routes(self):
@@ -269,8 +320,9 @@ class Oracle:
         headers = await self.stops.tell(event, agent)
         return replace(response, headers=headers)
 
-    async def _show_zone(self, request):
-        """Say what somebody who comes here first needs, in the form of KTP-ZONES.
+    def _about_zone(self):
+        """Return what somebody who comes here first needs, in the form of KTP-ZONES, or
+        None without a key.
 
         KTP-TRANSPORT wants the release and the profile apart from each other. This is
         a hint. What counts is the declaration, which every program has.
@@ -278,25 +330,54 @@ class Oracle:
         program = self.program
         key = program.keys.current(PROOF)
         if key is None:
-            raise Refusal(503, "UNAVAILABLE", "The Oracle has no key yet")
+            return None
         pem = public_key(key.jwk).public_bytes(
             serialization.Encoding.PEM,
             serialization.PublicFormat.SubjectPublicKeyInfo,
         )
-        return json_response(
-            {
+        return {
+            "zone_id": program.declaration.zone,
+            "ktp_release": "v3.0.0",
+            "transport_profiles": ["ktp-json-jws-v1"],
+            "trust_oracle": {
+                "url": program.declaration.url("oracle"),
+                "public_key": pem.decode("ascii"),
+                "quorum": "1-of-1",
+            },
+            "requirements": {"soul_enforcement": True},
+            "federation": {"mode": "closed", "trusted_zones": []},
+        }
+
+    async def _show_zone(self, request):
+        found = self._about_zone()
+        if found is None:
+            raise Refusal(503, "UNAVAILABLE", "The Oracle has no key yet")
+        return json_response(found)
+
+    def _public_pages(self):
+        """Return what people outside can read, or None while this Oracle cannot work.
+
+        KTP-REPAIR wants the zone to publish how to ask for a repair, and how it stands.
+        That is about the whole zone, and names no agent and no breach.
+        """
+        program, keys = self.program, self.program.keys
+        about = self._about_zone()
+        if about is None or program.problems():
+            return None
+        try:
+            revoked = keys.revocation_list()
+        except KeyRefused:
+            return None
+        return {
+            "ktp-zone": {**about, "published": _PUBLISHED},
+            "keys.json": keys.public_list(),
+            "revoked-keys.json": revoked,
+            "repair.json": {
                 "zone_id": program.declaration.zone,
-                "ktp_release": "v3.0.0",
-                "transport_profiles": ["ktp-json-jws-v1"],
-                "trust_oracle": {
-                    "url": program.declaration.url("oracle"),
-                    "public_key": pem.decode("ascii"),
-                    "quorum": "1-of-1",
-                },
-                "requirements": {"soul_enforcement": True},
-                "federation": {"mode": "closed", "trusted_zones": []},
-            }
-        )
+                "profile": program.declaration.body["rules"]["repair"],
+                "account": self.knowledge.account(),
+            },
+        }
 
     @staticmethod
     def _wish(request, *members):
@@ -521,6 +602,55 @@ class Oracle:
         name = request.members(breach_id=str)["breach_id"]
         review = await asyncio.to_thread(self.knowledge.repairs.review, name)
         return json_response(review)
+
+    async def _list_contests(self, request):
+        page = self.knowledge.contests.page
+        found = await asyncio.to_thread(page, after_in(request.query))
+        return json_response(found)
+
+    async def _show_contests(self, request):
+        """Show an agent what is said against it, and what it has said about that. It can
+        have a breach and no registration any more."""
+        shown, agent = self.knowledge.contests.shown, self._agent_of(request)
+        return json_response(await asyncio.to_thread(shown, agent))
+
+    async def _contest(self, request):
+        """Take what an agent says, whatever else it cannot do now."""
+        agent, body, contests = (
+            request.caller.ktp_id,
+            request.json(),
+            self.knowledge.contests,
+        )
+        async with self._filings.take(agent):
+            about, name = contests.read(body)
+            if about == DECISION_ID and await self._decided_about(name) != agent:
+                raise unknown("decision")
+            found = await self._enter(contests.file, body, request=request)
+        return json_response(found, 201)
+
+    async def _decided_about(self, name):
+        """Return the agent that a decision is about, or None."""
+        try:
+            reply = await self.pep.ask(
+                "GET", f"/v1/decisions/{name}", seconds=_LONGEST_LOOK, again=True
+            )
+            match reply.status, reply.json():
+                case 200, {"agent_id": str(agent)}:
+                    return agent
+                case 404, _:
+                    return None
+        except CallFailed:
+            pass
+        raise Refusal(
+            503,
+            "UNAVAILABLE",
+            "The enforcement point does not say whose decision it was",
+        )
+
+    async def _answer_contest(self, request):
+        body = request.json()
+        await self._enter(self.knowledge.contests.answer, body, request=request)
+        return json_response(body)
 
     async def _list_tests(self, request):
         found = await asyncio.to_thread(self.knowledge.assessments.listed)

@@ -1,4 +1,4 @@
-"""``ktp-agent``: send one request as an agent, or ask what came of one."""
+"""``ktp-agent``: send one request as an agent, ask what came of one, or contest that."""
 
 import argparse
 import sys
@@ -11,6 +11,7 @@ from .common.command import Mistake, passphrase_option, plain, run_command
 from .common.documents import read_object
 from .common.files import read_public
 from .common.supervisors import SELF_CHECK
+from .oracle.contest_commands import print_contest
 from .supervise_command import answer_question, digest_option, show_question
 
 __all__ = ["main"]
@@ -110,6 +111,32 @@ def _result(options):
     _tell(done)
 
 
+def _contest(options):
+    found = _ask(options, lambda agent: agent.contest(options.name, options.reason))
+    print("Filed:")
+    print_contest(found)
+
+
+def _contests(options):
+    found = _ask(options, lambda agent: agent.contests())
+    breaches, contests = found["breaches"], found["contests"]
+    if not breaches and not contests:
+        print(
+            "Nobody has entered a breach of this agent, and it has contested nothing."
+        )
+    if breaches:
+        print("What somebody has entered. Each can be contested once:")
+    for breach in breaches:
+        # What happened is forgotten after a while.
+        reason = plain(breach["reason"] or "forgotten")
+        print(f"{breach['breach_id']}  {breach['entry_class']}")
+        print(f"  {breach['breached_at']}: {reason}")
+    if contests:
+        print("What this agent has contested:")
+    for contest in contests:
+        print_contest(contest)
+
+
 def main(arguments=None):
     parser = argparse.ArgumentParser(
         prog="ktp-agent", description="Ask for an action as an agent of a KTP zone."
@@ -120,6 +147,8 @@ def main(arguments=None):
         ("result", _result, "Ask whether an earlier request was done"),
         ("show", _show, "Show a request that somebody has to agree to"),
         ("confirm", _confirm, "Sign that the agent still wants a request"),
+        ("contest", _contest, "Say why a breach or a decision about it is wrong"),
+        ("contests", _contests, "Show what can be contested, and the answers"),
     ):
         found = commands.add_parser(
             name, help=text, description=text, parents=[passphrase_option()]
@@ -140,7 +169,12 @@ def main(arguments=None):
                 metavar="SECONDS",
                 help="so long at most if somebody has to agree first",
             )
-        else:
+        elif name == "contest":
+            found.add_argument(
+                "name", help="that of the breach, or of the decision that a refusal has"
+            )
+            found.add_argument("--reason", required=True, help="for the operator")
+        elif name != "contests":
             found.add_argument("request_id", help="the name of the request")
         if name == "confirm":
             digest_option(found)

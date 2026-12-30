@@ -305,8 +305,9 @@ class Closings:
                     entered_at=now,
                     affected=[order["seeker"]],
                     parties={order["seeker"]: [order["seeker"]]},
-                    reason=f"Nobody took part for {agent['agent_id']} in the repair of "
-                    f"{breach['breach_id']}",
+                    # The agent can read this. It hears of no breach but its own.
+                    reason=f"Nobody took part for {agent['agent_id']}, as the order "
+                    f"{order['order_id']} wanted",
                     by=by,
                 )
                 db.execute(

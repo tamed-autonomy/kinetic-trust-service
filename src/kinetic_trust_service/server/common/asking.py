@@ -103,6 +103,8 @@ def ask_as(options, participant, question, *, code=1):
         more = [] if error.remedy is None else [error.remedy]
         if error.wait is not None:
             more.append(f"Seconds to wait: {error.wait}")
+        if error.decision_id is not None:
+            more.append(f"If that is wrong: ktp-agent contest with {error.decision_id}")
         raise Mistake(str(error), code, more) from None
     except CallFailed as error:
         raise Mistake(str(error), code) from None

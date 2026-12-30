@@ -82,8 +82,10 @@ class PublicSurfaceTests(unittest.TestCase):
                 "ktp-oracle": "kinetic_trust_service.server.oracle.app:main",
                 "ktp-recorder": "kinetic_trust_service.server.recorder.app:main",
                 "ktp-repair": "kinetic_trust_service.server.repair.command:main",
+                "ktp-sensor": "kinetic_trust_service.server.sense_command:main",
                 "ktp-supervise": "kinetic_trust_service.server.supervise_command:main",
                 "ktp-vouch": "kinetic_trust_service.server.vouch.command:main",
+                "ktp-zone": "kinetic_trust_service.server.published:main",
             },
         )
         self.assertEqual(project["license"], "Apache-2.0")
@@ -182,7 +184,7 @@ class PublicSurfaceTests(unittest.TestCase):
 import sys
 sys.modules["h2"] = sys.modules["httpcore"] = None
 import kinetic_trust_service, kinetic_trust_service.v3.local
-import kinetic_trust_service.server.admin
+import kinetic_trust_service.server.admin, kinetic_trust_service.server.published
 from importlib import import_module
 for name in ("web", "client"):
     try:

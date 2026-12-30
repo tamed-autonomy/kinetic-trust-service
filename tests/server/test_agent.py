@@ -298,6 +298,15 @@ class Answers(unittest.TestCase):
                 found = self.refused(body).supervision
                 self.assertEqual(found, asked if name == "request-1" else None)
 
+    def test_a_decision_under_no_name(self):
+        """The command shows it, and somebody types it again."""
+        body = {"error": {"code": "NOT_FOUND", "message": "x"}}
+        self.assertIsNone(self.refused(body).decision_id)
+        for name in ("decision-1", "", "a/b", "$(b)"):
+            with self.subTest(name=name):
+                found = self.refused(body, **{"x-ktp-decision-id": name}).decision_id
+                self.assertEqual(found, name if name == "decision-1" else None)
+
     def test_an_answer_without_a_code(self):
         for body in ({}, {"error": {"code": 5, "message": "x"}}, {"error": "x"}):
             with self.subTest(body=body):
@@ -636,7 +645,9 @@ class Terminal(Commands, unittest.TestCase):
     main = staticmethod(main)
 
 
-class Commanding(AgentCase):
+class CommandingCase(AgentCase):
+    """An agent that uses the command."""
+
     async def begin(self):
         await super().begin()
         self.home = self.zone.issue("agent", "writer").certificate.parent
@@ -657,6 +668,8 @@ class Commanding(AgentCase):
         self.assertEqual(found, code, printed)
         self.assertRegex(printed, text)
 
+
+class Commanding(CommandingCase):
     async def test_an_action_and_its_result(self):
         await self.begin()
         code, printed = await self.command(*self.write, "--request-id", "report-1")

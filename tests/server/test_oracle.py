@@ -34,6 +34,7 @@ from .zone import AGENT, ASSESSOR, REPORT
 AGENTS = "/v1/agents"
 SOUL = "/v1/soul"
 BREACHES = "/v1/breaches"
+CONTESTS = "/v1/contests"
 ASSESSMENTS = "/v1/assessments"
 ATTESTATIONS = "/v1/attestations"
 FEED = "/v1/sensors/anomaly"
@@ -111,6 +112,10 @@ class Allowing(OracleCase):
             ("GET", ASSESSMENTS): readers,
             ("GET", ATTESTATIONS): readers,
             ("GET", "/v1/sensors"): readers,
+            ("GET", CONTESTS): readers,
+            ("GET", f"{AGENTS}/{AGENT}/contests"): (*readers, "agent"),
+            ("POST", CONTESTS): ("agent",),
+            ("POST", f"{CONTESTS}/answer"): ("operator",),
             ("POST", AGENTS): ("operator",),
             ("PATCH", f"{AGENTS}/{AGENT}"): ("operator",),
             ("DELETE", f"{AGENTS}/{AGENT}"): ("operator",),
@@ -250,10 +255,12 @@ class Reporting(OracleCase):
                 "sensor": "sensor:zone:test:monitor",
                 "observed_at": at,
                 "silent": False,
+                "counts_now": "anomaly",
             },
         )
         self.assertEqual(len(feeds), 5)
         self.assertEqual(feeds["drift"]["observed_at"], None)
+        self.assertEqual(feeds["drift"]["counts_now"], None)
         self.assertTrue(feeds["drift"]["silent"])
         warnings = (await self.do("GET", "/v1/status"))["warnings"]
         self.assertIn(

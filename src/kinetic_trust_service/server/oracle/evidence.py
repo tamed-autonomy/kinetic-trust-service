@@ -24,6 +24,7 @@ from .breaches import BREACH_SHARES, BREACH_TABLES, Breaches
 from .broken_rules import RULE_TABLES, BrokenRules
 from .bypassed import Bypassed
 from .closing import CLOSING_TABLES, RAISE_TABLES, Closings
+from .contests import Contests
 from .corrections import Corrections
 from .costs import wire_share, wire_standing
 from .dates import Dates
@@ -31,6 +32,7 @@ from .histories import told
 from .lifts import Lifts
 from .readings import Readings
 from .repairs import Repairs
+from .silence import Silence
 from .soul import SOUL_TABLES, Soul
 from .tiers import TIERS, required_tier
 from .vouchers import VOUCHER_TABLES, Vouchers
@@ -79,11 +81,15 @@ def _shown(number):
 
 class Knowledge:
     """``put`` stores a record with a change, and ``people`` are those who can sign for
-    a repair. After ``kept_days`` nobody needs to know any more who took part in one.
-    ``hears`` are watchers of the outbox, and ``jobs`` need a turn now and then. Call
-    ``settle`` before anything that needs the time."""
+    a repair. After ``kept_days`` nobody needs to know any more who took part in one, and
+    after ``contest_days`` what somebody has answered to a contest.
+    ``contests`` is what the operator has declared about those, or None. ``hears`` are
+    watchers of the outbox, and ``jobs`` need a turn now and then. Call ``settle`` before
+    anything that needs the time."""
 
-    def __init__(self, rules, store, *, put, clock, people, kept_days):
+    def __init__(
+        self, rules, store, *, put, clock, people, kept_days, contests, contest_days
+    ):
         self._rules = rules
         self._store = store
         self._put = put
@@ -94,6 +100,7 @@ class Knowledge:
         )
         self.acts = Acts(store, put=put, clock=clock)
         self.readings = Readings(rules, now=now)
+        self.silence = Silence(self.readings, store, put=put, clock=clock)
         self.soul = Soul(rules, store, **shared)
         self.breaches = Breaches(
             rules,
@@ -157,6 +164,15 @@ class Knowledge:
             breaches=self.breaches,
             agent_of=self.agents.find_then,
         )
+        self.contests = Contests(
+            store,
+            contests,
+            put=put,
+            clock=clock,
+            calendar=self.calendar,
+            breaches=self.breaches,
+            kept_days=contest_days,
+        )
         self._account = Account(rules, store)
         self._dates = Dates(
             store, put=put, clock=clock, hears=(self.broken.begin, self._account.begin)
@@ -168,8 +184,8 @@ class Knowledge:
             self.acts.confirmed,
         )
         self.jobs = (
-            *(self.settle, self.broken.look),
-            *(self.closings.forget, self.soul.forget),
+            *(self.settle, self.silence.look, self.broken.look),
+            *(self.closings.forget, self.soul.forget, self.contests.forget),
             *(self.vouchers.look, self.vouchers.forget, self.acts.forget),
         )
         self.assessments = Assessments(
@@ -364,14 +380,11 @@ class Knowledge:
 
     def warnings(self):
         """Say what keeps agents from acting, so that the operator can look."""
-        found = []
-        silent = [feed["feed"] for feed in self.readings.listed() if feed["silent"]]
-        if silent:
-            found.append(f"no current reading: {', '.join(silent)}")
+        found = self.silence.warnings()
         for framework, operation in self.soul.missing():
             found.append(f"no answer of {framework} about {operation}")
         found += self.warnings_of_breaches() + self.repairs.warnings()
-        found += self.vouchers.warnings()
+        found += self.vouchers.warnings() + self.contests.warnings()
         found += self.calendar.warnings()
         with self._store.read() as db:
             agents = self.agents.raw(db)

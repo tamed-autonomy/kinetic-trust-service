@@ -18,13 +18,13 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import suppress
 from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import Path
 
 import rfc8785
 
+from .apart import apart
 from .documents import read_object
 from .files import FileRefused, check_place, read_private, write_private
 from .records import read_time, write_time
@@ -117,6 +117,8 @@ _ROUTINE_EVENTS = frozenset(
         "daily_limit_reached",
         "date_confirmed",
         "execution_observed",
+        "feed_reports",
+        "feed_silent",
         "key_created",
         "key_handed_over",
         "program_started",
@@ -155,29 +157,6 @@ def _is_routine(record):
 
 def disk_of(path):
     return os.stat(path).st_dev
-
-
-async def _apart(work):
-    """Do ``work`` in a thread of its own. A disk can take for ever to answer, and then
-    nobody else has to wait for it, also not the end of the program."""
-    loop = asyncio.get_running_loop()
-    answer = loop.create_future()
-
-    def tell(set_it, found):
-        if not answer.done():
-            set_it(found)
-
-    def run():
-        try:
-            found = answer.set_result, work()
-        except BaseException as error:
-            found = answer.set_exception, error
-        # The program can be over by now.
-        with suppress(RuntimeError):
-            loop.call_soon_threadsafe(tell, *found)
-
-    threading.Thread(target=run, name="witness", daemon=True).start()
-    return await answer
 
 
 def _can_repeat(said):
@@ -678,13 +657,13 @@ class Witness:
             self._taken = True
 
     async def begin(self):
-        await _apart(self.take)
+        await apart(self.take, name="witness")
 
     async def end(self):
         """Write what is new since the last turn, unless the place does not answer."""
         try:
             async with asyncio.timeout(_LONGEST_END):
-                await _apart(self.write)
+                await apart(self.write, name="witness")
         except TimeoutError:
             _LOG.error(
                 "the witness in %s did not answer. The next start brings it up to date",
@@ -828,7 +807,7 @@ class Witness:
     async def keep(self):
         """Write again and again, for ever."""
         while True:
-            await _apart(self.write)
+            await apart(self.write, name="witness")
             await asyncio.sleep(_PAUSE)
 
     def warnings(self):

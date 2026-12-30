@@ -13,6 +13,8 @@ from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.server.common.web import Refusal
 from kinetic_trust_service.server.oracle.acts import ACT_TABLES
 from kinetic_trust_service.server.oracle.bypassed import BYPASSED_TABLES
+from kinetic_trust_service.server.oracle.contests import CONTEST_TABLES
+from kinetic_trust_service.server.oracle.silence import SILENCE_TABLES
 from kinetic_trust_service.server.oracle.evidence import (
     AMENDING_TABLES,
     KNOWLEDGE_TABLES,
@@ -123,12 +125,16 @@ class KnowledgeCase(unittest.TestCase):
     UPGRADES = (
         *(OUTBOX_TABLES, KNOWLEDGE_TABLES, REPAIR_TABLES, RECONCILING_TABLES),
         *(AMENDING_TABLES, VOUCHER_TABLES, BYPASSED_TABLES, ACT_TABLES),
+        *(SILENCE_TABLES, CONTEST_TABLES),
     )
     people = read_people({})
     # What this zone declares otherwise: the entries of these people, and its rules.
     entries = None
     usual_rules = None
     kept_days = 365
+    contest_days = 730
+    # What this zone has declared about them.
+    contests = None
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -167,6 +173,8 @@ class KnowledgeCase(unittest.TestCase):
             clock=self.clock,
             people=self.people,
             kept_days=self.kept_days,
+            contests=self.contests,
+            contest_days=self.contest_days,
         )
 
     @staticmethod

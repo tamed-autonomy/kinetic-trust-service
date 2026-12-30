@@ -121,6 +121,7 @@ class Example:
             if (place := self.second_place(kind)) is not None:
                 address["witness"] = str(place)
         draft["records"] |= {"owner": "Audit", "authority": "The data policy"}
+        draft["contests"]["escalation"] = "The board"
         rules = draft["rules"]
         rules["soul_veto"]["frameworks"] = ["example-council"]
         rules["external_root"]["adjudicator"] = "example-adjudicator"

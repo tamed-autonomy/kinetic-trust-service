@@ -18,8 +18,8 @@ from kinetic_trust_library import ValidationError
 from kinetic_trust_library.v3.demand_operation import digest_demand_operation
 from kinetic_trust_library.v3.supervision_evidence import SUPERVISION_KINDS
 
-from .common.certificates import Revocations, component_id
-from .common.client import CallFailed, Client, Refused
+from .common.client import CallFailed, Refused
+from .common.member import Member
 from .common.names import is_request_id
 from .common.records import read_time
 from .common.rules import ALGORITHM, digest
@@ -185,43 +185,16 @@ def _read_question(body, rules, supervisors):
     )
 
 
-class Participant:
+class Participant(Member):
     """Somebody whom the enforcement point can ask, as their certificate names them."""
 
-    # The kind in that certificate.
-    kind = None
-
     def __init__(self, identity, declaration):
-        caller = identity.caller()
-        if caller.kind != self.kind:
-            raise ValueError(f"{caller.ktp_id} is no {self.kind}")
-        self.ktp_id = caller.ktp_id
+        super().__init__(identity, declaration)
         # The connection keeps the certificate from now, also if the files change.
         self._signer = identity.signer()
         self._rules = declaration.rules
         self._supervisors = declaration.supervisors
         self._enforcer = self._link("pep", identity, declaration)
-
-    @staticmethod
-    def _link(kind, identity, declaration):
-        """Return a client for a program of the zone."""
-        address = declaration.program(kind)
-        return Client(
-            identity,
-            (address["host"], address["port"]),
-            component_id(kind, declaration.zone, address["name"]),
-            revocations=Revocations(identity.revoked, identity.authority),
-            declaration=declaration.tag,
-        )
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_):
-        await self.close()
-
-    async def close(self):
-        await self._enforcer.close()
 
     async def waiting(self):
         """Return the open questions that wait for an answer of this participant, the

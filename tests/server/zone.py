@@ -98,6 +98,19 @@ def zone_rules():
     return rules
 
 
+def with_backup(signal):
+    """Return the usual rules, with a second sensor for one signal."""
+    rules = zone_rules()
+    feeds = rules["sensors"][signal]["feeds"]
+    feeds.append({**feeds[0], "feed": "second", "sensor": "second"})
+    for index, feed in enumerate(feeds):
+        feed["independence"] = {
+            "group": f"g-{index}",
+            "evidence": "https://example.com/two-makers",
+        }
+    return rules
+
+
 def ranged_rules():
     """Return the rules with free text, within bounds, for a report."""
     rules = zone_rules()

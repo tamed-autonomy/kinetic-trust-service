@@ -101,9 +101,37 @@ def _check_program(program, where):
     except ValueError:
         raise DeclarationRefused(f"{where}.listen: needs an IP address") from None
     if "witness" in program:
-        check_text(program["witness"], _PLACE, f"{where}.witness")
-        if ".." in program["witness"].split("/"):
-            raise DeclarationRefused(f"{where}.witness: needs a path without ..")
+        _check_directory(program["witness"], f"{where}.witness")
+
+
+def _check_directory(place, where):
+    check_text(place, _PLACE, where)
+    if ".." in place.split("/"):
+        raise DeclarationRefused(f"{where}: needs a path without ..")
+
+
+def _parts(place):
+    """Some disks do not tell large letters from small ones."""
+    return [part for part in place.casefold().split("/") if part not in ("", ".")]
+
+
+def _check_places(body):
+    """No two programs share a second place, and no web server shows one."""
+    places = [
+        _parts(program["witness"])
+        for program in body["programs"].values()
+        if "witness" in program
+    ]
+    if any(places.count(place) > 1 for place in places):
+        raise DeclarationRefused("programs: two of them have one witness")
+    if "published" not in body:
+        return
+    _check_directory(body["published"], "published")
+    public = _parts(body["published"])
+    for place in places:
+        # One of them is inside of the other, or both are the same.
+        if all(a == b for a, b in zip(public, place, strict=False)):
+            raise DeclarationRefused("published: everybody could read a witness there")
 
 
 def _check_records(records):
@@ -129,6 +157,18 @@ def _check_records(records):
         )
 
 
+def _check_contests(terms):
+    """KTP-HUMAN wants the deadlines declared, and who is next after that."""
+    check_object(terms, "contests", "answer_days", "escalation")
+    check_number(terms["answer_days"], 365, "contests.answer_days")
+    text = terms["escalation"]
+    if type(text) is not str or not WORDS.fullmatch(text):
+        raise DeclarationRefused(
+            "contests.escalation: say to whom somebody can turn if there is no answer, "
+            "or a wrong one"
+        )
+
+
 def check_declaration(body):
     """Return the zone's rules. Raise DeclarationRefused if anything is unusable."""
     check_object(
@@ -143,7 +183,7 @@ def check_declaration(body):
         "records",
         "replay_domain",
         "rules",
-        optional=("people", "supervision"),
+        optional=("contests", "people", "published", "supervision"),
     )
     check_text(body["zone"], ZONE, "zone")
     check_number(body["version"], 2**53 - 1, "version")
@@ -154,14 +194,7 @@ def check_declaration(body):
     addresses = {(p["listen"], p["port"]) for p in body["programs"].values()}
     if len(addresses) != len(SERVERS):
         raise DeclarationRefused("programs: two of them have one address")
-    # Some disks do not tell large letters from small ones.
-    places = [
-        [part for part in p["witness"].casefold().split("/") if part not in ("", ".")]
-        for p in body["programs"].values()
-        if "witness" in p
-    ]
-    if any(places.count(place) > 1 for place in places):
-        raise DeclarationRefused("programs: two of them have one witness")
+    _check_places(body)
     if type(body["time_servers"]) is not list:
         raise DeclarationRefused("time_servers: needs a list, which can be empty")
     for server in body["time_servers"]:
@@ -183,6 +216,8 @@ def check_declaration(body):
     check_number(body["replay_domain"], 2**53 - 1, "replay_domain")
     _people(body)
     _supervisors(body)
+    if "contests" in body:
+        _check_contests(body["contests"])
     return ZoneRules(body)
 
 
@@ -229,6 +264,16 @@ class ZoneDeclaration:
     def daily_requests(self):
         """Return how many requests of one agent each program records in a day."""
         return self._body["limits"].get("daily_requests", _DAILY)
+
+    @property
+    def contests(self):
+        """Return until when there has to be an answer to an agent, or None."""
+        return copy.deepcopy(self._body.get("contests"))
+
+    @property
+    def published(self):
+        """Return where the files for people outside belong, or None."""
+        return self._body.get("published")
 
     def program(self, kind):
         return self.body["programs"][kind]

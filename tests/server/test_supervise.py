@@ -14,7 +14,7 @@ from kinetic_trust_service.server import agent as agents
 from kinetic_trust_service.server import supervise
 from kinetic_trust_service.server.agent import Refused
 from kinetic_trust_service.server.agent_command import main as agent_main
-from kinetic_trust_service.server.common.client import CallFailed, Reply
+from kinetic_trust_service.server.common.client import CallFailed, Client, Reply
 from kinetic_trust_service.server.common.declaration import (
     load_declaration,
     read_operator_key,
@@ -719,12 +719,12 @@ class Commanding(SupervisingCase):
             Reply(400, {}, json.dumps(refusal).encode()),
             Reply(400, {}, json.dumps(other).encode()),
         ):
-            with patch.object(supervise.Client, "ask", AsyncMock(return_value=reply)):
+            with patch.object(Client, "ask", AsyncMock(return_value=reply)):
                 printed = await self.assertSays(1, "refuses", *checker)
             with self.subTest(reply=reply):
                 self.assertNotRegex(printed, "(?m)^(agent:a|Whoever)")
         failed = CallFailed(text)
-        with patch.object(supervise.Client, "ask", AsyncMock(side_effect=failed)):
+        with patch.object(Client, "ask", AsyncMock(side_effect=failed)):
             printed = await self.assertSays(1, "No", *checker)
         self.assertEqual(printed.count("\n"), 1)
 
@@ -737,7 +737,7 @@ class Commanding(SupervisingCase):
             "earlier_request_id": "report-1",
         }
         reply = Reply(200, {}, json.dumps(done).encode())
-        with patch.object(supervise.Client, "ask", AsyncMock(return_value=reply)):
+        with patch.object(Client, "ask", AsyncMock(return_value=reply)):
             printed = await self.assertSays(0, "u001b", "writer", "result", "report-1")
         self.assertNotRegex(printed, "\x1b|а")
         self.assertEqual(printed.count("\n"), 1)

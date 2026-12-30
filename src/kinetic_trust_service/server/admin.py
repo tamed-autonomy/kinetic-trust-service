@@ -123,6 +123,7 @@ def _declaration_draft(options):
             },
             "records": RECORDS,
             "replay_domain": 1,
+            "contests": {"answer_days": 14, "escalation": ""},
             "people": {},
             "supervision": _NOBODY,
             "rules": RULES,

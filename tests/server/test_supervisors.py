@@ -166,9 +166,10 @@ class Signing(unittest.TestCase):
 
     def setUp(self):
         self.zone = Zone(self)
-        self.now = int(time.time())
         self.checker = self.zone.issue("supervisor", "checker-1")
         self.agent = self.zone.issue("agent", "somebody")
+        # Before that, the certificates do not count yet.
+        self.now = int(time.time())
         self.terms = {
             "kind": "consensus",
             "level": "assisted",
@@ -374,6 +375,7 @@ class Signing(unittest.TestCase):
         certificate = "none yet"
         while not certificate.endswith("="):
             self.checker = self.zone.issue("supervisor", "checker-1")
+            self.now = int(time.time())
             head, body, _ = self.sign().split(".")
             opened = json.loads(urlsafe_b64decode(head + "=="))
             (certificate,) = opened["x5c"]

@@ -15,6 +15,7 @@ from ..common.signing_key import create_signing_key, open_signing_key
 from .agents import draft
 from .assessor import check_order, sign_order
 from .attestation_commands import add_attestation_commands
+from .contest_commands import add_contest_commands
 from .soul import CONSTRAINTS
 
 __all__ = ["add_commands"]
@@ -136,9 +137,12 @@ def _agent_correct(options):
 
 def _sensor_list(options):
     for feed in _ask(options, "GET", "/v1/sensors")["feeds"]:
+        name, counts = feed["feed"], feed["counts_now"]
         state = "is silent" if feed["silent"] else "reports"
         last = feed["observed_at"] or "never"
-        print(f"{feed['feed']}  {feed['sensor']}  {state}, last {last}")
+        # Without a backup, this is clear.
+        other = f"  {counts} counts" if counts not in (None, name) else ""
+        print(f"{name}  {feed['sensor']}  {state}, last {last}{other}")
 
 
 def _soul_answer(options):
@@ -455,7 +459,9 @@ def _add_breaches(subject, asking):
         required=True,
         help="who has to agree to a repair; can be repeated",
     )
-    found.add_argument("--reason", required=True, help="what happened")
+    found.add_argument(
+        "--reason", required=True, help="what happened, for the agent as well"
+    )
     found = asking(breach, "list", _breach_list, "Show the open ones, and the zone")
     found.add_argument("--all", action="store_true", help="the closed ones as well")
     found = asking(
@@ -549,3 +555,4 @@ def add_commands(subject, command, asking):
     _add_breaches(subject, asking)
     _add_assessments(subject, command, asking)
     add_attestation_commands(subject, asking)
+    add_contest_commands(subject, asking)

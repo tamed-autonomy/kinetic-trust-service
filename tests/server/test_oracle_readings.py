@@ -6,7 +6,7 @@ import unittest
 from kinetic_trust_service.server.common.records import write_time
 
 from .oracle import SENSOR, KnowledgeCase
-from .zone import zone_rules
+from .zone import with_backup, zone_rules
 
 ANOMALY = "world.security.anomaly_score"
 
@@ -136,6 +136,13 @@ class Reading(KnowledgeCase):
         self.assertEqual(silent(), others)
         self.now += 1
         self.assertEqual(silent(), ["actions", "anomaly", *others[1:]])
+
+    def test_which_feed_the_rules_prefer(self):
+        self.open(with_backup("world.security.anomaly_score"))
+        is_before = self.knowledge.readings.is_before
+        self.assertTrue(is_before("anomaly", "second"))
+        self.assertFalse(is_before("second", "anomaly"))
+        self.assertFalse(is_before("second", "second"))
 
     def test_no_reading_survives_a_restart(self):
         """It says what was true a moment ago, and a restart takes longer."""

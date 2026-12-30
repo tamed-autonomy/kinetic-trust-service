@@ -19,7 +19,7 @@ from threading import Lock
 
 import rfc8785
 from cryptography import x509
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.hashes import SHA256
@@ -35,6 +35,7 @@ from .sealed import seal, unseal
 __all__ = [
     "KINDS",
     "SERVERS",
+    "UNREADABLE",
     "Authority",
     "Caller",
     "CertificateRefused",
@@ -55,6 +56,9 @@ KINDS = SERVERS | {
 }
 # KTP-TRANSPORT: at most one year.
 LONGEST = timedelta(days=365)
+
+# What the package for certificates raises for one that it does not know or understand.
+UNREADABLE = (ValueError, TypeError, UnsupportedAlgorithm, x509.InvalidVersion)
 
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 ZONE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,63}")
@@ -121,7 +125,7 @@ def read_caller(raw, zone):
         expires_at = int(certificate.not_valid_after_utc.timestamp())
         key_id = _name_key(certificate.public_key())
     except (
-        *(ValueError, TypeError, KeyError, AttributeError, OverflowError),
+        *(*UNREADABLE, KeyError, AttributeError, OverflowError),
         x509.ExtensionNotFound,
     ) as error:
         raise CertificateRefused("the certificate has another form") from error
@@ -158,7 +162,7 @@ def read_authority(path):
     """Return the certificate of the zone's authority."""
     try:
         return x509.load_pem_x509_certificate(read_public(path))
-    except ValueError:
+    except UNREADABLE:
         raise CertificateRefused(f"{path}: this is not a certificate") from None
 
 
@@ -230,7 +234,7 @@ class Identity:
         try:
             certificate = x509.load_pem_x509_certificate(read_public(self.certificate))
             certificate.verify_directly_issued_by(self.authority)
-        except (ValueError, TypeError, InvalidSignature):
+        except (*UNREADABLE, InvalidSignature):
             raise CertificateRefused(
                 "the zone's authority did not issue this certificate"
             ) from None
@@ -289,7 +293,7 @@ def _read_list(raw, authority):
             authority.public_key()
         )
         number = found.extensions.get_extension_for_class(x509.CRLNumber)
-    except (ValueError, TypeError, x509.ExtensionNotFound):
+    except (*UNREADABLE, x509.ExtensionNotFound):
         raise CertificateRefused("this is not a list of revoked certificates") from None
     if not signed or found.next_update_utc is None:
         raise CertificateRefused("another authority signed this list")
@@ -521,7 +525,7 @@ class Authority:
             asked = x509.load_pem_x509_csr(request)
             key = asked.public_key()
             proven = asked.is_signature_valid
-        except (ValueError, TypeError):
+        except UNREADABLE:
             raise CertificateRefused("this is not a certificate request") from None
         if type(getattr(key, "curve", None)) is not ec.SECP256R1 or not proven:
             raise CertificateRefused("the request does not prove a P-256 key")
@@ -585,7 +589,7 @@ class Authority:
         try:
             found = x509.load_pem_x509_certificate(certificate)
             found.verify_directly_issued_by(self.certificate)
-        except (ValueError, TypeError, InvalidSignature):
+        except (*UNREADABLE, InvalidSignature):
             raise CertificateRefused(
                 "this zone's authority did not issue this certificate"
             ) from None

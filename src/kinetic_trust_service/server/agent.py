@@ -30,6 +30,9 @@ _LOOK_SECONDS = 1
 # The level can rise while somebody answers, and then others have to agree. This package's
 # choice: so many times an agent sends one action.
 _ROUNDS = 4
+# So many seconds an agent waits for the answer to a contest. The Oracle asks somebody else
+# about it, and says so if that takes too long.
+_LONGEST_FILING = 15
 _steady = time.monotonic
 
 
@@ -109,10 +112,6 @@ class Agent(Participant):
         # The newest proof for each action, and when it ends.
         self._proofs = {}
         self._turn = asyncio.Lock()
-
-    async def close(self):
-        await self._oracle.close()
-        await super().close()
 
     async def act(
         self, method, path, parameters, *, request_id=None, review=None, patience=0
@@ -288,6 +287,31 @@ class Agent(Participant):
                 self._proofs[operation] = proof, now + seconds
                 return proof
         raise CallFailed("the answer of the Oracle has no proof")
+
+    async def contest(self, name, reason):
+        """Say why a breach or a decision about this agent is wrong. Return the contest,
+        with ``contest_id`` and ``due_at``, until when there has to be an answer.
+
+        That changes nothing yet, and works also if this agent can do nothing else.
+        """
+        about = "breach_id" if name.startswith("breach-") else "decision_id"
+        reply = await self._oracle.ask(
+            "POST",
+            "/v1/contests",
+            {about: name, "reason": reason},
+            seconds=_LONGEST_FILING,
+        )
+        if reply.status != 201:
+            raise Refused("the Oracle", reply)
+        return reply.json()
+
+    async def contests(self):
+        """Return the ``breaches`` that somebody has entered for this agent, and its
+        ``contests`` with the answers."""
+        reply = await self._oracle.ask("GET", f"/v1/agents/{self.ktp_id}/contests")
+        if reply.status != 200:
+            raise Refused("the Oracle", reply)
+        return reply.json()
 
     async def result(self, request_id):
         """Return what came of an earlier request, or None if it was not done. Its name
