@@ -11,6 +11,7 @@ from kinetic_trust_service.server.common.profiles import ZoneRules
 from kinetic_trust_service.server.common.records import pack_record, write_time
 from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.server.common.web import Refusal
+from kinetic_trust_service.server.oracle.broken_rules import RULE_TABLES
 from kinetic_trust_service.server.oracle.evidence import (
     KNOWLEDGE_TABLES,
     RECONCILING_TABLES,
@@ -114,7 +115,10 @@ class Clock:
 
 
 class KnowledgeCase(unittest.TestCase):
-    UPGRADES = (OUTBOX_TABLES, KNOWLEDGE_TABLES, REPAIR_TABLES, RECONCILING_TABLES)
+    UPGRADES = (
+        *(OUTBOX_TABLES, KNOWLEDGE_TABLES, REPAIR_TABLES, RECONCILING_TABLES),
+        RULE_TABLES,
+    )
     people = read_people({})
     kept_days = 365
 

@@ -23,7 +23,7 @@ from ..repair.review import make_review
 from ..repair.statements import ORDER, STATEMENT, agents_of, check_statement
 from .account import AWAY
 from .agents import AGENT_VERSIONS, Agents
-from .breaches import BREACH_ANCHORS, Breaches, parties_in
+from .breaches import BREACH_ANCHORS, Breaches, parties_in, who_did
 from .entries import bad, checked, conflict, unknown
 
 __all__ = ["REPAIR_TABLES", "Repairs"]
@@ -88,8 +88,9 @@ def _written(value):
 class Repairs:
     """``people`` are those whose keys stand in the declaration."""
 
-    def __init__(self, rules, store, *, put, now, people, closings):
+    def __init__(self, rules, store, *, put, now, people, closings, broken):
         self._rules = rules
+        self._broken = broken
         self._closings = closings
         self._store = store
         self._put = put
@@ -102,7 +103,7 @@ class Repairs:
             new_record(
                 "system_event",
                 at=self._now(),
-                agent_id=breach["agent_id"],
+                agent_id=who_did(breach),
                 content=content,
             ),
         )
@@ -216,7 +217,7 @@ class Repairs:
             if other is not None:
                 raise bad(f"verifier: this is the key of {other}")
 
-    def _order_that_stays(self, db, breach, verifier):
+    def _order_that_stays(self, db, breach, verifier, text):
         """Return the order that there is, or None if a new one can take its place."""
         query = "SELECT order_id, body FROM repairs WHERE breach_id = ?"
         found = db.execute(query, (breach["breach_id"],)).fetchone()
@@ -229,6 +230,11 @@ class Repairs:
                 f"There is an order already, for {order['verifier']} to verify. A new "
                 "one has to replace it, and ends all statements about it"
             )
+        if text is not None and order["amendment"]["text"] != text:
+            raise conflict(
+                "There is an order already, with other words about the change of the "
+                "rules. A new one has to replace it, and ends all statements about it"
+            )
         return order
 
     def order(self, body, *, by):
@@ -236,17 +242,27 @@ class Repairs:
 
         With ``replace`` it ends an order for the same breach, and all statements about
         that one. Without, it returns that one again, because a file can get lost.
+        ``amendment`` says what has changed, if this is about the rules.
         """
         with checked():
-            check_object(body, "the order", "breach_id", "verifier", "replace")
+            members = "breach_id", "verifier", "replace"
+            check_object(body, "the order", *members, optional=("amendment",))
             check_text(body["verifier"], WORDS, "verifier")
+            text = body.get("amendment")
+            if text is not None:
+                check_text(text, WORDS, "amendment")
         if type(body["replace"]) is not bool:
             raise bad("replace: can be true or false")
         verifier, now = body["verifier"], self._now()
         with self._store.write() as db:
             breach = self._find_open(db, body["breach_id"])
+            if (text is None) != (breach["rule"] is None):
+                raise bad(
+                    "amendment: says what has changed in the rules, and is only for a "
+                    "breach of the class broken-rule"
+                )
             if not body["replace"]:
-                order = self._order_that_stays(db, breach, verifier)
+                order = self._order_that_stays(db, breach, verifier, text)
                 if order is not None:
                     return order
             if breach["anchor"] is None:
@@ -258,6 +274,10 @@ class Repairs:
             seeker, at = breach["terminator"], now // 1000
             if not self._people.keys_of(seeker, at=at):
                 raise bad(f"people: no key of {seeker} counts now")
+            more = {}
+            if breach["rule"]:
+                more["amendment"] = self._broken.amendment(db, breach, text)
+                breach = self._broken.bind(db, breach)
             self._check_verifier(db, breach, verifier, at=at)
             absence = self._explain_absence(db, breach)
             nonce = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=")
@@ -278,6 +298,7 @@ class Repairs:
                 "verifier": verifier,
                 "nonce": nonce.decode("ascii"),
                 "issued_at": at,
+                **more,
             }
             db.execute("DELETE FROM repairs WHERE breach_id = ?", (body["breach_id"],))
             db.execute(
@@ -303,7 +324,8 @@ class Repairs:
         query = "SELECT order_id FROM repairs WHERE breach_id = ?"
         found = db.execute(query, (breach["breach_id"],)).fetchone()
         until = found and self._absent_since(self._statements(db, found[0]))
-        if until is None:
+        # Who made the rules has no lineage that could commit it.
+        if until is None or breach["rule"]:
             return None
         query = """SELECT breach_id FROM breaches
                    WHERE lineage_id = ? AND entry_class = ? AND breached_at >= ?
@@ -532,6 +554,11 @@ class Repairs:
         found = []
         for breach in self.listed():
             name, repair = breach["breach_id"], breach["repair"]
+            if breach["rule"] and repair is None and breach["closed"] is None:
+                found.append(
+                    f"{breach['reason']}. Declare other rules, and then have that "
+                    f"verified: ktp-admin breach order {name}"
+                )
             if repair is None or repair["verified"]:
                 continue
             if repair["absent"]:

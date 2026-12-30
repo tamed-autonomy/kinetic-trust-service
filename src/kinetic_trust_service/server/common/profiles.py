@@ -37,6 +37,9 @@ def _address(program):
     return f"https://{program['host']}:{program['port']}"
 
 
+_NUMBERS = {"version", "software"}
+
+
 class ZoneRules:
     """The rules in one declaration, checked and ready for Library.
 
@@ -49,6 +52,10 @@ class ZoneRules:
         rules = read_rules(declaration["rules"], self.zone)
         self.version = rules.body["version"]
         self.digest = digest(rules.body)
+        # What the rules say. Another number alone does not make them other rules.
+        said = {name: rules.body[name] for name in rules.body.keys() - _NUMBERS}
+        self.definition = digest(said)
+        self.repair = rules.body["repair"]
         self.software = rules.body["software"]
         self.issuer = _address(declaration["programs"]["oracle"])
         self.audience = _address(declaration["programs"]["pep"])

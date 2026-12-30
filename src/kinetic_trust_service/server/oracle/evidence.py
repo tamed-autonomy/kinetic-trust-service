@@ -18,6 +18,7 @@ from .account import ACCOUNT_TABLES, Account
 from .agents import AGENT_TABLES, Agents
 from .assessments import ASSESSMENT_TABLES, Assessments
 from .breaches import BREACH_SHARES, BREACH_TABLES, Breaches
+from .broken_rules import BrokenRules
 from .closing import CLOSING_TABLES, Closings
 from .costs import wire_share, wire_standing
 from .entries import checked
@@ -78,6 +79,14 @@ class Knowledge:
             standing_of=self._standing,
         )
         self.calendar = Calendar(store, now=now, sure=clock.confirmed)
+        self.broken = BrokenRules(
+            rules,
+            store,
+            put=put,
+            clock=clock,
+            agent_of=self.agents.find_then,
+            tier=self._tier,
+        )
         self.closings = Closings(
             rules,
             store,
@@ -85,16 +94,25 @@ class Knowledge:
             clock=clock,
             calendar=self.calendar,
             breaches=self.breaches,
+            broken=self.broken,
             agent_of=self.agents.find_then,
             ended=Assessments.end_all,
             kept_days=kept_days,
         )
         self.repairs = Repairs(
-            rules, store, **shared, people=people, closings=self.closings
+            rules,
+            store,
+            **shared,
+            people=people,
+            closings=self.closings,
+            broken=self.broken,
         )
         self._account = Account(rules, store, known=clock.known)
         self.hears = (self.breaches.confirmed, self.closings.confirmed)
-        self.jobs = (self.closings.correct, self.closings.forget, self.soul.forget)
+        self.jobs = (
+            *(self.closings.correct, self.broken.look),
+            *(self.closings.forget, self.soul.forget),
+        )
         self.assessments = Assessments(
             rules, store, **shared, agent_of=self.agents.find
         )
@@ -174,6 +192,12 @@ class Knowledge:
             record = {**content, "by": by}
             self._put(db, new_record("system_event", at=self._now(), content=record))
         self.calendar.remember()
+
+    def _tier(self):
+        """Return the tier of KTP-REPAIR in which the zone is, or None if Library
+        refuses the account."""
+        account = self.account()
+        return account and account["tier"]
 
     def account(self):
         """Return what breaches and repairs mean for the whole zone now.

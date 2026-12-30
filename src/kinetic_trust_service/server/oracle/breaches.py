@@ -19,7 +19,16 @@ from ..common.rules import digest
 from .costs import Breached, costs, wire_standing
 from .entries import bad, check_moment, checked, unknown, unknown_agent
 
-__all__ = ["BREACH_ANCHORS", "BREACH_SHARES", "BREACH_TABLES", "Breaches", "parties_in"]
+__all__ = [
+    "BREACH_ANCHORS",
+    "BREACH_SHARES",
+    "BREACH_TABLES",
+    "LONGEST_NAMES",
+    "MOST_AFFECTED",
+    "Breaches",
+    "parties_in",
+    "who_did",
+]
 
 BREACH_TABLES = (
     """CREATE TABLE breaches (
@@ -53,13 +62,18 @@ BREACH_SHARES = (
 
 _AGENT = "agent:"
 # So many with names so long that one record can still name them all, several times.
-_MOST_AFFECTED = 100
-_LONGEST_NAMES = 2**16
+MOST_AFFECTED = 100
+LONGEST_NAMES = 2**16
 
 
 def parties_in(details):
     """Return who takes part in a repair. The first one answers for the agent."""
     return list(dict.fromkeys((details["terminator"], *details["parties"])))
+
+
+def who_did(breach):
+    """Return the agent for the record of a breach. No agent breaks the rules' own."""
+    return None if breach["rule"] else breach["agent_id"]
 
 
 def _details(raw):
@@ -121,8 +135,8 @@ class Breaches:
         affected = body["affected"]
         if type(affected) is not list or not affected:
             raise bad("affected: list who was affected and has to agree to a repair")
-        if len(affected) > _MOST_AFFECTED:
-            raise bad(f"affected: a breach names at most {_MOST_AFFECTED}")
+        if len(affected) > MOST_AFFECTED:
+            raise bad(f"affected: a breach names at most {MOST_AFFECTED}")
         for party in affected:
             check_text(party, WORDS, "affected")
         if len(set(affected)) != len(affected):
@@ -158,7 +172,7 @@ class Breaches:
             if breached_at > now:
                 raise bad("breached_at: this is in the future")
             parties = self._parties(db, body["affected"], breached_at)
-            if len(rfc8785.dumps(parties)) > _LONGEST_NAMES:
+            if len(rfc8785.dumps(parties)) > LONGEST_NAMES:
                 raise bad("affected: all of these names together are too long")
             return self.add(
                 db,
@@ -240,12 +254,13 @@ class Breaches:
     def all(db, name=None):
         """Return every open breach as the operator sees it, or only this one.
 
-        ``anchor`` is None until the breach has its place in the chain.
+        ``anchor`` is None until the breach has its place in the chain, and ``rule`` is
+        None if an agent has committed it, and not who made the rules.
         """
         rows = db.execute(
             """SELECT breach_id, agent_id, lineage_id, entry_class,
                       iif(confirmed_at IS NULL, NULL, anchor), breached_at, entered_at,
-                      body
+                      rule, body
                FROM breaches WHERE ?1 IS NULL OR breach_id = ?1 ORDER BY number""",
             (name,),
         ).fetchall()
@@ -255,9 +270,10 @@ class Breaches:
                 **dict(zip(names, plain, strict=True)),
                 "breached_at": write_time(breached_at),
                 "entered_at": write_time(entered_at),
+                "rule": rule and read_object(rule.encode()),
                 **_details(raw),
             }
-            for *plain, breached_at, entered_at, raw in rows
+            for *plain, breached_at, entered_at, rule, raw in rows
         ]
 
     def withdraw(self, name, reason, *, by):
@@ -265,7 +281,8 @@ class Breaches:
         with checked():
             check_text(reason, WORDS, "reason")
         with self._store.write() as db:
-            query = "SELECT agent_id FROM breaches WHERE breach_id = ?"
+            query = """SELECT iif(rule IS NULL, agent_id, NULL) FROM breaches
+                       WHERE breach_id = ?"""
             found = db.execute(query, (name,)).fetchone()
             if found is None:
                 raise unknown("breach")
@@ -295,7 +312,7 @@ class Breaches:
         agents, lineages = {agent}, {lineage}
         new = agents, lineages
         while any(new):
-            query = """SELECT DISTINCT agent_id, lineage_id FROM breaches
+            query = """SELECT DISTINCT agent_id, lineage_id FROM agent_breaches
                        WHERE agent_id IN (SELECT value FROM json_each(?))
                            OR lineage_id IN (SELECT value FROM json_each(?))"""
             asked = [json.dumps(sorted(names)) for names in new]
@@ -323,7 +340,7 @@ class Breaches:
             f"""SELECT b.breach_id, b.number, b.agent_id, b.lineage_id, b.entry_class,
                        b.breached_at, b.standing, b.anchor, b.delta, b.body,
                        r.anchored_at, r.facts
-                FROM breaches AS b LEFT JOIN reconciled AS r
+                FROM agent_breaches AS b LEFT JOIN reconciled AS r
                     ON r.breach_id = b.breach_id AND r.anchor IS NOT NULL
                 {which}""",
             values,
@@ -384,7 +401,8 @@ class Breaches:
     @staticmethod
     def barred(db):
         """Return the lineages that have an open breach."""
-        query = """SELECT DISTINCT lineage_id FROM breaches WHERE breach_id NOT IN (
+        query = """SELECT DISTINCT lineage_id FROM agent_breaches
+                   WHERE breach_id NOT IN (
                        SELECT breach_id FROM reconciled WHERE anchor IS NOT NULL)
                    ORDER BY lineage_id"""
         return [lineage for (lineage,) in db.execute(query)]
@@ -400,7 +418,7 @@ class Breaches:
         """Return the lowest ceiling of each agent and of each lineage that ever had a
         breach. This judges every breach once, for a look at all agents."""
         judged, found = self.all_costs(db), {}
-        query = "SELECT breach_id, agent_id, lineage_id FROM breaches"
+        query = "SELECT breach_id, agent_id, lineage_id FROM agent_breaches"
         for name, agent, lineage in db.execute(query):
             for one in (("agent", agent), ("lineage", lineage)):
                 ceiling = judged[name].ceiling

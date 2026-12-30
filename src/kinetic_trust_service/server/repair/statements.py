@@ -71,8 +71,21 @@ _ALL = (
 )
 
 
+def _check_amendment(amendment):
+    """Check what an order says about a change of the rules, if it is about that."""
+    check_object(amendment, "amendment", "text", "before", "after", "cites")
+    check_text(amendment["text"], WORDS, "amendment.text")
+    cites = amendment["cites"]
+    if type(cites) is not list or not cites:
+        raise DeclarationRefused("amendment.cites: needs a list")
+    for value in (amendment["before"], amendment["after"], *cites):
+        check_text(value, _DIGEST, "amendment")
+
+
 def _check_members(order):
-    check_object(order, "the file", *_ORDER)
+    check_object(order, "the file", *_ORDER, optional=("amendment",))
+    if "amendment" in order:
+        _check_amendment(order["amendment"])
     if order["order_version"] != ORDER:
         raise DeclarationRefused("order_version: this is another one")
     for name in ("order_id", "zone_id", "route", "seeker", "verifier"):

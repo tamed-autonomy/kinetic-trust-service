@@ -20,6 +20,7 @@ from ..common.start import start
 from ..common.turns import Turns
 from ..common.web import Refusal, Response, Route, json_response
 from ..repair.review import LARGEST_STATEMENT
+from .broken_rules import RULE_TABLES
 from .entries import bad, checked, unknown_agent
 from .evidence import KNOWLEDGE_TABLES, RECONCILING_TABLES, Knowledge
 from .facts import Facts
@@ -36,6 +37,7 @@ UPGRADES = (
     (*MEASURING_TABLES, *PROOF_TABLES),
     REPAIR_TABLES,
     RECONCILING_TABLES,
+    RULE_TABLES,
 )
 
 # An agent can have a history of 500 acts.

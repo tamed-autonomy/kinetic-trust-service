@@ -60,6 +60,7 @@ class _Row(NamedTuple):
     lineage: str
     entry_class: str
     entered_at: int
+    rule: str | None
     number: int | None
     record: str | None
     anchored_at: int | None
@@ -145,8 +146,8 @@ class Account:
             _Row(*row)
             for row in db.execute(
                 """SELECT b.anchor, b.lineage_id, b.entry_class, b.entered_at,
-                          r.number, r.anchor, r.anchored_at, r.repairer, r.facts,
-                          r.raised_at
+                          b.rule, r.number, r.anchor, r.anchored_at, r.repairer,
+                          r.facts, r.raised_at
                    FROM breaches AS b LEFT JOIN reconciled AS r
                        ON r.breach_id = b.breach_id AND r.anchor IS NOT NULL
                    ORDER BY b.number"""
@@ -159,7 +160,7 @@ class Account:
             "reproduction_at_idle": self._reproduction(rows, start * 1000),
             **compose_ambient_ledger(
                 self._rules.policy.ambient,
-                tuple(row.breach() for row in rows),
+                tuple(row.breach() for row in rows if row.rule is None),
                 evaluated_at=now // 1000,
                 earlier_profiles=self._earlier(db),
             ),
@@ -173,7 +174,8 @@ class Account:
         """
         entered = Counter(row.entry_class for row in rows if row.entered_at >= start)
         raised = sum((row.raised_at or 0) >= start for row in rows)
-        further = entered[AWAY] + raised
+        broken = sum(row.rule is not None and row.entered_at >= start for row in rows)
+        further = entered[AWAY] + raised + broken
         found = Fraction(further, max(_FEWEST, entered.total(), further))
         if not found:
             return 0
