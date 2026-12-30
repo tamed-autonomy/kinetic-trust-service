@@ -1,5 +1,6 @@
 """A zone made fresh for one test: its authority, its declaration, its programs."""
 
+import asyncio
 import base64
 import copy
 import socket
@@ -114,6 +115,14 @@ def free_ports(count):
     finally:
         for found in held:
             found.close()
+
+
+async def no_more_threads():
+    """Wait for a job that still runs when a program ends, as ``asyncio.run`` does.
+
+    Nothing can stop a thread, and this one may be writing into the test's directory.
+    """
+    await asyncio.get_running_loop().shutdown_default_executor()
 
 
 class Zone:
