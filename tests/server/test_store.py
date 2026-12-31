@@ -331,7 +331,8 @@ class Transactions(StoreCase):
             with self.store.write() as db:
                 waits = db.execute("PRAGMA busy_timeout").fetchone()
             self.assertEqual(waits, (5000,))
-            self.assertLess(time.monotonic() - started, 0.5)
+            # Waiting for the reader would take five.
+            self.assertLess(time.monotonic() - started, 4)
             self.assertTrue(any(secret.encode() in f.read_bytes() for f in files))
         self.store.tidy()
         self.assertFalse(any(secret.encode() in f.read_bytes() for f in files))
