@@ -4,13 +4,11 @@ import json
 from dataclasses import replace
 from decimal import Decimal
 from fractions import Fraction
-from hashlib import sha256
 from unittest import main
 
-import rfc8785
-
+from kinetic_trust_service.server.common.sources import Pressure
 from kinetic_trust_service.v3 import local
-from kinetic_trust_service.v3.breach import _Pressure, install_breach_checks
+from kinetic_trust_service.v3.breach import install_breach_checks
 from tests.test_local_v3 import LocalCase, history
 
 
@@ -91,7 +89,6 @@ class BreachTests(LocalCase):
                     self.profile["deployment"],
                     operation,
                     "sha256",
-                    lambda value: "sha256:" + sha256(rfc8785.dumps(value)).hexdigest(),
                     1000,
                     lambda: observed,
                 )
@@ -103,7 +100,7 @@ class BreachTests(LocalCase):
                 self.assertEqual(assessed.pressure_floor, load)
 
     def test_breaches_beyond_the_repair_capacity_add_pressure(self):
-        pressure = _Pressure()
+        pressure = Pressure()
         for index, banked, floor in (
             (Fraction(1), Fraction(0), "0"),
             (Fraction(3, 2), Fraction(0), "0.2"),

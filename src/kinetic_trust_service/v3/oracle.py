@@ -12,14 +12,9 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from kinetic_trust_library.v3.complete_proof_verifier import (
     AuthenticatedProofKeys,
     AuthenticatedProofStatus,
-    InstalledProofVerifier,
 )
-from kinetic_trust_library.v3.installed_root import InstalledRootVerifier
-from kinetic_trust_library.v3.live_root import (
-    AuthenticatedRootInventory,
-    InstalledLiveRootVerifier,
-)
-from kinetic_trust_library.v3.native_proof_profile import native_schema_bundle
+
+from kinetic_trust_service.server.common.sources import proof_verifier
 
 from .clock import ForwardClock, SystemClock
 from .readiness import segment
@@ -237,48 +232,18 @@ class LocalOracle:
         def companion(raw, *, evaluated_at):
             return self._companions.get(raw)
 
-        class RootInventory:
-            def resolve(self, *, context_bytes, evaluated_at):
-                return AuthenticatedRootInventory(
-                    (),
-                    b"fixture-current-complete-empty-root-inventory",
-                    context_bytes,
-                    evaluated_at,
-                )
-
-        class RootInstrument:
-            def verify(self, *args, **kwargs):
-                raise AssertionError("empty inventory has no instrument")
-
-        root_context = rfc8785.dumps(
-            dict(subject=operation["actor"], subject_profile="software")
-        )
-        live_root = InstalledLiveRootVerifier(
-            InstalledRootVerifier(RootInstrument(), algorithm),
-            RootInventory(),
-            root_context,
-            "zone:alpha",
-        )
-        verifier = InstalledProofVerifier(
-            native_schema_bundle(),
-            b"{}",
-            rfc8785.dumps(
-                dict(
-                    issuer=self.issuer,
-                    audience=operation["audience"],
-                    zone="zone:alpha",
-                    subject=operation["actor"],
-                    subject_kind="software_agent",
-                    required_ceilings=required_ceilings,
-                    ring_depth=0,
-                )
-            ),
-            (self.algorithm,),
-            live_root,
+        verifier = proof_verifier(
+            zone="zone:alpha",
+            issuer=self.issuer,
+            audience=operation["audience"],
+            agent=operation["actor"],
+            algorithm=algorithm,
+            signed_with=self.algorithm,
+            ceilings=required_ceilings,
+            keys=registry,
+            status=revocation,
             eddsa_curve="Ed448" if self.level == 3 else "Ed25519",
-            key_source=registry,
-            hybrid_signature_source=companion if self.level == 3 else None,
-            revocation_source=revocation,
+            companion=companion if self.level == 3 else None,
         )
         with self.keys_held:
             return verifier, self, self._kid

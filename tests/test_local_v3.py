@@ -22,7 +22,7 @@ from kinetic_trust_service import (
     revalidate_invocation,
 )
 from kinetic_trust_service.v3 import local, transport
-from kinetic_trust_service.v3.decision import Decision
+from kinetic_trust_service.server.common.decision import Decision
 from kinetic_trust_service.v3.storage import ReportTarget
 
 PROFILE = Path(__file__).with_name("local_profile.json")

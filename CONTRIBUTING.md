@@ -2,8 +2,9 @@
 
 Thank you for helping improve Kinetic Trust Service. This repository contains
 replaceable synchronous composition helpers around Kinetic Trust Library. It
-does not define new KTP protocol semantics and does not own product storage,
-retry, recovery, action, or enforcement.
+does not define new KTP protocol semantics. Outside `kinetic_trust_service.server`,
+which is a small product of its own, it does not own product storage, retry,
+recovery, action, or enforcement.
 
 ## When an issue is required
 
@@ -39,6 +40,7 @@ PYTHONPATH:
       --outdir "$WORK_DIR/library-dist" "$LIBRARY_CHECKOUT"
     "$WORK_DIR/venv/bin/python" -m pip install \
       "$(echo "$WORK_DIR"/library-dist/*.whl)[v3-proofs]"
+    "$WORK_DIR/venv/bin/python" -m pip install ".[server]" "httpx[http2]"
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src \
       "$WORK_DIR/venv/bin/python" -m unittest discover -s tests -t . -v
 

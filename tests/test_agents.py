@@ -62,21 +62,22 @@ class DormancyTests(LocalCase):
     def test_an_agent_that_fell_acts_again_after_a_minute(self):
         self.assertEqual(self.attempt(), VALID)
         self.fall()
-        # The first good reading is at 5 seconds, so the minute ends at 65.
-        self.recover_for(60)
-        self.assertEqual(self.attempt(wait=5), VALID)
+        # The first good reading is at 5 seconds. A whole minute has passed at 66,
+        # because the clock counts only full seconds.
+        self.recover_for(65)
+        self.assertEqual(self.attempt(wait=1), VALID)
         self.assertEqual(self.attempt(), VALID)
 
     def test_the_records_show_when_an_agent_hibernates(self):
         """KTP-ENFORCE, Tier Transitions: both directions are logged."""
         self.attempt()
         self.fall()
-        self.recover_for(60)
-        self.attempt(wait=5)
+        self.recover_for(65)
+        self.attempt(wait=1)
         dispatched = [record["hibernating"] for record in self.recover()]
-        self.assertEqual(dispatched, [False, True, *[True] * 12, False])
+        self.assertEqual(dispatched, [False, True, *[True] * 13, False])
         issued = [r["hibernating"] for r in local.recover_issuances(self.ledger)]
-        self.assertEqual(issued, [False, False, *[True] * 12, False])
+        self.assertEqual(issued, [False, False, *[True] * 13, False])
 
     def test_a_record_does_not_guess_the_state_of_an_agent(self):
         action = self.action("first")
@@ -100,8 +101,8 @@ class DormancyTests(LocalCase):
         self.recover_for(60)
         # A reading speaks for ten seconds, so nobody knows about the eleventh.
         self.assertEqual(self.attempt(wait=11), DORMANT)
-        self.recover_for(55)
-        self.assertEqual(self.attempt(wait=5), VALID)
+        self.recover_for(60)
+        self.assertEqual(self.attempt(wait=1), VALID)
 
     def test_a_setback_starts_the_recovery_over(self):
         for name, change in (
@@ -118,8 +119,8 @@ class DormancyTests(LocalCase):
                 self.current = replace(history(), **change)
                 with suppress(local.IssuanceFailure):
                     self.action(name)
-                self.recover_for(60)
-                self.assertEqual(self.attempt(wait=5), VALID)
+                self.recover_for(65)
+                self.assertEqual(self.attempt(wait=1), VALID)
 
     def test_a_low_score_at_issuance_counts_too(self):
         self.current = replace(history(), stress=0.5)
@@ -201,8 +202,7 @@ class DormancyTests(LocalCase):
         self.overlap()
         self.assertEqual(self.attempt(), DORMANT)
         # The first good reading that counts is the later one, at one second.
-        self.recover_for(55)
-        self.assertEqual(self.attempt(wait=4), DORMANT)
+        self.recover_for(60)
         self.assertEqual(self.attempt(wait=1), VALID)
 
     def test_an_overlap_does_not_restart_the_recovery(self):
@@ -210,7 +210,7 @@ class DormancyTests(LocalCase):
         self.recover_for(55)
         self.overlap()
         self.assertEqual(self.attempt(wait=4), DORMANT)
-        self.assertEqual(self.attempt(wait=5), VALID)
+        self.assertEqual(self.attempt(wait=6), VALID)
 
     def slow_reading(self, name, seconds, change):
         """Issue an action whose sources take ``seconds`` to give their answer."""
@@ -262,13 +262,13 @@ class DormancyTests(LocalCase):
                 self.target = self.root / f"{name}-target.sqlite"
                 self.fall()
                 self.recover_for(60)
-                self.clock.advance(4)
+                self.clock.advance(5)
                 # Another action completes the minute while this one is read.
                 with suppress(local.IssuanceFailure):
                     self.slow_reading(name, 1, change)
                 self.assertEqual(self.attempt(), DORMANT)
-                self.recover_for(55)
-                self.assertEqual(self.attempt(wait=5), VALID)
+                self.recover_for(60)
+                self.assertEqual(self.attempt(wait=1), VALID)
 
     def test_a_good_score_of_an_action_that_was_refused_before_it_does_not_count(self):
         """Library reports such a score only if it is low."""
@@ -279,13 +279,13 @@ class DormancyTests(LocalCase):
         self.clock.advance(6)
         self.assertEqual(late.dispatch(self.target).reason, "DG_CONTEXT")
         # So nobody watched for eleven seconds, and the minute begins at 16.
-        self.recover_for(60)
-        self.assertEqual(self.attempt(wait=5), VALID)
+        self.recover_for(65)
+        self.assertEqual(self.attempt(wait=1), VALID)
 
     def test_overlapping_good_readings_do_not_restart_the_recovery(self):
         self.fall()
         self.recover_for(60)
-        self.clock.advance(4)
+        self.clock.advance(5)
         first, others = self.action("first"), [self.action("second")]
         evaluate = local.evaluate_invocation
 

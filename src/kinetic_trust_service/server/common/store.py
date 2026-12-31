@@ -1,0 +1,351 @@
+"""The database of one program: one SQLite file that nobody else opens."""
+
+import fcntl
+import logging
+import os
+import sqlite3
+from contextlib import closing, contextmanager
+from pathlib import Path
+from threading import Lock
+
+from .files import check_private, write_private
+from .refusal import Refusal
+
+__all__ = ["NotShared", "Store", "StoreRefused"]
+
+_LOG = logging.getLogger("kinetic_trust_service.server")
+# How long to wait for a reader. Meanwhile nobody can write.
+_SHRED_MILLISECONDS = 100
+
+_BASE = (
+    "CREATE TABLE owner (ktp_id TEXT NOT NULL)",
+    """CREATE TABLE floors (
+        name TEXT PRIMARY KEY,
+        value INTEGER NOT NULL,
+        digest TEXT NOT NULL
+    ) WITHOUT ROWID""",
+)
+_SETTINGS = (
+    "PRAGMA foreign_keys = ON",
+    # What is deleted is also overwritten.
+    "PRAGMA secure_delete = ON",
+    # A commit returns only when the disk has it, apart from ``write(wait=False)``.
+    # macOS needs both settings.
+    "PRAGMA synchronous = FULL",
+    "PRAGMA fullfsync = ON",
+)
+
+
+class StoreRefused(Exception):
+    """The database is damaged, in use, or not the one this program needs."""
+
+
+class NotShared(Refusal):
+    """A change is not done, because it would be in one place only and nobody knows."""
+
+    def __init__(self):
+        super().__init__(503, "UNAVAILABLE", "This cannot be stored now")
+
+
+def _run(db, statements):
+    for statement in statements:
+        if callable(statement):
+            statement(db)
+        else:
+            db.execute(statement)
+
+
+def _form(db, tables):
+    """Return how these tables are made, with everything that belongs to them.
+
+    A trigger of any other table can change them as well, if it names them.
+    """
+    rows = db.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"
+    )
+    return [
+        (kind, name, table, sql and _words(sql, tables))
+        for kind, name, table, sql in rows
+        if table in tables
+        or (kind == "trigger" and any(each in sql.lower() for each in tables))
+    ]
+
+
+def _words(sql, tables):
+    """SQLite writes the name of a table in quotes if somebody has renamed it."""
+    for table in tables:
+        sql = sql.replace(f'"{table}"', table)
+    return sql.split()
+
+
+@contextmanager
+def _transaction(db, begin):
+    db.execute(begin)
+    try:
+        yield db
+        db.execute("COMMIT")
+    except BaseException:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+
+
+def _connect(path, mode):
+    db = sqlite3.connect(
+        f"{path.absolute().as_uri()}?mode={mode}",
+        uri=True,
+        isolation_level=None,
+        check_same_thread=False,
+    )
+    try:
+        for setting in _SETTINGS:
+            db.execute(setting)
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
+def _hold(path):
+    """Keep every other program out until the returned handle is closed."""
+    handle = os.open(path.with_name(path.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(handle)
+        raise StoreRefused(f"{path}: the program runs already") from None
+    return handle
+
+
+class Store:
+    """Open the file of ``owner`` and bring its tables up to date.
+
+    Each upgrade is a tuple of SQL statements, or of functions that take the
+    connection. The file remembers how many it has, so an upgrade never changes once a
+    program has used it.
+    """
+
+    def __init__(self, path, *, owner, upgrades):
+        self.owner = owner
+        self._path = Path(path)
+        self._upgrades = upgrades
+        # How tables are made in a new file, by their names.
+        self._forms = {}
+        self._lock = Lock()
+        check_private(self._path)
+        self._held = _hold(self._path)
+        self._db = None
+        self._follower = None
+        # The last program may have ended before it could overwrite everything.
+        self.untidy = True
+        try:
+            self._db = _connect(self._path, "rw")
+            self._check(owner, len(upgrades))
+            self._upgrade(upgrades)
+            # Readers then never wait for a writer, nor a writer for them.
+            self._db.execute("PRAGMA journal_mode = WAL")
+        except BaseException as error:
+            self.close()
+            if isinstance(error, sqlite3.Error):
+                raise StoreRefused(f"{self._path}: {error}") from None
+            raise
+
+    @classmethod
+    def create(cls, path, *, owner, upgrades):
+        """Make a new file. A program never does this by itself.
+
+        A program that lost its file must not start with an empty one: it would
+        forget every request that was used and every agent that may not act.
+        """
+        path = Path(path)
+        write_private(path, b"")
+        with closing(_connect(path, "rw")) as db, _transaction(db, "BEGIN IMMEDIATE"):
+            _run(db, _BASE)
+            db.execute("INSERT INTO owner VALUES (?)", (owner,))
+        cls(path, owner=owner, upgrades=upgrades).close()
+
+    @staticmethod
+    @contextmanager
+    def alone(path):
+        """Lend a connection for one change to a file whose program does not run."""
+        path = Path(path)
+        check_private(path)
+        held = _hold(path)
+        try:
+            with closing(_connect(path, "rw")) as db:
+                with _transaction(db, "BEGIN IMMEDIATE"):
+                    yield db
+        except sqlite3.Error as error:
+            raise StoreRefused(f"{path}: {error}") from None
+        finally:
+            os.close(held)
+
+    @staticmethod
+    def lower_floor(path, name, value, **others):
+        """Set a number back, and return what it was. No program does this itself.
+
+        Those of the ``others`` that are above their value are set back with it.
+        """
+        with Store.alone(path) as db:
+            query = "SELECT value FROM floors WHERE name = ?"
+            before = (db.execute(query, (name,)).fetchone() or (0,))[0]
+            if before <= value:
+                raise StoreRefused(f"{path}: {name} is not ahead")
+            query = "UPDATE floors SET value = ?2 WHERE name = ?1 AND value > ?2"
+            db.executemany(query, [(name, value), *others.items()])
+        return before
+
+    def _value(self, query):
+        return self._db.execute(query).fetchone()[0]
+
+    def _check(self, owner, known):
+        if self._value("PRAGMA quick_check") != "ok":
+            raise StoreRefused(f"{self._path}: the database is damaged")
+        found = self._value("SELECT ktp_id FROM owner")
+        if found != owner:
+            raise StoreRefused(f"{self._path}: this belongs to {found}")
+        if self._value("PRAGMA user_version") > known:
+            raise StoreRefused(f"{self._path}: a newer program wrote this")
+
+    def _upgrade(self, upgrades):
+        done = self._value("PRAGMA user_version")
+        for number, statements in enumerate(upgrades[done:], done + 1):
+            with _transaction(self._db, "BEGIN IMMEDIATE"):
+                _run(self._db, statements)
+                self._db.execute(f"PRAGMA user_version = {number}")
+
+    def is_altered(self, db, *tables):
+        """Say whether somebody else has changed how one of these tables is made.
+
+        What the rows hold is another question.
+        """
+        if tables not in self._forms:
+            with closing(sqlite3.connect(":memory:", isolation_level=None)) as new:
+                for statements in (_BASE, *self._upgrades):
+                    _run(new, statements)
+                self._forms[tables] = _form(new, tables)
+        return _form(db, tables) != self._forms[tables]
+
+    @contextmanager
+    def write(self, *, wait=True, follow=True):
+        """Lend the only connection that can write. All of it counts, or nothing.
+
+        Without ``wait``, this returns before the disk has it. Every reader sees it,
+        and it survives the end of the program. If the power fails before the next
+        change that waits, it can be gone.
+
+        Without ``follow``, no row goes because another one does, and none is refused
+        because it needs another one. Whoever does that brings all of them.
+        """
+        unusual = []
+        if not wait:
+            unusual.append(("synchronous", "NORMAL", "FULL"))
+        if not follow:
+            unusual.append(("foreign_keys", "OFF", "ON"))
+        with self._lock:
+            for name, value, _ in unusual:
+                self._db.execute(f"PRAGMA {name} = {value}")
+            try:
+                with _transaction(self._db, "BEGIN IMMEDIATE") as db:
+                    if self._follower is not None:
+                        self._follower.begin()
+                    yield db
+                    if self._follower is not None:
+                        self._follower.end(db, wait=wait)
+            finally:
+                for name, _, value in unusual:
+                    self._db.execute(f"PRAGMA {name} = {value}")
+
+    def share(self, follower):
+        """Let somebody hear of each change from now on, before it counts.
+
+        ``attach`` gets the connection that writes. ``begin`` is called in each
+        transaction, and ``end`` when everything is written. If that raises, nothing of
+        the transaction counts.
+        """
+        with self._lock:
+            follower.attach(self._db)
+            self._follower = follower
+
+    @contextmanager
+    def read(self):
+        """Lend a connection that shows one moment and cannot write."""
+        with self.look(self._path) as db:
+            yield db
+
+    @staticmethod
+    @contextmanager
+    def look(path):
+        """Do the same with a file whose program can run or not."""
+        with closing(_connect(path, "ro")) as db, _transaction(db, "BEGIN"):
+            yield db
+
+    def floor(self, name):
+        """Return the highest number that this program has seen, and its digest."""
+        with self.read() as db:
+            found = db.execute(
+                "SELECT value, digest FROM floors WHERE name = ?", (name,)
+            ).fetchone()
+        return found or (0, "")
+
+    def raise_floor(self, name, value, digest=""):
+        """Remember a number, unless a higher one is known."""
+        with self.write() as db:
+            self.raise_in(db, name, value, digest)
+
+    @staticmethod
+    def raise_in(db, name, value, digest=""):
+        """Do this in the transaction ``db``."""
+        db.execute(
+            """INSERT INTO floors VALUES (?, ?, ?)
+               ON CONFLICT (name) DO UPDATE
+               SET value = excluded.value, digest = excluded.digest
+               WHERE excluded.value > value""",
+            (name, value, digest),
+        )
+
+    def shred(self):
+        """Overwrite deleted content in the log beside the file as well.
+
+        That fails while somebody reads what was there before. ``tidy`` tries again.
+        """
+        self.untidy = True
+        self.tidy()
+        if self.untidy:
+            _LOG.warning("%s: deleted content is not overwritten yet", self._path)
+
+    def rewrite(self):
+        """Write the whole file anew, without anything that was deleted.
+
+        SQLite overwrites what it deletes. But when it moves rows to other pages, it
+        leaves copies behind that it does not know any more. Nobody can write
+        meanwhile. This needs as much room again, and fails without it.
+        """
+        with self._lock:
+            self._db.execute("VACUUM")
+        self.shred()
+
+    def tidy(self):
+        """Do what ``shred`` does, but only if ``untidy`` says that it is needed.
+
+        Set ``untidy`` after deleting something that may stay a few seconds longer.
+        """
+        with self._lock:
+            if not self.untidy:
+                return
+            before = self._value("PRAGMA busy_timeout")
+            self._db.execute(f"PRAGMA busy_timeout = {_SHRED_MILLISECONDS}")
+            try:
+                busy = self._value("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                self._db.execute(f"PRAGMA busy_timeout = {before}")
+            self.untidy = bool(busy)
+
+    def close(self):
+        """Write no more, and let another program open the file."""
+        with self._lock:
+            if self._db is not None:
+                self._db.close()
+            if self._held is not None:
+                os.close(self._held)
+                self._held = None

@@ -101,10 +101,10 @@ The public offline adapter surface is `kinetic_trust_service.v3.local`.
   cannot tell. That refuses the proof as `SPONSOR_OBLIGATIONS_UNAVAILABLE`, and at
   dispatch the action as `SOFTWARE_SOURCE_UNAVAILABLE`.
 * An agent whose score fell below 22 hibernates. It acts again after its score has
-  been 24 or more for 60 seconds without a veto, and until then every other action is
+  been 24 or more for a whole minute without a veto, and until then every other action is
   refused as `SOFTWARE_HIBERNATING`. Each issuance and each evaluation is a reading. A
   reading speaks for ten seconds, so a longer silence starts the minute again. Times
-  are whole seconds, so the minute can be short by less than one. The agent still
+  are whole seconds, so the minute can last up to a second longer. The agent still
   receives proofs, because a heartbeat needs one.
   The replay database holds the readings of each agent and zone, so that every
   receiver knows them. Actions of one agent may overlap, so a reading may be stored
