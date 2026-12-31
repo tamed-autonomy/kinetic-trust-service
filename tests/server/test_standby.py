@@ -491,8 +491,9 @@ class TakingOver(PairCase):
                 await self.until(lambda: ask.call_count >= 20)
                 self.assertTrue(self.waiting_records(ONE))
             await self.until(lambda: self.leader() == ONE)
-        self.turn_to(ONE)
-        await self.until(lambda: not self.oracle.program.problems())
+            self.turn_to(ONE)
+            # Until then, the other one could take over.
+            await self.until(lambda: not self.oracle.program.problems())
         await self.until(lambda: not self.waiting_records(ONE))
         self.assertIsNotNone(*self.confirmed(ONE))
 
@@ -781,6 +782,7 @@ class Restoring(PairCase, RestoredCase):
         self.assertRegex(" ".join(self.oracle.program.problems()), "from a copy")
         standby = self.made[TWO].program
         await self.until(lambda: "from a copy" in " ".join(standby.problems()))
+        await self.until(self.is_complete)
         await self.stop(ONE)
         # It does not take over by itself.
         await asyncio.sleep(SILENCE + 1)

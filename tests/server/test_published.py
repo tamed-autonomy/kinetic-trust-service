@@ -631,6 +631,7 @@ class Publishes(RepairingCase, Commands):
 
     async def test_without_a_place_nothing_is_published(self):
         await self.begin()
+        await self.until(lambda: self.oracle.program.keys.problem() is None)
         page = await self.do("GET", "/.well-known/ktp-zone")
         self.assertNotIn("published", page)
         self.assertEqual(list(self.place.iterdir()), [])

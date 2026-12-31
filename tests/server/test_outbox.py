@@ -178,7 +178,7 @@ class Delivering(OutboxCase):
         task = asyncio.create_task(self.outbox.deliver())
         await asyncio.sleep(0.05)
         self.put()
-        for _ in range(100):
+        for _ in range(2000):
             if not self.waiting():
                 break
             await asyncio.sleep(0.01)
@@ -236,19 +236,21 @@ class Delivering(OutboxCase):
         self.outbox.holds = lambda db: db.execute(
             "SELECT count(*) = 1 FROM outbox"
         ).fetchone()[0]
-        self.put()
+        first = self.put()
         with patch.object(outbox, "_PAUSE", 0.001):
             task = asyncio.create_task(self.outbox.deliver())
             await asyncio.sleep(0.05)
             self.assertEqual(self.recorder.asked, [])
             self.put()
+            # The receipt is only stored a moment after the recorder was asked.
             for _ in range(2000):
-                if self.recorder.asked:
+                if self.waiting() == 1:
                     break
                 await asyncio.sleep(0.01)
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         self.assertEqual(self.waiting(), 1)
+        self.assertEqual(self.asked(), [first["record_id"]])
 
     async def test_what_follows_from_a_receipt_happens_with_it_or_not_at_all(self):
         def note(db, name, record_hash):

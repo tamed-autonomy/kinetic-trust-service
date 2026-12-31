@@ -127,6 +127,15 @@ class WebCase(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(found.drop)
         return found
 
+    async def assertEnded(self, server):
+        """Nobody is connected any more. An idle connection would stay for 30 seconds."""
+        await asyncio.sleep(0.1)
+        for _ in range(100):
+            if not server._connections:
+                break
+            await asyncio.sleep(0.1)
+        self.assertEqual(len(server._connections), 0)
+
     async def end_of(self, reader, seconds=5):
         """Return what still arrives before the server closes the connection."""
         try:

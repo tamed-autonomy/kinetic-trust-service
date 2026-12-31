@@ -472,7 +472,7 @@ class Stopping(WorkingCase):
             asyncio.create_task(self.ask("POST", PROOFS, self.wish(), kind="agent"))
             for _ in range(4)
         ]
-        await self.until(lambda: sum(task.done() for task in asked) == 3)
+        await self.until(lambda: measuring and sum(task.done() for task in asked) == 3)
         self.assertEqual(measuring, [1])
         others_have_answers.set()
         found = [reply.status_code for reply in await asyncio.gather(*asked)]

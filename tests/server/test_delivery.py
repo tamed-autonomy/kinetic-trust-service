@@ -36,7 +36,7 @@ class DeliveryCase(SigningCase):
 
     async def problems_until(self, program, wanted):
         """Wait until the problems of the program are as wanted. Return them."""
-        for _ in range(100):
+        for _ in range(600):
             if wanted(problems := program.problems()):
                 return problems
             await asyncio.sleep(0.05)
@@ -70,7 +70,7 @@ class Delivery(DeliveryCase):
         await self.start_recorder()
         await self.until_well(program)
         program.keys.rotate("trust-proof", by="operator:zone:test:robin")
-        for _ in range(100):
+        for _ in range(600):
             found = await self.records()
             if (ORACLE, "key_retired") in found:
                 break

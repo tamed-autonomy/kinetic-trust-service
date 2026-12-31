@@ -139,6 +139,5 @@ class Asking(EitherCase):
         await self.either.close()
         with self.assertRaisesRegex(CallFailed, "closed"):
             await self.who()
-        await asyncio.sleep(0.1)
         for server in self.servers.values():
-            self.assertEqual(len(server._connections), 0)
+            await self.assertEnded(server)

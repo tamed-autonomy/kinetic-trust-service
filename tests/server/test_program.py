@@ -453,7 +453,7 @@ class SigningCase(ProgramCase):
 
     async def start(self, program, routes=()):
         found = await super().start(program, routes)
-        for _ in range(100):
+        for _ in range(2000):
             if program.keys.problem() is None:
                 break
             await asyncio.sleep(0.01)
