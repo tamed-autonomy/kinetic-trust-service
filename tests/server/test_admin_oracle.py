@@ -119,6 +119,7 @@ class TellingAboutAgents(AskingTheOracle):
 
     async def test_what_an_agent_has_done(self):
         await self.register()
+        await self.until(lambda: self.oracle.program.keys.problem() is None)
         printed = await self.command(self.do, "agent", "acts", AGENT)
         self.assertIn("20000 actions, as the operator said", printed)
         self.assertIn("0 actions here", printed)
