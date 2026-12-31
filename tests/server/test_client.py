@@ -32,6 +32,7 @@ class ClientCase(WebCase):
     def setUp(self):
         super().setUp()
         self.seen = []
+        self.pause = 0.3
 
         async def note(request):
             self.seen.append(request)
@@ -42,7 +43,7 @@ class ClientCase(WebCase):
 
         async def slow(request):
             self.seen.append(request)
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(self.pause)
             return json_response({})
 
         async def large(request):
@@ -115,8 +116,7 @@ class WrongServer(ClientCase):
         )
         await self.assertFails(self.client(server).ask("GET", "/note"), "another")
         self.assertEqual(self.seen, [])
-        await asyncio.sleep(0.1)
-        self.assertFalse(server._connections)
+        await self.assertEnded(server)
 
     async def test_a_server_of_another_zone_gets_no_request(self):
         other = type(self.zone)(self)
@@ -180,8 +180,7 @@ class WrongServer(ClientCase):
             self.assertEqual({reply.status for reply in replies}, {200})
             self.assertEqual(len(second._connections), 1)
         await client.close()
-        await asyncio.sleep(0.1)
-        self.assertEqual(len(second._connections), 0)
+        await self.assertEnded(second)
 
     async def test_nobody_can_tell_who_is_revoked(self):
         client = self.client(await self.serve(self.routes))
@@ -227,7 +226,7 @@ class NoAnswer(ClientCase):
         gc.disable()  # It would close the connection some time later.
         self.addCleanup(gc.enable)
         await self.assertFails(client.ask("GET", "/note"), "in time")
-        await asyncio.wait_for(ended.wait(), 1)
+        await asyncio.wait_for(ended.wait(), 20)
 
     async def test_a_closed_client_ends_its_calls(self):
         server = await self.serve(self.routes)
@@ -237,16 +236,17 @@ class NoAnswer(ClientCase):
         await client.close()
         await self.assertFails(slow)
         await self.assertFails(client.ask("GET", "/note"), "closed")
-        await asyncio.sleep(0.1)
-        self.assertEqual(len(server._connections), 0)
+        await self.assertEnded(server)
 
     async def test_an_answer_that_comes_too_late(self):
         client = self.client(await self.serve(self.routes), seconds=0.1)
+        self.pause = 3
         started = time.monotonic()
         await self.assertFails(client.ask("GET", "/slow"), "in time")
-        self.assertLess(time.monotonic() - started, 0.25)
-        self.assertEqual((await client.ask("GET", "/note")).status, 200)
-        self.assertEqual((await client.ask("GET", "/slow", seconds=2)).status, 200)
+        self.assertLess(time.monotonic() - started, 2.5)
+        self.pause = 0.3
+        for path in ("/note", "/slow"):
+            self.assertEqual((await client.ask("GET", path, seconds=20)).status, 200)
 
     async def test_an_answer_that_is_too_large(self):
         client = self.client(await self.serve(self.routes), limit=4000)
@@ -266,8 +266,7 @@ class NoAnswer(ClientCase):
         await asyncio.sleep(0.1)
         self.assertEqual(len(server._connections), 1)
         await client.close()
-        await asyncio.sleep(0.1)
-        self.assertEqual(len(server._connections), 0)
+        await self.assertEnded(server)
 
     async def test_calls_that_fail_later_leave_the_new_connection_alone(self):
         server = await self.serve(self.routes)

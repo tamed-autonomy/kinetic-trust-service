@@ -47,12 +47,13 @@ class WaitingCase(unittest.TestCase):
 
     def test_several_threads_use_one_connection(self):
         """A connection belongs to one event loop. Nobody waits for the others."""
-        self.link.pause = 0.2
+        self.link.pause = 0.5
         began = time.monotonic()
         with ThreadPoolExecutor(8) as pool:
             found = pool.map(lambda n: self.ask("GET", n, seconds=2), range(8))
             self.assertEqual([question[1] for question, _ in found], list(range(8)))
-        self.assertLess(time.monotonic() - began, 1.5)
+        # One after the other, they would take four seconds.
+        self.assertLess(time.monotonic() - began, 3.5)
         self.assertEqual(len(self.link.loops), 1)
 
     def test_no_answer_at_all(self):

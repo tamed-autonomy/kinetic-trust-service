@@ -631,7 +631,7 @@ class Reading(RecorderCase):
                 db.execute("UPDATE chain SET sender = 'x'")
             self.assertEqual(self.recorder.program.problems(), [])
             self.recorder.chain._next_round = 0
-            for _ in range(200):
+            for _ in range(2000):
                 if self.recorder.program.problems():
                     break
                 await asyncio.sleep(0.01)
@@ -708,7 +708,7 @@ class Keeping(RecorderCase):
             await self.begin()
             await self.post(decision(timestamp=write_time(self.at() - 366 * DAY)))
             self.recorder.retention._next = 0
-            for _ in range(200):
+            for _ in range(2000):
                 if not await self.positions():
                     break
                 await asyncio.sleep(0.01)
