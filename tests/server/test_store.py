@@ -742,6 +742,61 @@ class Replaced(StoreCase):
                 self.assertEqual(self.beside(), ["state.db-wal"])
                 log.unlink()
 
+    def test_before_the_program_opens_anything(self):
+        """It must not take the other file for its own one, whatever it does first."""
+        self.store.close()
+        other, log = self.path.with_name("other"), self.path.with_name("state.db-wal")
+        for step in ("check_private", "_hold", "_check_beside", "_make"):
+            for has_log in (False, True):
+                Store.create(other, owner=OWNER, upgrades=(FIRST,))
+                content, real = other.read_bytes(), getattr(stores, step)
+
+                def late(*arguments, real=real, has_log=has_log):
+                    if other.exists():
+                        other.replace(self.path)
+                        if has_log:
+                            write_private(log, b"its log")
+                    return real(*arguments)
+
+                with self.subTest(step, has_log=has_log):
+                    with patch.object(stores, step, late):
+                        with self.assertRaisesRegex(StoreRefused, "its place|put this"):
+                            self.open(upgrades=(FIRST, SECOND))
+                    self.assertEqual(self.path.read_bytes(), content)
+                    self.assertEqual(self.beside(), ["state.db-wal"] * has_log)
+                    if has_log:
+                        self.assertEqual(log.read_bytes(), b"its log")
+                        log.unlink()
+
+    def test_a_change_from_outside(self):
+        """That is for a program that does not run."""
+        self.store.close()
+        connect, other = stores._connect, self.path.with_name("other")
+        kept = self.path.with_name("kept")
+        for when in ("before", "during"):
+            Store.create(other, owner=OWNER, upgrades=(FIRST,))
+            os.link(self.path, kept)
+
+            def late(*arguments, when=when, **more):
+                if when == "before":
+                    other.replace(self.path)
+                return connect(*arguments, **more)
+
+            with self.subTest(when):
+                with (
+                    patch.object(stores, "_connect", late),
+                    self.assertRaisesRegex(StoreRefused, "its place"),
+                    Store.alone(self.path) as db,
+                ):
+                    self.assertEqual(when, "during")
+                    db.execute("DELETE FROM note")
+                    other.replace(self.path)
+                kept.replace(self.path)
+                for end in ("-wal", "-shm"):
+                    Path(f"{self.path}{end}").unlink(missing_ok=True)
+                with closing(self.open()) as store:
+                    self.assertEqual(self.rows(store), [("one",)])
+
     def test_the_log_of_a_killed_program_gets_into_no_other_file(self):
         self.store.close()
         with closing(sqlite3.connect(self.path)) as db:

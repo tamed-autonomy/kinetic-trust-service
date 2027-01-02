@@ -152,10 +152,11 @@ def _changed(path):
 
 
 def _make(path):
-    """Make an empty file if there is none, and say which one is there then."""
-    if (known := _file(path)) is not None:
-        return known
-    handle = os.open(path, os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    """Make an empty file where there was none, and say which one it is."""
+    try:
+        handle = os.open(path, os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raise StoreRefused(f"{path}: somebody has just put this there") from None
     try:
         found = os.fstat(handle)
     finally:
@@ -209,6 +210,8 @@ class Store:
         # Connections that nobody reads from now, each with the last change of the file
         # when somebody began to read from it, and how many of them may be kept.
         self._spare, self._most, self._sparing = [], _MOST_SPARE, Lock()
+        # Before anything else, or whatever takes its place now would count as this one.
+        known = _files(self._path)
         check_private(self._path)
         self._held = _hold(self._path)
         self._db = self._files = None
@@ -219,8 +222,10 @@ class Store:
             _check_beside(self._path)
             # SQLite takes an empty file for none, and uses it. If it made them itself,
             # nobody would know later which ones it has open.
-            beside = [_make(f"{self._path}{end}") for end in _BESIDE]
-            self._files = [_file(self._path), *beside]
+            self._files = known
+            for number, end in enumerate(_BESIDE, 1):
+                if known[number] is None:
+                    known[number] = _make(f"{self._path}{end}")
             self._db = _connect(self._path, "rw", look=self.check)
             self._check(owner, len(upgrades))
             self.check()
@@ -256,13 +261,20 @@ class Store:
     def alone(path):
         """Lend a connection for one change to a file whose program does not run."""
         path = Path(path)
+        known = _file(path)
         check_private(path)
         held = _hold(path)
+
+        def look():
+            if not _is(path, known):
+                raise StoreRefused(f"{path}: something else has just taken its place")
+
         try:
             _check_beside(path)
-            with closing(_connect(path, "rw")) as db:
+            with closing(_connect(path, "rw", look=look)) as db:
                 with _transaction(db, "BEGIN IMMEDIATE"):
                     yield db
+                    look()
         except sqlite3.Error as error:
             raise StoreRefused(f"{path}: {error}") from None
         finally:
