@@ -8,6 +8,8 @@ import ssl
 import time
 import unittest
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import httpx
 
@@ -15,6 +17,7 @@ from kinetic_trust_service.server.common.certificates import (
     CertificateRefused,
     Revocations,
 )
+from kinetic_trust_service.server.common import turns
 from kinetic_trust_service.server.common.http2 import Body, _Upload
 from kinetic_trust_service.server.common.web import (
     Limits,
@@ -782,11 +785,18 @@ class Limited(WebCase):
         reply = await self.put(await self.client(self.oracle), 2**21 + 1)
         self.assertError(reply, 413, "PAYLOAD_TOO_LARGE")
         self.assertEqual(reply.json()["error"]["details"], {"limit": 2**21})
+        # Nothing of a limit comes back, however slow the computer is.
+        now = time.monotonic()
+        stopped = SimpleNamespace(monotonic=lambda: now)
         for identity, refused in ((self.agent, True), (self.oracle, False)):
             with self.subTest(kind=identity.caller().kind):
                 client = await self.client(identity)
-                found = [await client.get(self.url + "/who") for _ in range(70)]
-                self.assertEqual(429 in {r.status_code for r in found}, refused)
+                status, asked = 200, 0
+                with patch.object(turns, "time", stopped):
+                    while status == 200 and asked < 70:
+                        status = (await client.get(self.url + "/who")).status_code
+                        asked += 1
+                self.assertEqual(status, 429 if refused else 200)
 
     async def test_one_route_can_have_a_limit_of_its_own(self):
         own = Route("PUT", "/changes", echo, callers=frozenset({"oracle"}), body=2000)

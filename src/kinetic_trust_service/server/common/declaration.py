@@ -6,7 +6,6 @@ import ipaddress
 import re
 from dataclasses import dataclass
 
-import rfc8785
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
@@ -17,6 +16,7 @@ from cryptography.hazmat.primitives.serialization import (
     PublicFormat,
     load_pem_public_key,
 )
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from .certificates import HOST, NAME, SERVERS, ZONE
 from .documents import read_object
@@ -377,14 +377,14 @@ def read_operator_key(directory):
 
 
 def _signed_bytes(body):
-    return rfc8785.dumps({"format": _FORMAT, "declaration": body})
+    return canonical_json({"format": _FORMAT, "declaration": body})
 
 
 def sign_declaration(body, key):
     """Return the file that every program reads."""
     check_declaration(body)
     signature = key.sign(_signed_bytes(body)).hex()
-    return rfc8785.dumps(
+    return canonical_json(
         {"format": _FORMAT, "declaration": body, "signature": signature}
     )
 

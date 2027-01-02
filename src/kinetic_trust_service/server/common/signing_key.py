@@ -4,8 +4,8 @@ import base64
 import hashlib
 import time
 
-import rfc8785
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from .documents import moment, read_object
 from .files import read_private, write_private
@@ -26,7 +26,7 @@ def create_signing_key(path, passphrase, *, purpose, holder, prefix):
         "holder": holder,
         "key": base64.b64encode(key.private_bytes_raw()).decode(),
     }
-    write_private(path, seal(rfc8785.dumps(private), passphrase, purpose=purpose))
+    write_private(path, seal(canonical_json(private), passphrase, purpose=purpose))
     now = int(time.time())
     return kid, {
         "alg": "EdDSA",

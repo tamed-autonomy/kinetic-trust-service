@@ -8,13 +8,13 @@ that Library would refuse later are refused here, before anybody signs them.
 import json
 import re
 
-import rfc8785
 from kinetic_trust_library.v3.api import (
     InstalledReadinessVerifier,
     InstalledZoneMassCeiling,
     KTPError,
     validate_deployment_declaration,
 )
+from kinetic_trust_library.v3.canonical_json import canonical_json
 from kinetic_trust_library.v3.sensor_config import installed_signal_slots
 
 from .certificates import component_id
@@ -121,7 +121,7 @@ class ZoneRules:
     def _profile(self, kind, **members):
         """Return a profile of this zone, as canonical JSON."""
         name = f"urn:ktp:profile:{self.zone}:{kind}"
-        return rfc8785.dumps({"id": name, "version": self.version, **members})
+        return canonical_json({"id": name, "version": self.version, **members})
 
     def _compose(self, rules):
         """Make every profile. Each one names the digests of those it depends on."""
@@ -174,7 +174,7 @@ class ZoneRules:
         return re.sub(r"[^a-z0-9._-]", "-", self.zone.lower())
 
     def _readiness(self):
-        return rfc8785.dumps(
+        return canonical_json(
             {
                 "profile_version": "ktp-readiness-profile-v1",
                 "profile_id": self._name(),
@@ -197,7 +197,7 @@ class ZoneRules:
 
     def _deployment(self, rules):
         margins, name = rules["margins"], self._name()
-        return rfc8785.dumps(
+        return canonical_json(
             {
                 **{name: rules[name] for name in _AS_WRITTEN},
                 "profile_id": name,
@@ -299,7 +299,7 @@ class ZoneRules:
         )
 
     def _classifier(self):
-        return rfc8785.dumps(
+        return canonical_json(
             {
                 "id": f"urn:ktp:profile:{self.zone}:classifier",
                 "version": str(self.version),
@@ -315,7 +315,7 @@ class ZoneRules:
     def _geometry(self, margins, ambient):
         """Return the profile for decision records. The enforcement point writes them."""
         sources = ("soul", "core", "environment", "demand", "authority")
-        return rfc8785.dumps(
+        return canonical_json(
             {
                 "id": f"urn:ktp:profile:{self.zone}:geometry",
                 "release": "v3.0.0",
@@ -379,7 +379,7 @@ class ZoneRules:
         """Return the action that a request means, or None if nobody declared it."""
         action = self._ranged.get((method, path))
         if action is None:
-            return self._exact.get((method, path, rfc8785.dumps(parameters)))
+            return self._exact.get((method, path, canonical_json(parameters)))
         return action if action.parameter_range.covers(parameters) else None
 
     def windows(self, now):

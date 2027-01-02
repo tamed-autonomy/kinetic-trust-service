@@ -13,8 +13,8 @@ import re
 import time
 from dataclasses import dataclass
 
-import rfc8785
 from kinetic_trust_library import ValidationError
+from kinetic_trust_library.v3.canonical_json import canonical_json
 from kinetic_trust_library.v3.demand_operation import digest_demand_operation
 from kinetic_trust_library.v3.supervision_evidence import SUPERVISION_KINDS
 
@@ -148,7 +148,7 @@ def _read_question(body, rules, supervisors):
     if risk != action.demand:
         raise ValueError("the rules declare another risk of this action")
     if operation != rules.operation(
-        what, agent=agent, request_id=name, parameters=rfc8785.dumps(parameters)
+        what, agent=agent, request_id=name, parameters=canonical_json(parameters)
     ):
         raise ValueError("the question shows another request than it is about")
     expected = {

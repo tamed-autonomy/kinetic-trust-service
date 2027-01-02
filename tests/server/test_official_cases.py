@@ -681,14 +681,25 @@ class Failing(OfficialCase):
     @official(LEVELS, "missing-factor", "C09-missing-capacity")
     @official(CAPACITY, "C09-missing-capacity")
     async def test_a_silent_sensor(self):
-        """Without one of the five factors there is no risk, and so no capacity."""
+        """Nobody knows the capacity without one of the five factors. It counts as the
+        highest stress. Somebody has to supervise the action then, and nobody does that
+        here. Without any factor there is no trust left at all."""
         await self.begin()
-        for silent in (["drift"], [*CALM]):
+        for silent, refusal, reason in (
+            (["drift"], POLICY, "SUPERVISION_POLICY_REQUIRED"),
+            ([*CALM], TRUST, "TRUST_INSUFFICIENT"),
+        ):
             proof = await self.issue()
             with self.subTest(silent=silent):
                 await self.wait_for_silence(silent)
-                await self.refused(TRUST, proof)
-                self.assertIsNone(self.last["content"]["live_e_trust"])
+                await self.refused(refusal, proof)
+                content = self.last["content"]
+                self.assertEqual(self.last["reason"], reason)
+                self.assertIsNone(content["live_e_trust"])
+                reading = content["live_reading"]
+                self.assertIs(reading["capacity"]["capacityKnown"], False)
+                lost = [e for e in reading["undefined_inputs"] if e["layer"] == "term"]
+                self.assertEqual(len(lost), len(silent))
                 reply = await self.ask("POST", PROOFS, self.wish(), kind="agent")
                 self.assertNotEqual(reply.status_code, 201)
 

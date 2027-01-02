@@ -14,12 +14,12 @@ import uuid
 from dataclasses import dataclass
 from functools import partial
 
-import rfc8785
 from kinetic_trust_library.v3.api import (
     SoftwareResilienceTotal,
     software_resilience_act,
     wire_bound,
 )
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from ..common.documents import read_object
 from ..common.entries import bad, check_moment, checked
@@ -176,7 +176,7 @@ class Acts:
         nothing."""
         if act is not None:
             act = {name: act[name] for name in act if name != "attestation_id"}
-            act = rfc8785.dumps(act).decode()
+            act = canonical_json(act).decode()
         db.execute(
             """INSERT OR REPLACE INTO measurements (agent_id, request_id, taken_at,
                                                     history, act)

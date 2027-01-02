@@ -8,7 +8,7 @@ answer, or after its end, Library stops the action.
 import json
 import re
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from ..common.entries import bad, check_moment, checked
 from ..common.forms import WORDS, check_object, check_text
@@ -142,7 +142,7 @@ class Soul:
                     until,
                     body["state"],
                     body["reason"],
-                    rfc8785.dumps(constraint).decode(),
+                    canonical_json(constraint).decode(),
                 ),
             )
             self._put(db, record)

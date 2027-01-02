@@ -9,7 +9,6 @@ import json
 import logging
 from types import SimpleNamespace
 
-import rfc8785
 from kinetic_trust_library.v3.api import (
     AuthenticatedGeometryAuthority,
     AuthenticatedHibernationState,
@@ -21,6 +20,7 @@ from kinetic_trust_library.v3.api import (
     InstalledRequestAssociationVerifier,
     NativeGeometrySource,
 )
+from kinetic_trust_library.v3.canonical_json import canonical_json
 from kinetic_trust_library.v3.demand_operation import digest_demand_operation
 
 from ...v3 import Invocation, evaluate_invocation
@@ -106,7 +106,7 @@ class Case:
             "request_id": self.attempt.request_id,
             "operation": name,
         }
-        return rfc8785.dumps(asked)
+        return canonical_json(asked)
 
     def prepare(self, behind, *, now, clock_healthy):
         """Check the proof, and calculate what it rests on. Return why not, or None."""
@@ -284,10 +284,10 @@ class Case:
         readiness = readiness or {"decision": {}, "attestation": {}}
         return Invocation(
             request_bytes=self._geometry.actual_request_bytes,
-            association_bytes=rfc8785.dumps(body["association"]),
+            association_bytes=canonical_json(body["association"]),
             compact_proof=self.attempt.proof,
-            decision_bytes=rfc8785.dumps(readiness["decision"]),
-            attestation_bytes=rfc8785.dumps(readiness["attestation"]),
+            decision_bytes=canonical_json(readiness["decision"]),
+            attestation_bytes=canonical_json(readiness["attestation"]),
             invocation_evidence=_RECEIVED,
             geometry_body_bytes=self._geometry.body_bytes,
             supervision_statements=(
@@ -400,7 +400,7 @@ class _Operator:
         return digest(self._grant)
 
     def verify(self, **scope):
-        return AuthenticatedGeometryAuthority(rfc8785.dumps(self._grant), b"declared")
+        return AuthenticatedGeometryAuthority(canonical_json(self._grant), b"declared")
 
 
 class _Request:
@@ -443,9 +443,9 @@ class _Readiness:
             return None
         state = {**self._readiness["state"], "checked_at": evaluated_at}
         return AuthenticatedReadinessContext(
-            rfc8785.dumps(self._readiness["request"]),
-            rfc8785.dumps(state),
-            rfc8785.dumps(self._keys),
+            canonical_json(self._readiness["request"]),
+            canonical_json(state),
+            canonical_json(self._keys),
         )
 
 

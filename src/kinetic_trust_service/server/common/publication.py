@@ -9,7 +9,7 @@ asking a program of the zone.
 import hashlib
 from dataclasses import dataclass
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from .certificates import CertificateRefused
 from .documents import read_object
@@ -44,7 +44,7 @@ class Page:
 
 
 def _digest(page):
-    return "sha256:" + hashlib.sha256(rfc8785.dumps(page)).hexdigest()
+    return "sha256:" + hashlib.sha256(canonical_json(page)).hexdigest()
 
 
 def sign_page(name, content, signer, *, at):
@@ -55,7 +55,7 @@ def sign_page(name, content, signer, *, at):
         "counts_until": write_time(at + _COUNTS),
     }
     said = {"page": name, "digest": _digest(page)}
-    return rfc8785.dumps(
+    return canonical_json(
         {**page, "statement": sign_statement(said, signer, kind=_KIND)}
     )
 

@@ -8,12 +8,12 @@ at that moment. The enforcement point decides about each request, with newer fac
 import uuid
 from dataclasses import asdict, dataclass
 
-import rfc8785
 from kinetic_trust_library import ValidationError
 from kinetic_trust_library.v3.api import (
     InstalledProofIssuer,
     SoulGateState,
 )
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from ..common.documents import read_object
 from ..common.dormancy import is_behind
@@ -334,7 +334,7 @@ class Proofs:
                     found,
                     claims["iat"],
                     until,
-                    rfc8785.dumps(basis).decode(),
+                    canonical_json(basis).decode(),
                 ),
             )
             self._measuring.keep_score(

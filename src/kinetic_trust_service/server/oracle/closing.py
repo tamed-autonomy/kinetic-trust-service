@@ -5,7 +5,7 @@ part, who acknowledged the breach, which harm remains, and who verified it. It s
 to everybody whom the breach affected, and never becomes cheaper for the agent.
 """
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 from kinetic_trust_library.v3.repair import nonattendance_breach_lineages
 
 from ..common.documents import read_object
@@ -54,7 +54,7 @@ _NOBODY = {"terminator": None, "affected": [], "parties": {}, "reason": None}
 
 
 def _written(value):
-    return rfc8785.dumps(value).decode()
+    return canonical_json(value).decode()
 
 
 def _word(harm):

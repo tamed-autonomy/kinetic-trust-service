@@ -7,7 +7,7 @@ This checkout is the prerelease `3.0.0.dev0`. It implements against
 matching `kinetic-trust-library[v3-proofs]==3.0.0.dev0` build. Every Library build
 before the release declares that version, so install the commit that Service's
 [CI workflow](https://github.com/tamed-autonomy/kinetic-trust-service/blob/main/.github/workflows/ci.yml)
-names. The local example refuses to import with an older one.
+names. Service refuses to import with an older one.
 
 Service is not a complete server yet. Its first parts are in
 `kinetic_trust_service.server`. Library owns the KTP semantics, and you can call

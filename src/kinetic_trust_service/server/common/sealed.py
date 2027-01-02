@@ -11,12 +11,12 @@ import os
 import unicodedata
 from base64 import b64decode, b64encode
 
-import rfc8785
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from .files import read_private, write_private
 
@@ -69,8 +69,8 @@ def seal(content, secret, *, purpose):
         "salt": b64encode(salt).decode(),
         "nonce": b64encode(nonce).decode(),
     }
-    ciphertext = AESGCM(key).encrypt(nonce, content, rfc8785.dumps(header))
-    return rfc8785.dumps({**header, "ciphertext": b64encode(ciphertext).decode()})
+    ciphertext = AESGCM(key).encrypt(nonce, content, canonical_json(header))
+    return canonical_json({**header, "ciphertext": b64encode(ciphertext).decode()})
 
 
 def unseal(raw, secret, *, purpose):
@@ -96,7 +96,7 @@ def unseal(raw, secret, *, purpose):
         "nonce": b64encode(nonce).decode(),
     }
     try:
-        return AESGCM(key).decrypt(nonce, ciphertext, rfc8785.dumps(header))
+        return AESGCM(key).decrypt(nonce, ciphertext, canonical_json(header))
     except InvalidTag:
         raise SealRefused("the secret is wrong, or the file was changed") from None
 

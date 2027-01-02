@@ -7,7 +7,7 @@ from its own authenticated audit. This model knows one possible breach.
 
 from dataclasses import dataclass
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 from kinetic_trust_library.v3.installed_repair import HARD_ENTRIES
 
 from kinetic_trust_service.server.common.sources import (
@@ -75,7 +75,7 @@ def _ambient_profile(algorithm):
         normalizer=dict(
             id=_NORMALIZER["id"],
             version=_NORMALIZER["version"],
-            digest=digest_of(rfc8785.dumps(_NORMALIZER), algorithm),
+            digest=digest_of(canonical_json(_NORMALIZER), algorithm),
         ),
     )
 
@@ -83,9 +83,9 @@ def _ambient_profile(algorithm):
 def breach_policy(algorithm):
     """Return the operator's three profiles for breaches, by their names."""
     return dict(
-        repair=rfc8785.dumps(_REPAIR),
-        ambient=rfc8785.dumps(_ambient_profile(algorithm)),
-        normalizer=rfc8785.dumps(_NORMALIZER),
+        repair=canonical_json(_REPAIR),
+        ambient=canonical_json(_ambient_profile(algorithm)),
+        normalizer=canonical_json(_NORMALIZER),
     )
 
 
@@ -96,7 +96,7 @@ def modeled_audit(operation, observation, algorithm, now):
         return _Audit(None, None)
 
     def digest(value):
-        return digest_of(rfc8785.dumps(value), algorithm)
+        return digest_of(canonical_json(value), algorithm)
 
     opened = []
     if open_breach:
@@ -153,7 +153,7 @@ def install_breach_checks(deployment, operation, algorithm, now, read):
     Anything but True or False means that the audit cannot tell, which refuses.
     """
     scope = Scope(
-        rfc8785.dumps(deployment),
+        canonical_json(deployment),
         operation,
         algorithm=algorithm,
         zone="zone:alpha",

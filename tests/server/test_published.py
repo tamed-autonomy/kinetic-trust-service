@@ -31,6 +31,7 @@ from kinetic_trust_service.server.common.publication import (
     sign_page,
 )
 from kinetic_trust_service.server.common.records import read_time, write_time
+from kinetic_trust_service.server.common.store import StoreClosed
 from kinetic_trust_service.server.oracle import publishing
 from kinetic_trust_service.server.oracle.app import Oracle
 from kinetic_trust_service.server.oracle.publishing import Publishing
@@ -383,6 +384,12 @@ class Writing(PublishedCase):
         self.publishing.write()
         self.assertRegex(self.publishing.warnings()[0], "tls.key")
 
+    def test_the_program_ends_meanwhile(self):
+        """It does not wait for these files, and nothing is wrong with them."""
+        with patch.object(self.publishing, "_pages", side_effect=StoreClosed("closed")):
+            self.assertFalse(self.publishing.write())
+        self.assertEqual(self.publishing.warnings(), [])
+
     def test_a_disk_that_does_not_answer(self):
         """The Oracle notices that nothing was written, and does not wait."""
         clock = [1000]
@@ -527,11 +534,20 @@ class Publishes(RepairingCase, Commands):
 
     def setUp(self):
         super().setUp()
+        self.addCleanup(self.no_more_files)
         self.place = self.zone.home / "public"
         self.place.mkdir(mode=0o755)
         for name in ("_PAUSE", "_AGAIN"):
             self.enterContext(patch.object(publishing, name, 0.1))
         self.authority = self.body["authority"]
+
+    @staticmethod
+    def no_more_files():
+        """The Oracle does not wait for the last ones at its end, but their directory is
+        about to go."""
+        for thread in threading.enumerate():
+            if thread.name == "published":
+                thread.join(20)
 
     def declare(self, place):
         self.zone.declare(

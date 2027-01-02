@@ -10,9 +10,9 @@ import base64
 import uuid
 from dataclasses import dataclass
 
-import rfc8785
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
+from kinetic_trust_library.v3.canonical_json import canonical_json
 from kinetic_trust_library.v3.supervision_evidence import SUPERVISION_KINDS
 
 from .certificates import (
@@ -86,7 +86,7 @@ class Supervisors:
             name: f"urn:ktp:supervision:{digest({name: self._body[name]})}"
             for name in _ANSWERS
         }
-        return rfc8785.dumps(
+        return canonical_json(
             {
                 "id": f"urn:ktp:profile:{self._zone}:supervision",
                 "version": rules.version,
@@ -155,7 +155,7 @@ def sign_statement(body, identity, *, kind=_TYPE):
     """
     certificate = base64.b64encode(identity.raw_certificate()).decode("ascii")
     head = {"alg": "ES256", "typ": kind, "x5c": [certificate]}
-    message = f"{segment(rfc8785.dumps(head))}.{segment(rfc8785.dumps(body))}"
+    message = f"{segment(canonical_json(head))}.{segment(canonical_json(body))}"
     signature = sign_es256(identity.private_key(), message.encode("ascii"))
     return f"{message}.{segment(signature)}"
 
@@ -220,10 +220,10 @@ def read_statement(compact, *, authority, zone, at, revoked, kind=_TYPE):
     try:
         head, body = (unsegment(part) for part in message.split("."))
         signature, raw = unsegment(end), _read_head(head, kind)
-        canonical = rfc8785.dumps(read_object(body)) == body
+        canonical = canonical_json(read_object(body)) == body
     except ValueError:
         raise StatementRefused("this has not the form of a statement") from None
-    if not canonical or rfc8785.dumps(read_object(head)) != head:
+    if not canonical or canonical_json(read_object(head)) != head:
         raise StatementRefused("the statement is not canonical JSON")
     certificate, signer = _check_certificate(raw, authority, zone)
     if not is_es256(certificate.public_key(), signature, message.encode("ascii")):

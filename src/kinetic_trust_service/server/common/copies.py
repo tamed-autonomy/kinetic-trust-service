@@ -30,7 +30,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from shutil import disk_usage
 
-import rfc8785
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.asymmetric.mlkem import (
     MLKEM768PrivateKey,
@@ -49,6 +48,7 @@ from cryptography.hazmat.primitives.hpke import (
     MLKEM768X25519PublicKey,
     Suite,
 )
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from .certificates import SERVERS, CertificateRefused, revoked_at
 from .documents import read_object
@@ -133,7 +133,7 @@ def create_recovery_key(path, public, passphrase):
     raw = first.public_key().public_bytes_raw()
     raw += second.public_key().public_bytes_raw()
     body = {"format": _KEY_FORMAT, "key": base64.b64encode(raw).decode()}
-    write_public(public, rfc8785.dumps(body))
+    write_public(public, canonical_json(body))
 
 
 @dataclass(frozen=True)
@@ -453,7 +453,7 @@ def make_copy(
                     _suite().encrypt(secret, public, info=_FORMAT.encode())
                 ).decode(),
             }
-            header = rfc8785.dumps(header) + b"\n"
+            header = canonical_json(header) + b"\n"
             with open(plain, "rb") as source, _new(part) as target:
                 target.write(header)
                 digest = _encrypt(source, target, secret, size, header)
@@ -471,7 +471,7 @@ def make_copy(
                 plain.unlink()
         path = _name(place, begins, at, number, part)
         found = {"at": write_time(at), "number": number, "digest": digest}
-        write_private(directory / "copied.json", rfc8785.dumps(found), replace=True)
+        write_private(directory / "copied.json", canonical_json(found), replace=True)
         if days is not None:
             _forget(place, begins, caller.ktp_id, at - days * _DAY)
     return Copy(
@@ -531,7 +531,7 @@ def _forget(place, begins, program, until):
 def _read_header(raw):
     """Return the members of a header, or raise ValueError."""
     header = read_object(raw.removesuffix(b"\n"))
-    if set(header) != _MEMBERS or rfc8785.dumps(header) + b"\n" != raw:
+    if set(header) != _MEMBERS or canonical_json(header) + b"\n" != raw:
         raise ValueError
     match header:
         case {

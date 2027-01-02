@@ -13,7 +13,7 @@ import uuid
 from contextlib import suppress
 from dataclasses import dataclass
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 from kinetic_trust_library.v3.demand_operation import digest_demand_operation
 from kinetic_trust_library.v3.supervision_evidence import (
     SUPERVISION_KINDS,
@@ -370,7 +370,7 @@ class Questions:
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 *(name, first_id, agent, operation["operation"], level),
-                *(self._declared, now, ends_at, rfc8785.dumps(body).decode()),
+                *(self._declared, now, ends_at, canonical_json(body).decode()),
             ),
         )
         db.execute(
@@ -595,7 +595,7 @@ class _Context:
             },
             **questions._bound(operation, self._bond),
         }
-        return AuthenticatedSupervisionContext(rfc8785.dumps(state), b"declared")
+        return AuthenticatedSupervisionContext(canonical_json(state), b"declared")
 
 
 class _Statements:

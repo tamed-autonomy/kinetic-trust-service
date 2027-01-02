@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from kinetic_trust_service import Invocation
 
@@ -88,7 +88,7 @@ def _decode(raw, invocation_evidence, binding, *, cross_zone):
     if cross_zone:
         expected.add("decision_carrier")
     if (
-        rfc8785.dumps(envelope) != raw
+        canonical_json(envelope) != raw
         or type(envelope) is not dict
         or set(envelope) != expected
         or envelope["binding"] != binding
@@ -111,8 +111,8 @@ def _reply(result, request_bytes, *, cross_zone):
     if cross_zone:
         # This acknowledges receipt. The receiving product keeps its verified
         # local result and owns the dispatch boundary.
-        return 200, {}, rfc8785.dumps({"received": True})
-    body = rfc8785.dumps(
+        return 200, {}, canonical_json({"received": True})
+    body = canonical_json(
         {
             "supervision": result.supervision,
             "expires_at": result.expires_at,
@@ -243,7 +243,7 @@ def exercise_authenticated_transport(
             try:
                 anonymous = ssl.create_default_context(cafile=str(server_cert))
                 try:
-                    post(rfc8785.dumps(envelope), anonymous)
+                    post(canonical_json(envelope), anonymous)
                 except (ssl.SSLError, ConnectionResetError, BrokenPipeError):
                     # The server can close the socket before the client finishes
                     # writing or reads the certificate-required alert. Check
@@ -252,7 +252,7 @@ def exercise_authenticated_transport(
                 else:
                     raise RuntimeError("anonymous peer reached HTTP")
                 wrong = dict(envelope, binding=dict(binding, profile="unknown"))
-                if post(rfc8785.dumps(wrong))[0] != 400 or results:
+                if post(canonical_json(wrong))[0] != 400 or results:
                     raise RuntimeError("unknown profile reached the evaluator")
                 # HTTPServer serves serially. Only the authenticated bad-profile
                 # request should have reached the handler at this point.
@@ -260,7 +260,7 @@ def exercise_authenticated_transport(
                     raise RuntimeError("anonymous peer reached the HTTP handler")
                 if cross_zone:
                     unsigned = dict(envelope, geometry_body_bytes="{}")
-                    if post(rfc8785.dumps(unsigned))[0] != 400 or results:
+                    if post(canonical_json(unsigned))[0] != 400 or results:
                         raise RuntimeError(
                             "unsigned geometry reached the cross-zone evaluator"
                         )
@@ -269,13 +269,13 @@ def exercise_authenticated_transport(
                         envelope, decision_carrier=invocation.compact_proof
                     )
                     if (
-                        post(rfc8785.dumps(wrong_carrier))[0] == 200
+                        post(canonical_json(wrong_carrier))[0] == 200
                         or len(results) != 1
                     ):
                         raise RuntimeError(
                             "wrong-purpose carrier was not refused by verification"
                         )
-                status, body = post(rfc8785.dumps(envelope))
+                status, body = post(canonical_json(envelope))
                 if len(results) != (2 if cross_zone else 1):
                     raise RuntimeError("authenticated request was not evaluated")
                 if (status, body) != (replies[-1][0], replies[-1][2]):

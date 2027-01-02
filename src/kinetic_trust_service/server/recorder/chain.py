@@ -19,7 +19,7 @@ import time
 from bisect import bisect_right
 from dataclasses import dataclass, replace
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from ..common.records import (
     check_record,
@@ -176,7 +176,7 @@ def _hash(raw):
 def _record_hash(entry):
     position, record_id, record_type, sender, received_at, previous, content = entry
     return _hash(
-        rfc8785.dumps(
+        canonical_json(
             {
                 "format": _FORMAT,
                 "sequence_number": position,

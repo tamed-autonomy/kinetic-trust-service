@@ -11,11 +11,15 @@ from threading import Lock
 from .files import check_private, write_private
 from .refusal import Refusal
 
-__all__ = ["NotShared", "Store", "StoreRefused"]
+__all__ = ["NotShared", "Store", "StoreClosed", "StoreRefused"]
 
 _LOG = logging.getLogger("kinetic_trust_service.server")
 # How long to wait for a reader. Meanwhile nobody can write.
 _SHRED_MILLISECONDS = 100
+# The log, and what programs share about it. SQLite finds them by these names.
+_BESIDE = "-wal", "-shm"
+# How many connections for reading stay open while nobody reads.
+_MOST_SPARE = 8
 
 _BASE = (
     "CREATE TABLE owner (ktp_id TEXT NOT NULL)",
@@ -38,6 +42,10 @@ _SETTINGS = (
 
 class StoreRefused(Exception):
     """The database is damaged, in use, or not the one this program needs."""
+
+
+class StoreClosed(sqlite3.ProgrammingError):
+    """The program ends."""
 
 
 class NotShared(Refusal):
@@ -78,6 +86,20 @@ def _words(sql, tables):
     return sql.split()
 
 
+def _is_as_new(db):
+    """Let a connection forget what it has read, and say whether that was possible.
+
+    A query that was not read to its end would hold the next reader in its moment.
+    """
+    db.interrupt()
+    try:
+        # Only refused while there is such a query.
+        db.execute("PRAGMA shrink_memory")
+    except sqlite3.OperationalError:
+        return False
+    return True
+
+
 @contextmanager
 def _transaction(db, begin):
     db.execute(begin)
@@ -90,7 +112,8 @@ def _transaction(db, begin):
         raise
 
 
-def _connect(path, mode):
+def _connect(path, mode, *, look=lambda: None):
+    """Open the database. ``look`` is called before anything is read, also of its log."""
     db = sqlite3.connect(
         f"{path.absolute().as_uri()}?mode={mode}",
         uri=True,
@@ -98,12 +121,64 @@ def _connect(path, mode):
         check_same_thread=False,
     )
     try:
+        look()
         for setting in _SETTINGS:
             db.execute(setting)
     except BaseException:
         db.close()
         raise
     return db
+
+
+def _file(path):
+    """Say which file this is, or return None if there is none."""
+    try:
+        found = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    return found.st_dev, found.st_ino
+
+
+def _is(path, known):
+    return _file(path) == known
+
+
+def _changed(path):
+    """Say when somebody has last changed this file, or return None if there is none."""
+    try:
+        return os.lstat(path).st_ctime_ns
+    except FileNotFoundError:
+        return None
+
+
+def _make(path):
+    """Make an empty file where there was none, and say which one it is."""
+    try:
+        handle = os.open(path, os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raise StoreRefused(f"{path}: somebody has just put this there") from None
+    try:
+        found = os.fstat(handle)
+    finally:
+        os.close(handle)
+    return found.st_dev, found.st_ino
+
+
+def _check_beside(path):
+    """Refuse what is beside the database if that is not this user's alone.
+
+    SQLite would follow a link there. What a killed program has left is part of its
+    database, and SQLite takes it in. Nothing in these files says to which database they
+    belong, so whoever exchanges that has to move them away.
+    """
+    for end in _BESIDE:
+        if os.path.lexists(beside := f"{path}{end}"):
+            check_private(beside)
+
+
+def _files(path):
+    """Say which files these are: the database, and what SQLite writes beside it."""
+    return [_file(f"{path}{end}") for end in ("", *_BESIDE)]
 
 
 def _hold(path):
@@ -132,18 +207,35 @@ class Store:
         # How tables are made in a new file, by their names.
         self._forms = {}
         self._lock = Lock()
+        # Connections that nobody reads from now, each with the last change of the file
+        # when somebody began to read from it, and how many of them may be kept.
+        self._spare, self._most, self._sparing = [], _MOST_SPARE, Lock()
+        # Before anything else, or whatever takes its place now would count as this one.
+        known = _files(self._path)
         check_private(self._path)
         self._held = _hold(self._path)
-        self._db = None
+        self._db = self._files = None
         self._follower = None
         # The last program may have ended before it could overwrite everything.
         self.untidy = True
         try:
-            self._db = _connect(self._path, "rw")
+            _check_beside(self._path)
+            # SQLite takes an empty file for none, and uses it. If it made them itself,
+            # nobody would know later which ones it has open.
+            self._files = known
+            for number, end in enumerate(_BESIDE, 1):
+                if known[number] is None:
+                    known[number] = _make(f"{self._path}{end}")
+            self._db = _connect(self._path, "rw", look=self.check)
             self._check(owner, len(upgrades))
+            self.check()
             self._upgrade(upgrades)
             # Readers then never wait for a writer, nor a writer for them.
-            self._db.execute("PRAGMA journal_mode = WAL")
+            if self._value("PRAGMA journal_mode = WAL") != "wal":
+                raise StoreRefused(f"{self._path}: SQLite keeps no log beside it")
+            # Only a query opens the files for that. They stay until this is closed.
+            self._value("SELECT count(*) FROM owner")
+            self.check()
         except BaseException as error:
             self.close()
             if isinstance(error, sqlite3.Error):
@@ -169,12 +261,20 @@ class Store:
     def alone(path):
         """Lend a connection for one change to a file whose program does not run."""
         path = Path(path)
+        known = _file(path)
         check_private(path)
         held = _hold(path)
+
+        def look():
+            if not _is(path, known):
+                raise StoreRefused(f"{path}: something else has just taken its place")
+
         try:
-            with closing(_connect(path, "rw")) as db:
+            _check_beside(path)
+            with closing(_connect(path, "rw", look=look)) as db:
                 with _transaction(db, "BEGIN IMMEDIATE"):
                     yield db
+                    look()
         except sqlite3.Error as error:
             raise StoreRefused(f"{path}: {error}") from None
         finally:
@@ -214,6 +314,23 @@ class Store:
                 _run(self._db, statements)
                 self._db.execute(f"PRAGMA user_version = {number}")
 
+    def check(self):
+        """Refuse everything once another file has taken the place of the database.
+
+        What is open goes on with the old one, which nobody finds any more.
+        """
+        if self._held is None:
+            raise StoreClosed(f"{self._path} is closed")
+        try:
+            found = _files(self._path)
+        except OSError:
+            found = None
+        if found != self._files:
+            raise StoreRefused(
+                f"{self._path}: something else has taken its place, or that of a file "
+                "beside it, while the program ran"
+            )
+
     def is_altered(self, db, *tables):
         """Say whether somebody else has changed how one of these tables is made.
 
@@ -243,6 +360,7 @@ class Store:
         if not follow:
             unusual.append(("foreign_keys", "OFF", "ON"))
         with self._lock:
+            self.check()
             for name, value, _ in unusual:
                 self._db.execute(f"PRAGMA {name} = {value}")
             try:
@@ -250,6 +368,8 @@ class Store:
                     if self._follower is not None:
                         self._follower.begin()
                     yield db
+                    # Before anybody hears that it is done.
+                    self.check()
                     if self._follower is not None:
                         self._follower.end(db, wait=wait)
             finally:
@@ -269,9 +389,47 @@ class Store:
 
     @contextmanager
     def read(self):
-        """Lend a connection that shows one moment and cannot write."""
-        with self.look(self._path) as db:
-            yield db
+        """Lend a connection that shows one moment and cannot write.
+
+        It is kept for the next reader, because to open one takes longer than to read.
+        """
+        db, changed = self._reader()
+        try:
+            with _transaction(db, "BEGIN"):
+                yield db
+        except BaseException:
+            db.close()
+            raise
+        kept = _is_as_new(db)
+        with self._sparing:
+            kept = kept and len(self._spare) < self._most
+            if kept:
+                self._spare.append((db, changed))
+        if not kept:
+            db.close()
+
+    def _reader(self):
+        # Before anything is opened, because SQLite makes a missing file beside it anew.
+        self.check()
+        changed = _changed(self._path)
+        while (spare := self._take_spare()) is not None:
+            if spare[1] == changed:
+                return spare
+            # It remembers how the tables were made. If that was not SQLite, but somebody
+            # who has written into the file, they can be others now.
+            spare[0].close()
+        db = _connect(self._path, "ro")
+        try:
+            # It can already belong to another file.
+            self.check()
+        except BaseException:
+            db.close()
+            raise
+        return db, changed
+
+    def _take_spare(self):
+        with self._sparing:
+            return self._spare.pop() if self._spare else None
 
     @staticmethod
     @contextmanager
@@ -322,6 +480,7 @@ class Store:
         meanwhile. This needs as much room again, and fails without it.
         """
         with self._lock:
+            self.check()
             self._db.execute("VACUUM")
         self.shred()
 
@@ -333,6 +492,7 @@ class Store:
         with self._lock:
             if not self.untidy:
                 return
+            self.check()
             before = self._value("PRAGMA busy_timeout")
             self._db.execute(f"PRAGMA busy_timeout = {_SHRED_MILLISECONDS}")
             try:
@@ -343,9 +503,85 @@ class Store:
 
     def close(self):
         """Write no more, and let another program open the file."""
+        with self._sparing:
+            spare, self._spare, self._most = self._spare, [], 0
+        for db, _ in spare:
+            db.close()
         with self._lock:
-            if self._db is not None:
-                self._db.close()
-            if self._held is not None:
-                os.close(self._held)
-                self._held = None
+            # Nobody looks for files any more that SQLite deletes now.
+            held, self._held = self._held, None
+            knows = self._files is not None and held is not None
+            try:
+                try:
+                    if knows:
+                        self._set_others_aside()
+                finally:
+                    if self._db is not None:
+                        self._db.close()
+                if knows:
+                    self._remove_unused()
+                    self._set_log_aside()
+            finally:
+                if held is not None:
+                    os.close(held)
+
+    def _beside(self, *, ours):
+        """Return the ends of the files beside the database, either those that this
+        program has opened or the others."""
+        return [
+            end
+            for end, file in zip(_BESIDE, self._files[1:], strict=True)
+            if os.path.lexists(path := f"{self._path}{end}") and _is(path, file) is ours
+        ]
+
+    def _rename(self, ends, word):
+        """Give these files a name that nobody uses, and return it without the end."""
+        number, every = 1, ("", *_BESIDE)
+        while any(os.path.lexists(f"{self._path}.{word}-{number}{e}") for e in every):
+            number += 1
+        name = f"{self._path}.{word}-{number}"
+        for end in ends:
+            os.rename(f"{self._path}{end}", f"{name}{end}")
+        return name
+
+    def _set_others_aside(self):
+        """Keep what somebody else has put beside the database.
+
+        SQLite would delete that in place of its own files, which have no name any more.
+        """
+        ends = self._beside(ours=False)
+        if not ends or not _is(self._path, self._files[0]):
+            return
+        name = self._rename(ends, "other")
+        _LOG.error(
+            "%s: this program did not write what was beside it at the end. It is in %s now",
+            *(self._path, " and ".join(f"{name}{end}" for end in ends)),
+        )
+
+    def _remove_unused(self):
+        """Take away what SQLite has never opened, because the program did not start.
+
+        It writes something into the second file as soon as it opens both.
+        """
+        ours = {end: f"{self._path}{end}" for end in self._beside(ours=True)}
+        empty = [end for end, path in ours.items() if not os.path.getsize(path)]
+        if _BESIDE[1] in empty:
+            for end in empty:
+                os.unlink(ours[end])
+
+    def _set_log_aside(self):
+        """Move the log away if it belongs to a database that is not here any more.
+
+        SQLite leaves it there then, and would mix it into the other one at the next
+        start. It can have changes that are nowhere else, so it is not deleted.
+        """
+        ends = self._beside(ours=True)
+        if not ends or _is(self._path, self._files[0]):
+            return
+        name = self._rename(ends, "former")
+        _LOG.error(
+            "%s: this is not the database any more that the program had. What it has "
+            "written last can be in %s only. If you still have that database, call it "
+            "%s, and SQLite finds both",
+            *(self._path, f"{name}{_BESIDE[0]}", name),
+        )

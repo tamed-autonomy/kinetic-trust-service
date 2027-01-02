@@ -4,10 +4,14 @@ import json
 import math
 from datetime import UTC, datetime
 
+from kinetic_trust_library.v3.passed import Passed
+
 __all__ = ["moment", "read_object"]
 
 # Deep enough for every KTP document. Python's own limit differs by version.
 _DEPTH = 64
+# Bytes that can be read in only one way. Each program reads most of them many times.
+_READ = Passed()
 
 
 def moment(seconds):
@@ -55,6 +59,8 @@ def read_object(raw):
     that has no canonical form.
     """
     try:
+        if raw in _READ:
+            return json.loads(raw)
         value = json.loads(
             raw.decode("utf-8"),
             object_pairs_hook=_members,
@@ -70,4 +76,5 @@ def read_object(raw):
             json.dumps(value, ensure_ascii=False).encode("utf-8")
     except RecursionError:
         raise ValueError("the JSON is nested too deeply") from None
+    _READ.add(raw)
     return value

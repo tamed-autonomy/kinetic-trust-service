@@ -17,7 +17,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Lock
 
-import rfc8785
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
@@ -27,6 +26,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from kinetic_trust_library.agent_identity import validate_agent_uri
 from kinetic_trust_library.errors import ValidationError
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from .files import FileRefused, read_private, read_public, write_private, write_public
 from .jws import segment
@@ -100,7 +100,7 @@ def _name_key(key):
     numbers = key.public_numbers()
     x, y = (segment(number.to_bytes(32, "big")) for number in (numbers.x, numbers.y))
     members = {"crv": "P-256", "kty": "EC", "x": x, "y": y}
-    return segment(hashlib.sha256(rfc8785.dumps(members)).digest())
+    return segment(hashlib.sha256(canonical_json(members)).digest())
 
 
 def component_id(kind, zone, name):

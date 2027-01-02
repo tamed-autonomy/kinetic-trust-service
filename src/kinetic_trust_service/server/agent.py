@@ -13,7 +13,7 @@ import uuid
 from dataclasses import astuple, dataclass, replace
 from types import NoneType
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from .common.client import CallFailed, Refused
 from .common.names import is_request_id
@@ -176,7 +176,7 @@ class Agent(Participant):
             action.operation,
             agent=self.ktp_id,
             request_id=name,
-            parameters=rfc8785.dumps(parameters),
+            parameters=canonical_json(parameters),
         )
         while (question := await self._look_until(name, ends)) is not None:
             if question.operation != expected:

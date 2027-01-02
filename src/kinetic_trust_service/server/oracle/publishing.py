@@ -22,6 +22,7 @@ from ..common.files import (
     write_public,
 )
 from ..common.publication import sign_page
+from ..common.store import StoreClosed
 
 __all__ = ["Publishing"]
 
@@ -57,6 +58,9 @@ class Publishing:
             if pages is None:
                 return False
             self._write(pages)
+        except StoreClosed:
+            # The program ends, and has not waited for this.
+            return False
         except (OSError, FileRefused, CertificateRefused, sqlite3.Error) as error:
             why = getattr(error, "strerror", None) or str(error)
             if why != self._failure:

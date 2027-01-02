@@ -316,6 +316,38 @@ class Running(ProgramCase):
         found = (await self.get("/v1/status")).json()
         self.assertEqual(found["problems"], ["the disk is full"])
 
+    async def test_another_file_takes_the_place_of_its_database(self):
+        """Nothing that the program writes from then on would ever be found."""
+        program, path = self.open(), self.home / "state.db"
+        # Also without a job that needs it just then.
+        program.jobs.clear()
+        with patch(f"{MODULE}._LOOK_EVERY", 0.01):
+            _, task = await self.start(program)
+            self.assertFalse(task.done())
+            copy = path.with_name("copy")
+            copy.write_bytes(path.read_bytes())
+            copy.replace(path)
+            await self.until(task.done)
+        with self.assertRaisesRegex(StoreRefused, "state.db: .* its place"):
+            task.result()
+
+    async def test_a_slow_disk_holds_nobody_up(self):
+        program, seen = self.open(), set()
+        check = program.store.check
+
+        def watched():
+            seen.add(threading.current_thread() is threading.main_thread())
+            check()
+
+        program.jobs.clear()
+        with (
+            patch(f"{MODULE}._LOOK_EVERY", 0.01),
+            patch.object(program.store, "check", watched),
+        ):
+            await self.start(program)
+            await self.until(lambda: seen)
+        self.assertEqual(seen, {False})
+
     async def test_the_status_holds_nobody_up(self):
         program = self.open()
         begun, go = threading.Event(), threading.Event()
@@ -979,7 +1011,15 @@ class SecondPlace(SecondPlaceCase):
         stop, task = await self.start(program)
         await self.until(lambda: self.newest() == 3)
         go_on = threading.Event()
-        self.addCleanup(go_on.set)
+
+        def let_go():
+            """One of them still writes then, so wait until it has."""
+            go_on.set()
+            for each in threading.enumerate():
+                if each.name == "witness":
+                    each.join(10)
+
+        self.addCleanup(let_go)
 
         def hang(path):
             go_on.wait()

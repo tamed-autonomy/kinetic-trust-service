@@ -7,9 +7,9 @@ how it did under stress are the word of the operator, which the Flight Recorder 
 import json
 import re
 
-import rfc8785
 from kinetic_trust_library import KTPError
 from kinetic_trust_library.agent_identity import agent_uri_allows, validate_agent_uri
+from kinetic_trust_library.v3.canonical_json import canonical_json
 from kinetic_trust_library.v3.software_por import score_software_resilience
 
 from ..common.documents import read_object
@@ -348,7 +348,7 @@ class Agents:
                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (
                     *(agent, self._moment(db, agent), body["metadata"]["owner"]),
-                    rfc8785.dumps(body).decode(),
+                    canonical_json(body).decode(),
                     *histories.begin(db, body, anew=True),
                 ),
             )
@@ -383,7 +383,7 @@ class Agents:
                 """UPDATE agents SET body = ?, owner = ?, since = ?, history = ?,
                        told = ?, most = ? WHERE agent_id = ?""",
                 (
-                    rfc8785.dumps(after).decode(),
+                    canonical_json(after).decode(),
                     *(after["metadata"]["owner"], now, *counts, agent),
                 ),
             )

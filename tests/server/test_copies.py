@@ -75,6 +75,10 @@ class CopyCase(unittest.TestCase):
         self.now = max(self.now, int(time.time() * 1000))
         return program
 
+    def later(self):
+        """Let everything that was made until now count, also on a slow computer."""
+        self.now = max(self.now, int(time.time() * 1000)) + 1000
+
     def identity(self, program=None):
         return self.zone.identity_of(program or self.program)
 
@@ -572,7 +576,7 @@ class Reading(CopyCase):
             def sign(body, identity, **more):
                 return sign_statement(body, other, **more)
 
-            self.now += 1000
+            self.later()
             with patch.object(copies, "sign_statement", sign):
                 made = self.make()
             with self.subTest(kind=kind, name=name):
@@ -581,9 +585,10 @@ class Reading(CopyCase):
 
     def test_only_a_program_has_copies(self):
         """An operator can sign as well, and in their own name."""
-        self.now += 1000
+        operator = self.zone.issue("operator", "robin")
+        self.later()
         with patch.object(copies, "_check_owner"):
-            made = self.make(identity=self.zone.issue("operator", "robin"))
+            made = self.make(identity=operator)
         self.assertEqual(made.program, "operator:zone:test:robin")
         with self.assertRaisesRegex(CopyRefused, "another program"):
             self.read(made.path)
@@ -638,8 +643,8 @@ class Reading(CopyCase):
 
     def test_no_copy_with_a_certificate_that_was_revoked(self):
         """Nobody could restore it, and the operator has to hear that now."""
-        self.now += 1000
         self.zone.authority.revoke((self.program / "tls.pem").read_bytes())
+        self.later()
         with self.assertRaisesRegex(CopyRefused, "nobody could check .* is revoked"):
             self.make()
         self.assertEqual(list(self.place.iterdir()), [self.copy.path])

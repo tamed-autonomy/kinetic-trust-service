@@ -5,11 +5,11 @@ Recorder is such a boundary: another program keeps the record, and other people 
 it. The signature shows who evaluated what. It permits nothing.
 """
 
-import rfc8785
 from kinetic_trust_library.v3.api import (
     InstalledGeometryCarrierIssuer,
     InstalledGeometryCarrierVerifier,
 )
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from ..common.documents import read_object
 from ..common.geometry import geometry_keys
@@ -43,10 +43,10 @@ def sign_geometry(raw, signer, *, verifier, proof, request, ends, now, clock_hea
         "supporting_expiries": ends,
     }
     carrier_verifier = InstalledGeometryCarrierVerifier(
-        rfc8785.dumps(
+        canonical_json(
             geometry_keys([key], evaluator=body["evaluator"], audience=body["audience"])
         ),
-        rfc8785.dumps(context),
+        canonical_json(context),
         verifier,
         (SIGNED_WITH,),
     )

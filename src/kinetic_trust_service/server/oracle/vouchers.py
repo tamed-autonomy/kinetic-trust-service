@@ -7,7 +7,7 @@ a cause is a breach of the agent as well, until the judge says that there was no
 from dataclasses import dataclass
 from types import SimpleNamespace
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from ..common.attestations import (
     DRAFT,
@@ -112,7 +112,7 @@ class Voucher:
 
 
 def _written(value):
-    return rfc8785.dumps(value).decode()
+    return canonical_json(value).decode()
 
 
 def _described(agent):
