@@ -24,6 +24,7 @@ from ..common.witness import WITNESS_TABLES
 from .acts import ACT_TABLES, Acts
 from .bypasses import BYPASS_TABLES, Bypasses
 from .charge import CHARGE_TABLES, PLACES, WISHES, Charge
+from .drafts import DRAFT_TABLES, Drafts
 from .gate import ENFORCEMENT_TABLES, Gate
 from .observing import OBSERVING_TABLES, Observing
 from .presence import Presence
@@ -43,6 +44,7 @@ UPGRADES = (
     RESTORED_TABLES,
     CHARGE_TABLES,
     REACHED_TABLES,
+    DRAFT_TABLES,
 )
 
 # What must not count in a restored enforcement point. Its requests need a new replay
@@ -109,6 +111,9 @@ class Enforcer:
             kept_days=kept["days"],
             **shared,
         )
+        self.drafts = drafts = Drafts(
+            rules, program.store, waits=lambda: program.restored.is_open, **shared
+        )
         daily = Daily(
             *(program.store, program.declaration.daily_requests),
             **shared,
@@ -154,6 +159,7 @@ class Enforcer:
             oracle=self.oracle.ask,
             questions=self.questions,
             observing=observing,
+            drafts=drafts,
             daily=daily,
             software=SoftwareProfile(rules, supervisors),
             reached=self.reached,
@@ -172,7 +178,7 @@ class Enforcer:
         program.advice += [acts.warnings, daily.warnings, self.charge.warnings]
         program.advice.append(self.presence.warnings)
         program.jobs += [self.bypasses.look, self.bypasses.forget, daily.close]
-        program.jobs.append(self.questions.tidy)
+        program.jobs += [self.questions.tidy, drafts.tidy]
         program.tasks += [
             self.oracle.hold,
             partial(self.bypasses.tell, self.oracle.ask),

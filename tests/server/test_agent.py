@@ -539,6 +539,7 @@ class Losing(AgentCase):
             json.dumps({**good, "decision_id": 1}).encode(),
             json.dumps({**good, "operation": None}).encode(),
             json.dumps({**good, "earlier_request_id": ["report-1"]}).encode(),
+            json.dumps({**good, "report": "nearly"}).encode(),
         ):
 
             async def ask(*question, _raw=raw):

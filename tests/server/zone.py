@@ -46,6 +46,21 @@ RANGE = {
         }
     },
 }
+# What one part of a report can be if the operator lets agents send it in parts.
+PARTS = {
+    "version": "parameter-range-v1",
+    "parameters": {
+        "report": {
+            "kind": "text",
+            "min_length": 1,
+            "max_length": 20,
+            "characters": ["a-z", "0-9", "-"],
+        },
+        "part": {"kind": "integer", "minimum": 1, "maximum": 4},
+        "last": {"kind": "choice", "values": [False, True]},
+        **RANGE["parameters"],
+    },
+}
 
 
 def assessor_key(key=ASSESSOR):
@@ -115,6 +130,20 @@ def ranged_rules():
     """Return the rules with free text, within bounds, for a report."""
     rules = zone_rules()
     rules["actions"][REPORT]["parameter_range"] = copy.deepcopy(RANGE)
+    return rules
+
+
+def parted_rules(**changes):
+    """Return the rules with a report that comes in parts."""
+    rules = zone_rules()
+    rules["actions"][REPORT].update(
+        {
+            "parameters": {"report": "r-1", "part": 1, "last": True, "text": "All."},
+            "parameter_range": copy.deepcopy(PARTS),
+            "parts": {"longest_pause_seconds": 60},
+            **changes,
+        }
+    )
     return rules
 
 

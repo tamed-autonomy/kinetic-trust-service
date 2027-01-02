@@ -67,6 +67,8 @@ class Case:
         self.asked = self.agreement = None
         self.attempt = attempt
         self.decision_id = decision_id
+        # Which part of a report this is, or None if its action has none.
+        self.part = None
         # What the Oracle was told of the request last, its answer, and to which question.
         self.wish = self.facts = self.answered = None
         # The supervision that somebody has asked for already.
@@ -169,9 +171,16 @@ class Case:
     def ask(self, there):
         """Return what the Oracle has to know of the request. ``there`` says for each
         level since when everybody can be reached whom it needs."""
-        subject = about(self.attempt, self.operation)
-        self.wish = wish_of(subject, least=self._least, there=there)
+        self.wish = wish_of(self._about(), least=self._least, there=there)
         return self.wish
+
+    def _about(self):
+        return about(self.attempt, self.operation, before=self._before)
+
+    @property
+    def _before(self):
+        """Return the bytes of the earlier parts."""
+        return 0 if self.part is None else self.part.size
 
     @property
     def software_ends(self):
@@ -319,7 +328,7 @@ class Case:
         self._say(facts["keys"][PROOF], facts["proof"]["revoked"], evidence)
         self.facts, self.answered = facts, self.wish
         self._moment = Moment(
-            *(self._rules, self._software, about(self.attempt, self.operation)),
+            *(self._rules, self._software, self._about()),
             wish=self.wish,
             facts=facts,
         )
@@ -466,7 +475,7 @@ class Case:
         return self._is_above(self._moment.limits(granted))
 
     def _is_above(self, limits):
-        sizes = size_of(self.attempt.parameters)
+        sizes = size_of(self.attempt.parameters, before=self._before)
         return any(size > limits[name] for name, size in sizes.items())
 
     def is_overtaken(self, restrictions):

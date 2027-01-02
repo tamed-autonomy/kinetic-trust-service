@@ -36,6 +36,7 @@ __all__ = [
     "DeclaredAction",
     "Execution",
     "Feed",
+    "Parts",
     "Rules",
     "Signal",
     "digest",
@@ -78,6 +79,10 @@ _FACTORS = (
 _CLASSES = ("sponsored", "independent", "guarantor")
 _DAY = 86_400
 _YEAR = 366 * _DAY
+# This package's choice: how many parts a report can have, and how many seconds the store
+# waits for the next one.
+_MOST_PARTS = 100
+LONGEST_PAUSE = 3600
 # Clocks count from 1970.
 _LONGEST_ACCOUNT = 40 * _YEAR
 _LARGEST = 2**53 - 1
@@ -280,6 +285,15 @@ class Execution:
 
 
 @dataclass(frozen=True)
+class Parts:
+    """How a report can come in parts. Each one is an action of its own."""
+
+    # The most of them, and how many seconds there can be between two.
+    most: int
+    longest_pause: int
+
+
+@dataclass(frozen=True)
 class DeclaredAction:
     """One action that the zone knows. Anything else is refused."""
 
@@ -291,6 +305,7 @@ class DeclaredAction:
     # has a range, this is one example of it.
     parameters: bytes
     parameter_range: InstalledParameterRange | None
+    parts: Parts | None
     action_class: str
     demand: int | float
     limits: dict
@@ -587,11 +602,12 @@ def _read_range(value, where):
         raise DeclarationRefused(f"{where}: {error}") from None
 
 
-def size_of(parameters):
+def size_of(parameters, *, before=0):
     """Return how much an action does here: it writes one report, with this content, into
-    one store. The names and the time beside it are this package's own notes."""
+    one store. The names and the time beside it are this package's own notes. If it is a
+    part of a report, those ``before`` it count as well."""
     return {
-        "effectBytes": len(parameters),
+        "effectBytes": before + len(parameters),
         "affectedObjects": 1,
         "fanoutTargets": 1,
     }
@@ -606,7 +622,7 @@ def digests_of(tested, where):
     if found is not None and not found.covers(parameters):
         raise DeclarationRefused(f"{where}.parameters: has to be inside of the range")
     # What runs the action, and where it lands. A test holds for nothing else.
-    named = "software", "method", "path", "irreversibility"
+    named = "software", "method", "path", "irreversibility", "parts"
     environment = {name: tested[name] for name in named}
     return {
         "environment_digest": digest(environment),
@@ -616,13 +632,51 @@ def digests_of(tested, where):
     }
 
 
+def _read_parts(body, where):
+    """Return how the reports of an action can come in parts, or None."""
+    if (parts := body.get("parts")) is None:
+        return None
+    check_object(parts, where, "longest_pause_seconds")
+    pause = parts["longest_pause_seconds"]
+    check_number(pause, LONGEST_PAUSE, f"{where}.longest_pause_seconds")
+    found = body.get("parameter_range")
+    if found is None:
+        raise DeclarationRefused(f"{where}: needs a parameter_range")
+    ranges = found["parameters"]
+    match ranges.get("report"):
+        case {"kind": "text", "min_length": int() as least} if least > 0:
+            pass
+        case _:
+            raise DeclarationRefused(
+                f"{where}: needs the parameter report, a text that is not empty"
+            )
+    match ranges.get("part"):
+        case {"kind": "integer", "minimum": 1, "maximum": int() as most} if (
+            1 < most <= _MOST_PARTS
+        ):
+            pass
+        case _:
+            raise DeclarationRefused(
+                f"{where}: needs the parameter part, a whole number from 1 to "
+                f"{_MOST_PARTS} or less"
+            )
+    match ranges.get("last"):
+        case {"kind": "choice", "values": [bool(), bool()]}:
+            pass
+        case _:
+            raise DeclarationRefused(
+                f"{where}: needs the parameter last, a choice of true and false"
+            )
+    return Parts(most, pause)
+
+
 def _read_action(name, body, where, *, zone, software, boundary, assessors):
     check_object(
         body,
         where,
         *("method", "path", "resource", "parameters", "class", "demand", "limits"),
         *("affected_outside", "irreversibility", "consequence", "assessment"),
-        optional=("parameter_range",),
+        optional=("parameter_range", "parts"),
     )
     check_text(body["method"], _METHODS, f"{where}.method")
     check_text(body["path"], _PATH, f"{where}.path")
@@ -641,8 +695,10 @@ def _read_action(name, body, where, *, zone, software, boundary, assessors):
         "software": software,
         **{name: body[name] for name in same},
         "parameter_range": body.get("parameter_range"),
+        "parts": body.get("parts"),
     }
     digests = digests_of(tested, where)
+    parts = _read_parts(body, f"{where}.parts")
     try:
         tier_allows_action("admin", body["class"])
     except ValidationError:
@@ -693,6 +749,7 @@ def _read_action(name, body, where, *, zone, software, boundary, assessors):
         resource=body["resource"],
         parameters=canonical_json(body["parameters"]),
         parameter_range=_read_range(tested["parameter_range"], where),
+        parts=parts,
         action_class=body["class"],
         demand=body["demand"],
         limits=body["limits"],

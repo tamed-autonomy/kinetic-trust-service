@@ -20,6 +20,7 @@ from kinetic_trust_service.server.enforcement.acts import Acts
 from kinetic_trust_service.server.enforcement.app import UPGRADES
 from kinetic_trust_service.server.enforcement.attempt import read_attempt
 from kinetic_trust_service.server.enforcement.bypasses import Bypasses
+from kinetic_trust_service.server.enforcement.drafts import Drafts
 from kinetic_trust_service.server.enforcement.gate import Gate
 from kinetic_trust_service.server.enforcement.observing import Observing
 from kinetic_trust_service.server.enforcement.questions import Questions
@@ -118,6 +119,7 @@ class EnforcingCase(IssuingCase):
         self.bypasses = Bypasses(
             self.rules, self.pep_store, boundary=self.pep, kept_days=30, **shared
         )
+        self.drafts = Drafts(self.rules, self.pep_store, **shared)
         self.questions = self.make_questions(**shared)
         self.reached = Reached(
             self.pep_store,
@@ -132,6 +134,7 @@ class EnforcingCase(IssuingCase):
                 self.pep_store, self.daily_actions, put=self.put, clock=self.clock
             ),
             "observing": self.observing,
+            "drafts": self.drafts,
             "unexplained": self.bypasses.is_open,
             "keys": self.pep_keys,
             "oracle": self.oracle.ask,
@@ -188,7 +191,10 @@ class EnforcingCase(IssuingCase):
             request_id=attempt.request_id,
             parameters=attempt.parameters,
         )
-        return wish_of(about(attempt, operation), least=least, there=self.there())
+        with self.pep_store.read() as db:
+            part = self.drafts.part(db, attempt)
+        subject = about(attempt, operation, before=0 if part is None else part.size)
+        return wish_of(subject, least=least, there=self.there())
 
     def register_other(self):
         history = [crisis(number) for number in range(500)]

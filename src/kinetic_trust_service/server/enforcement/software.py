@@ -32,12 +32,13 @@ class TooOld(Exception):
     """The facts are from too long ago, or something was taken away since then."""
 
 
-def about(attempt, operation):
-    """Say which request the evidence is about."""
+def about(attempt, operation, *, before=0):
+    """Say which request the evidence is about. ``before`` counts the bytes of the parts
+    of the same report that are there already."""
     return Asked.about(
         operation,
         session=digest({"agent_id": attempt.agent, "key_id": attempt.key_id}),
-        sizes=size_of(attempt.parameters),
+        sizes=size_of(attempt.parameters, before=before),
     )
 
 

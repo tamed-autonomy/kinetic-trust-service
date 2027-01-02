@@ -7,11 +7,15 @@ request's name and the record of the decision are stored together, or none of th
 import json
 from dataclasses import dataclass
 
+from ..common.refusal import Refusal
 from ..common.rules import ALGORITHM
 from ..common.sources import digest_of
 
 __all__ = [
+    "ALTERED",
+    "PROTECTED",
     "REPORT_TABLES",
+    "Altered",
     "Found",
     "digests_for",
     "find_reports",
@@ -40,10 +44,17 @@ REPORT_TABLES = (
 )
 
 
+# The tables that say what was done, and who has permitted it. If somebody has changed the
+# form of one, nobody knows what any of them says.
+PROTECTED = "reports", "decisions", "bypasses", "drafts", "draft_parts"
+ALTERED = "somebody has changed the form of the tables with the protected data"
+
 _COLUMNS = (
     *("replay_domain", "request_id", "agent_id", "operation", "resource"),
     *("parameters", "written_at", "decision_id"),
 )
+# What an agent hears about a report that comes in parts.
+_STATES = {False: "unfinished", True: "finished"}
 # No report of this program has a longer value. Of others, nobody reads more.
 _LONGEST = 2**20
 # SQLite takes any value in a column. As bytes, each of them can be read.
@@ -142,11 +153,15 @@ def _as_stored(value):
     return "integer" if type(value) is int else "text", len(text.encode()), text
 
 
-def say_done(request_id, *, decision_id, operation, parameters, replay_domain):
+def say_done(
+    request_id, *, decision_id, operation, parameters, replay_domain, finished=None
+):
     """Return what an agent hears about a request that was done.
 
-    It says what was done, because an agent can use a name twice by mistake.
+    It says what was done, because an agent can use a name twice by mistake. For a part of
+    a report, ``finished`` says whether the last one is there.
     """
+    state = {} if finished is None else {"report": _STATES[bool(finished)]}
     return {
         "request_id": request_id,
         "decision_id": decision_id,
@@ -154,7 +169,15 @@ def say_done(request_id, *, decision_id, operation, parameters, replay_domain):
         "operation": operation,
         "parameters_digest": digest_of(parameters, ALGORITHM),
         "replay_domain": replay_domain,
+        **state,
     }
+
+
+class Altered(Refusal):
+    """Nobody knows what a row in these tables can be, so nothing in them counts."""
+
+    def __init__(self):
+        super().__init__(503, "UNAVAILABLE", f"Nothing is known here now: {ALTERED}")
 
 
 def find_reports(db, *, agent, names):
@@ -162,7 +185,9 @@ def find_reports(db, *, agent, names):
     first. A new replay domain lets an agent use a name again."""
     rows = db.execute(
         """SELECT request_id, decision_id, operation, CAST(parameters AS BLOB),
-                  replay_domain
+                  replay_domain, (SELECT state = 'finished' FROM draft_parts
+                                  JOIN drafts ON drafts.number = draft
+                                  WHERE decision_id = reports.decision_id)
            FROM reports
            WHERE agent_id = ? AND request_id IN (SELECT value FROM json_each(?))
            ORDER BY number DESC""",
@@ -175,6 +200,10 @@ def find_reports(db, *, agent, names):
             operation=operation,
             parameters=parameters,
             replay_domain=replay_domain,
+            finished=finished,
         )
-        for request_id, decision_id, operation, parameters, replay_domain in rows
+        for (
+            *(request_id, decision_id, operation, parameters, replay_domain),
+            finished,
+        ) in rows
     ]

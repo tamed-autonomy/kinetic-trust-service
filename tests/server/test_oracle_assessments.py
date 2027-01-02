@@ -99,6 +99,7 @@ class Ordering(AssessmentCase):
                     "irreversibility": 0.1,
                     "parameters": {"text": "All programs are running."},
                     "parameter_range": None,
+                    "parts": None,
                 },
                 "assessment_spec_digest": action.specification,
                 "assessor_id": "assessor-1",

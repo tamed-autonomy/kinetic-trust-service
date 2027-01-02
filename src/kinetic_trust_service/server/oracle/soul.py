@@ -70,6 +70,8 @@ def _question(action):
     }
     if action.parameter_range is not None:
         question["parameter_range"] = action.tested["parameter_range"]
+    if action.parts is not None:
+        question["parts"] = action.tested["parts"]
     return digest(question)
 
 
@@ -197,7 +199,7 @@ class Soul:
 
     def request(self, operation):
         """Return what an agent sends for this action, for those who are asked."""
-        names = ("method", "path", "parameters", "parameter_range")
+        names = ("method", "path", "parameters", "parameter_range", "parts")
         return {name: self._actions[operation].tested[name] for name in names}
 
     def known(self, db, operation):

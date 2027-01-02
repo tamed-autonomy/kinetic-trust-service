@@ -30,7 +30,7 @@ from ..common.refusal import Refusal
 from ..common.rules import ALGORITHM, digest
 from ..common.sources import digest_of
 from ..common.supervisors import SELF_CHECK, StatementRefused, read_statement
-from .target import find_reports
+from .target import PROTECTED, Altered, find_reports
 
 __all__ = ["QUESTION_TABLES", "Bond", "Question", "Questions"]
 
@@ -271,6 +271,8 @@ class Questions:
         what was done with another one of its request.
         """
         with self._store.read() as db:
+            if self._store.is_altered(db, *PROTECTED):
+                raise Altered
             found = self._done(db, agent, request_id)
         if not found:
             return None

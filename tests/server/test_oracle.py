@@ -291,6 +291,7 @@ class Entering(OracleCase):
             "path": "/reports/2026",
             "parameters": {"text": "All programs are running."},
             "parameter_range": None,
+            "parts": None,
         }
         found = await self.do("GET", SOUL)
         self.assertEqual(found, {"answers": [], "missing": [question]})
