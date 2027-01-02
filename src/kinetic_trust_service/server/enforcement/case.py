@@ -28,11 +28,10 @@ from ..common.account import Account, Accounts
 from ..common.decision import VALID, decide, decide_error, refuse_early
 from ..common.proof_check import DECISION, FULLY_VERIFIED, PROOF, proof_check
 from ..common.reservations import is_used, reserve
-from ..common.rules import ALGORITHM, digest
+from ..common.rules import ALGORITHM, digest, size_of
 from ..common.sources import Evidence, LiveSources, Roots, Sources, claims_again
 from .questions import Bond
 from .signature import sign_geometry
-from .target import size_of
 
 __all__ = ["Case"]
 
@@ -245,6 +244,9 @@ class Case:
             return "REPORT_EXISTS"
         if decision.reason == VALID:
             return self._unmet(decision)
+        if _exceeds(size_of(self.attempt.parameters), self.attempt.action.limits):
+            # Nobody has to think about what cannot be done.
+            return "CONSTRAINTS_EXCEEDED"
         if self.question is not None and self.question.forbids(self.operation):
             # Whoever is asked for a higher level would not hear of it.
             return "SUPERVISION_REFUSED"
@@ -383,9 +385,13 @@ class Case:
         limits = {c["magnitude"]: c["max"] for c in constraints["ceilings"]}
         if limits.keys() != sizes.keys():
             return "CONSTRAINTS_UNSUPPORTED"
-        if any(size > limits[name] for name, size in sizes.items()):
+        if _exceeds(sizes, limits):
             return "CONSTRAINTS_EXCEEDED"
         return None
+
+
+def _exceeds(sizes, limits):
+    return any(size > limits[name] for name, size in sizes.items())
 
 
 class _Operator:

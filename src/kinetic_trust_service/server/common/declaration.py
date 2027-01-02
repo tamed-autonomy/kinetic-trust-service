@@ -31,6 +31,7 @@ from .forms import (
 from .people import People, read_people
 from .profiles import ZoneRules
 from .records import RECORD_TYPES
+from .rules import digest
 from .sealed import seal, unseal
 from .supervisors import Supervisors, read_supervisors
 from .versions import SOFTWARE
@@ -42,6 +43,7 @@ __all__ = [
     "check_declaration",
     "create_operator_key",
     "load_declaration",
+    "open_declaration",
     "open_operator_key",
     "read_operator_key",
     "sign_declaration",
@@ -240,15 +242,11 @@ def _supervisors(body):
 
 
 @dataclass(frozen=True)
-class ZoneDeclaration:
-    """A declaration that the operator signed. Each use gets its own copy."""
+class SignedDeclaration:
+    """What the operator signed, with this software or another one. Each use gets its
+    own copy."""
 
     digest: str
-    rules: ZoneRules
-    # Beside the rules, because a new key must not end the readiness tests.
-    people: People
-    # The same holds for who supervises. None if nobody has declared anything about it.
-    supervisors: Supervisors | None
     _body: dict
 
     @property
@@ -256,12 +254,36 @@ class ZoneDeclaration:
         return copy.deepcopy(self._body)
 
     @property
-    def zone(self):
-        return self._body["zone"]
-
-    @property
     def version(self):
         return self._body["version"]
+
+    @property
+    def editions(self):
+        """Return the version and the digest of the whole, and those of its rules.
+
+        The rules have their own, because a readiness test counts for one version of
+        them. Everything else can change without a new test.
+        """
+        rules = self._body["rules"]
+        return {
+            "declaration": (self.version, self.digest),
+            "rules": (rules["version"], digest(rules)),
+        }
+
+
+@dataclass(frozen=True)
+class ZoneDeclaration(SignedDeclaration):
+    """A declaration that this software has checked."""
+
+    rules: ZoneRules
+    # Beside the rules, because a new key must not end the readiness tests.
+    people: People
+    # The same holds for who supervises. None if nobody has declared anything about it.
+    supervisors: Supervisors | None
+
+    @property
+    def zone(self):
+        return self._body["zone"]
 
     @property
     def tag(self):
@@ -303,32 +325,20 @@ class ZoneDeclaration:
         address = self.program(kind)
         return f"https://{address['host']}:{address['port']}"
 
-    @property
-    def editions(self):
-        """Return the version and the digest of the whole, and those of its rules.
-
-        The rules have their own, because a readiness test counts for one version of
-        them. Everything else can change without a new test.
-        """
-        return {
-            "declaration": (self.version, self.digest),
-            "rules": (self.rules.version, self.rules.digest),
-        }
-
     def check_floors(self, floor):
         """Refuse this declaration if a newer one, or newer rules, counted before.
 
         ``floor`` returns the version and the digest that counted last. Another
         content under the same number is refused as well.
         """
-        for name, (version, digest) in self.editions.items():
+        for name, (version, now) in self.editions.items():
             last, known = floor(name)
             if version < last:
                 raise DeclarationRefused(
                     f"{name}: version {version} is older than {last}, which was used "
                     "before"
                 )
-            if version == last and digest != known:
+            if version == last and now != known:
                 raise DeclarationRefused(
                     f"{name}: version {version} had another content before"
                 )
@@ -389,8 +399,9 @@ def sign_declaration(body, key):
     )
 
 
-def load_declaration(raw, key):
-    """Return the declaration in ``raw`` if the operator's ``key`` signed it."""
+def open_declaration(raw, key):
+    """Return what is in ``raw`` if the operator's ``key`` signed it. Nothing else is
+    checked, because other software can have other rules."""
     try:
         file = read_object(raw)
     except ValueError as error:
@@ -403,7 +414,16 @@ def load_declaration(raw, key):
         key.verify(bytes.fromhex(file["signature"]), content)
     except InvalidSignature:
         raise DeclarationRefused("the operator did not sign this declaration") from None
-    rules = check_declaration(file["declaration"])
-    digest = "sha256:" + hashlib.sha256(content).hexdigest()
-    body = file["declaration"]
-    return ZoneDeclaration(digest, rules, _people(body), _supervisors(body), body)
+    known_as = "sha256:" + hashlib.sha256(content).hexdigest()
+    return SignedDeclaration(known_as, file["declaration"])
+
+
+def load_declaration(raw, key):
+    """Return the declaration in ``raw`` if the operator's ``key`` signed it, and if it
+    is right."""
+    signed = open_declaration(raw, key)
+    body = signed.body
+    rules = check_declaration(body)
+    return ZoneDeclaration(
+        signed.digest, body, rules, _people(body), _supervisors(body)
+    )

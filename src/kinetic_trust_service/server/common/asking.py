@@ -6,7 +6,12 @@ from pathlib import Path
 
 from .certificates import Identity, Revocations, component_id, read_authority
 from .command import Mistake, ask_passphrase
-from .declaration import load_declaration, read_operator_key
+from .declaration import (
+    DeclarationRefused,
+    load_declaration,
+    open_declaration,
+    read_operator_key,
+)
 from .files import read_public
 from .sealed import load_secret
 
@@ -19,6 +24,7 @@ __all__ = [
     "current_declaration",
     "day",
     "declared_names",
+    "former_declaration",
     "join_as",
     "join_zone",
 ]
@@ -29,12 +35,26 @@ _NOT_CONFIRMED = (
 )
 
 
-def current_declaration(directory):
-    """Return the declaration that counts now in the zone's directory, or None."""
+def _read_declaration(directory, read):
     path = directory / "declaration.json"
     if not path.exists():
         return None
-    return load_declaration(read_public(path), read_operator_key(directory)[0])
+    key, _ = read_operator_key(directory)
+    try:
+        return read(read_public(path), key)
+    except DeclarationRefused as error:
+        raise DeclarationRefused(f"{path}: {error}") from None
+
+
+def current_declaration(directory):
+    """Return the declaration that counts now in the zone's directory, or None."""
+    return _read_declaration(directory, load_declaration)
+
+
+def former_declaration(directory):
+    """Return the same for whoever makes the next one, or None. Older software can have
+    signed it, with rules that this one does not know."""
+    return _read_declaration(directory, open_declaration)
 
 
 def day(text, moment="00:00:00.000"):

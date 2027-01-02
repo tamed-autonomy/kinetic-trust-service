@@ -14,9 +14,9 @@ from .common.asking import (
     ask_each,
     ask_program,
     asking_options,
-    current_declaration,
     day,
     declared_names,
+    former_declaration,
 )
 from .common.certificates import (
     KINDS,
@@ -98,13 +98,13 @@ def _authority(options):
 
 def _declaration_draft(options):
     zone, authority = _authority(options)
-    current = current_declaration(options.directory)
-    if current is not None:
+    former = former_declaration(options.directory)
+    if former is not None:
         body = {
             "people": {},
             "supervision": _NOBODY,
-            **current.body,
-            "version": current.version + 1,
+            **former.body,
+            "version": former.version + 1,
         }
         if body["rules"]["software"] != SOFTWARE:
             body["rules"]["software"] = SOFTWARE
@@ -154,11 +154,11 @@ def _declaration_sign(options):
         raise Mistake(f"zone: this directory belongs to {zone}")
     if body["authority"] != authority:
         raise Mistake(f"authority: the zone's own is {authority}")
-    current = current_declaration(options.directory)
-    if current is not None:
-        if declared.version <= current.version:
-            raise Mistake(f"version: needs to be higher than {current.version}")
-        declared.check_floors(current.editions.get)
+    former = former_declaration(options.directory)
+    if former is not None:
+        if declared.version <= former.version:
+            raise Mistake(f"version: needs to be higher than {former.version}")
+        declared.check_floors(former.editions.get)
     write_public(options.directory / "declaration.json", raw, replace=True)
     print(f"Signed version {body['version']}. Restart every program to use it.")
     if body["records"]["kept"]["soul_veto"]["days"] < _SEVEN_YEARS:

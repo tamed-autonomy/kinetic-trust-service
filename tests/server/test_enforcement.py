@@ -919,13 +919,31 @@ class Declaring(EnforcingCase):
         _, record = self.denied("SUPERVISION_POLICY_REQUIRED", *POLICY)
         self.assertNotEqual(geometry_of(record)["result"]["supervision"], "stable")
 
-    def test_a_text_that_is_longer_than_permitted(self):
+    def test_a_text_that_is_just_as_long_as_permitted(self):
         size = len(rfc8785.dumps(TEXT))
-        limit = f"actions/{REPORT}/limits/effectBytes"
-        self.declare(changed(limit, size))
+        self.declare(changed(f"actions/{REPORT}/limits/effectBytes", size))
         self.assertEqual(self.send().status, 200)
-        self.declare(changed(limit, size - 1))
-        self.denied("CONSTRAINTS_EXCEEDED", *POLICY, request_id="request-2")
+
+    def test_each_size_has_its_own_limit(self):
+        """What is signed says the same as the operator."""
+        limits = {"effectBytes": 77, "affectedObjects": 5, "fanoutTargets": 9}
+        self.declare(changed(f"actions/{REPORT}/limits", limits))
+        self.assertEqual(self.send().status, 200)
+        (record,) = self.decisions()
+        signed = geometry_of(record)
+        self.assertEqual(
+            {
+                each["magnitude"]: each["max"]
+                for each in signed["result"]["tightenedConstraints"]["ceilings"]
+            },
+            limits,
+        )
+        found = {each["name"]: each.get("value") for each in signed["inputs"]}
+        for name, most in limits.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    (found[f"grant.{name}"], found[f"prior.{name}"]), (most, most)
+                )
 
     def test_any_text_inside_of_a_range(self):
         """One readiness test counts for all, and what was sent is what is written."""

@@ -40,6 +40,7 @@ __all__ = [
     "digest",
     "digests_of",
     "read_rules",
+    "size_of",
 ]
 
 # KTP-CONFORMANCE. Library knows higher levels, but these programs do not.
@@ -500,6 +501,16 @@ def _read_range(value, where):
         raise DeclarationRefused(f"{where}: {error}") from None
 
 
+def size_of(parameters):
+    """Return how much an action does here: it writes one report, with this content, into
+    one store. The names and the time beside it are this package's own notes."""
+    return {
+        "effectBytes": len(parameters),
+        "affectedObjects": 1,
+        "fanoutTargets": 1,
+    }
+
+
 def digests_of(tested, where):
     """Return how a readiness test names what it is about: what runs, and with what."""
     parameters = tested["parameters"]
@@ -546,8 +557,11 @@ def _read_action(name, body, where, *, zone, software, boundary, assessors):
     if not body["demand"]:
         raise DeclarationRefused(f"{where}.demand: has to be above 0")
     check_object(body["limits"], f"{where}.limits", *SIZES)
-    for size, most in body["limits"].items():
-        check_number(most, _LARGEST, f"{where}.limits.{size}")
+    for magnitude, size in size_of(canonical_json(body["parameters"])).items():
+        most, place = body["limits"][magnitude], f"{where}.limits.{magnitude}"
+        check_number(most, _LARGEST, place)
+        if most < size:
+            raise DeclarationRefused(f"{place}: this action needs at least {size}")
     outside = {party["class"] for party in boundary["affected_outside"]}
     _check_list(
         body["affected_outside"],

@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import rfc8785
 from cryptography import x509
 from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.serialization import Encoding
@@ -41,6 +42,17 @@ SECOND = "urn:ktp:operation:write-another"
 
 
 class Asking(SupervisedCase):
+    def test_nobody_is_asked_about_what_is_too_large(self):
+        """It could not be done whatever they say."""
+        rules = ranged(self.level)
+        limits = rules["actions"][REPORT]["limits"]
+        limits["effectBytes"] = len(rfc8785.dumps(TEXT))
+        self.renew(rules)
+        text = rfc8785.dumps({"text": "a" * 26})
+        _, record = self.denied("CONSTRAINTS_EXCEEDED", *POLICY, body=text)
+        self.assertIsNone(record["content"]["question"])
+        self.ask_first(request_id="request-2")
+
     def test_the_answer_names_what_is_missing(self):
         asked = self.ask_first()
         self.assertRegex(asked.request_id, r"\Arequest-[0-9a-f-]{36}\Z")

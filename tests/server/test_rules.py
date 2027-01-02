@@ -374,6 +374,12 @@ class Checked(unittest.TestCase):
                 for value in (0, -1, 1.5, True, "1", None, 2**53)
             ),
             (f"{action}/limits/max_bytes", 1000),
+            # It could never be done.
+            (
+                f"{action}/limits/effectBytes",
+                35,
+                "rules.* this action needs at least 36",
+            ),
             (f"{action}/affected_outside", ["neighbour"]),
             (f"{action}/affected_outside", ["customer", "customer"]),
             (f"{action}/assessment/checks", []),
@@ -412,6 +418,26 @@ class Checked(unittest.TestCase):
         rules["actions"]["write-report"] = rules["actions"].pop(REPORT)
         with self.assertRaisesRegex(DeclarationRefused, "^rules: demand operation"):
             ZoneRules(body(rules))
+
+    def test_the_sizes_have_the_units_of_ktp(self):
+        """Two zones that say bytes mean the same."""
+        most = {"direction": "maximum"}
+        self.assertEqual(
+            json.loads(ZoneRules(body()).geometry)["magnitudes"],
+            {
+                "effectBytes": {"unit": "bytes", **most},
+                "affectedObjects": {"unit": "objects", **most},
+                "fanoutTargets": {"unit": "targets", **most},
+            },
+        )
+
+    def test_the_largest_limit(self):
+        """Every JSON parser reads this number exactly."""
+        for name in ("effectBytes", "affectedObjects", "fanoutTargets"):
+            with self.subTest(name):
+                path = f"actions/{REPORT}/limits/{name}"
+                found = ZoneRules(body(changed(path, 2**53 - 1)))
+                self.assertEqual(found.actions[REPORT].limits[name], 2**53 - 1)
 
     def test_one_request_means_one_action(self):
         """The enforcement point finds the action by method, path and content."""

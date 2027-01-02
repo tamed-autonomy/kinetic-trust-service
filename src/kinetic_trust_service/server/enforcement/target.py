@@ -18,7 +18,6 @@ __all__ = [
     "is_taken",
     "reports_after",
     "say_done",
-    "size_of",
     "write_report",
 ]
 
@@ -116,16 +115,6 @@ def is_taken(db, request_id, replay_domain):
     """Say whether there is a report with this name, whoever wrote it."""
     query = "SELECT 1 FROM reports WHERE replay_domain = ? AND request_id = ?"
     return db.execute(query, (replay_domain, request_id)).fetchone() is not None
-
-
-def size_of(parameters):
-    """Return how much an action does here: it writes one report, with this content, into
-    one store."""
-    return {
-        "effectBytes": len(parameters),
-        "affectedObjects": 1,
-        "fanoutTargets": 1,
-    }
 
 
 def write_report(db, attempt, *, replay_domain, at, decision_id):
