@@ -4,7 +4,7 @@ import fcntl
 import logging
 import os
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from threading import Lock
 
@@ -38,6 +38,10 @@ _SETTINGS = (
     "PRAGMA synchronous = FULL",
     "PRAGMA fullfsync = ON",
 )
+
+
+# Stands for a file of SQLite that nobody finds any more. No file is this one.
+_LOST = 0, 0
 
 
 class StoreRefused(Exception):
@@ -143,6 +147,17 @@ def _is(path, known):
     return _file(path) == known
 
 
+def _open_files():
+    """Return every file that this process has open."""
+    found = set()
+    for name in os.listdir("/dev/fd"):
+        # One of them was the directory itself, and other threads close theirs.
+        with suppress(OSError):
+            file = os.fstat(int(name))
+            found.add((file.st_dev, file.st_ino))
+    return found
+
+
 def _files(path):
     """Say which files these are: the database, and what SQLite writes beside it."""
     return [_file(f"{path}{end}") for end in ("", *_BESIDE)]
@@ -193,6 +208,8 @@ class Store:
             # Only a query makes the files for that. They stay until this is closed.
             self._value("SELECT count(*) FROM owner")
             self._learn_files()
+            if None in self._files:
+                raise StoreRefused(f"{self._path}: SQLite keeps no log beside it")
         except BaseException as error:
             self.close()
             if isinstance(error, sqlite3.Error):
@@ -264,9 +281,11 @@ class Store:
                 self._db.execute(f"PRAGMA user_version = {number}")
 
     def _learn_files(self):
-        """Note the files that SQLite has made by now. The others have to be the same."""
-        pairs = zip(self._files, _files(self._path), strict=True)
-        self._files = [known or made for known, made in pairs]
+        """Note the files that SQLite has opened by now. Others can already be in their
+        place."""
+        opened = {None, *_open_files()}
+        found = _files(self._path)
+        self._files = [file if file in opened else _LOST for file in found]
         self.check()
 
     def check(self):

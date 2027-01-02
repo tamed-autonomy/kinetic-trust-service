@@ -600,6 +600,70 @@ class Replaced(StoreCase):
                 self.assertEqual(self.beside(), ["state.db-wal"])
                 log.unlink()
 
+    def test_the_log_of_a_killed_program_gets_into_no_other_file(self):
+        self.store.close()
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("INSERT INTO note VALUES ('two')")
+            db.commit()
+            log = Path(f"{self.path}-wal").read_bytes()
+        Path(f"{self.path}-wal").write_bytes(log)
+        connect, other = sqlite3.connect, self.path.with_name("other")
+        Store.create(other, owner=OWNER, upgrades=(FIRST,))
+        content = other.read_bytes()
+
+        def late(*arguments, **more):
+            other.replace(self.path)
+            return connect(*arguments, **more)
+
+        with patch.object(sqlite3, "connect", late):
+            with self.assertLogs("kinetic_trust_service.server", "ERROR"):
+                with self.assertRaisesRegex(StoreRefused, "its place"):
+                    self.open()
+        self.assertEqual(self.path.read_bytes(), content)
+        former = self.path.with_name("state.db.former-1-wal")
+        self.assertEqual(former.read_bytes(), log)
+
+    def test_a_log_that_sqlite_has_just_made(self):
+        """Nobody knows yet which file it was."""
+        self.store.close()
+        check, other = Store._check, self.path.with_name("other")
+        for number, end in enumerate(("-wal", "-shm"), 1):
+            with self.subTest(end):
+                other.write_bytes(b"of somebody else")
+
+                def late(*arguments):
+                    check(*arguments)
+                    other.replace(f"{self.path}{end}")
+
+                with patch.object(Store, "_check", late):
+                    with self.assertLogs("kinetic_trust_service.server", "ERROR"):
+                        with self.assertRaisesRegex(StoreRefused, "its place"):
+                            self.open()
+                kept = self.path.with_name(f"state.db.other-{number}{end}")
+                self.assertEqual(kept.read_bytes(), b"of somebody else")
+                store = self.open()
+                self.assertEqual(self.rows(store), [("one",)])
+                store.close()
+
+    def test_a_log_that_is_gone_while_the_program_starts(self):
+        """Without one, nobody would notice later that it is missing."""
+        self.store.close()
+        for name in ("_check", "_upgrade"):
+            real = getattr(Store, name)
+            for end in ("-wal", "-shm"):
+                with self.subTest(name, end=end):
+
+                    def late(*arguments):
+                        real(*arguments)
+                        os.unlink(f"{self.path}{end}")
+
+                    with patch.object(Store, name, late):
+                        with self.assertRaisesRegex(StoreRefused, "its place|no log"):
+                            self.open()
+                    store = self.open()
+                    self.assertEqual(self.rows(store), [("one",)])
+                    store.close()
+
     def test_only_the_log_while_the_program_starts(self):
         """One that was killed has left it there."""
         kept = {}
