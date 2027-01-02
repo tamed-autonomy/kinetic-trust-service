@@ -557,6 +557,42 @@ class Replaced(StoreCase):
         )
         self.assertEqual(self.rows(self.open()), [])
 
+    def test_only_the_log_while_the_program_starts(self):
+        """One that was killed has left it there."""
+        kept = {}
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("INSERT INTO note VALUES ('two')")
+            db.commit()
+            for end in ("-wal", "-shm"):
+                kept[end] = Path(f"{self.path}{end}").read_bytes()
+            self.store.close()
+        for end, content in kept.items():
+            with self.subTest(end):
+                for each, raw in kept.items():
+                    Path(f"{self.path}{each}").write_bytes(raw)
+                other = self.path.with_name("other")
+                other.write_bytes(content)
+                connect = stores._connect
+
+                def late(path, mode):
+                    db = connect(path, mode)
+                    db.execute("SELECT * FROM note").fetchall()
+                    other.replace(f"{path}{end}")
+                    return db
+
+                with patch.object(stores, "_connect", late):
+                    with self.assertLogs("kinetic_trust_service.server", "ERROR"):
+                        with self.assertRaisesRegex(StoreRefused, "its place"):
+                            self.open()
+
+    def test_nobody_tidies_the_former_one(self):
+        self.store.untidy = True
+        self.path.replace(self.path.with_name("former"))
+        for use in (self.store.tidy, self.store.shred, self.store.rewrite):
+            with self.subTest(use.__name__):
+                with self.assertRaisesRegex(StoreRefused, "its place"):
+                    use()
+
     def test_the_end_does_not_touch_the_other_file(self):
         """It can have a log of its own, with changes that are nowhere else."""
         with self.store.write() as db:

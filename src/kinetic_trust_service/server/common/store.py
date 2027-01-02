@@ -134,16 +134,20 @@ def _file(path):
     return found.st_dev, found.st_ino
 
 
-def _is(path, known):
+def _file_or_none(path):
     try:
-        return _file(path) == known
+        return _file(path)
     except FileNotFoundError:
-        return False
+        return None
 
 
-def _files(path):
+def _is(path, known):
+    return _file_or_none(path) == known
+
+
+def _files(path, *, one=_file):
     """Say which files these are: the database, and what SQLite writes beside it."""
-    return [_file(f"{path}{end}") for end in ("", *_BESIDE)]
+    return [one(f"{path}{end}") for end in ("", *_BESIDE)]
 
 
 def _hold(path):
@@ -181,7 +185,7 @@ class Store:
         # The last program may have ended before it could overwrite everything.
         self.untidy = True
         try:
-            opened = _file(self._path)
+            before = _files(self._path, one=_file_or_none)
             self._db = _connect(self._path, "rw")
             self._check(owner, len(upgrades))
             self._upgrade(upgrades)
@@ -189,8 +193,9 @@ class Store:
             self._db.execute("PRAGMA journal_mode = WAL")
             # Only a query makes the files for that. They stay until this is closed.
             self._value("SELECT count(*) FROM owner")
-            # Another file can have taken its place since it was opened.
-            self._files = [opened, *_files(self._path)[1:]]
+            # What was there has to be the same. SQLite has made the others.
+            pairs = zip(before, _files(self._path), strict=True)
+            self._files = [known or made for known, made in pairs]
             self.check()
         except BaseException as error:
             self.close()
@@ -418,6 +423,7 @@ class Store:
         meanwhile. This needs as much room again, and fails without it.
         """
         with self._lock:
+            self.check()
             self._db.execute("VACUUM")
         self.shred()
 
@@ -429,6 +435,7 @@ class Store:
         with self._lock:
             if not self.untidy:
                 return
+            self.check()
             before = self._value("PRAGMA busy_timeout")
             self._db.execute(f"PRAGMA busy_timeout = {_SHRED_MILLISECONDS}")
             try:
