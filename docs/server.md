@@ -195,10 +195,16 @@ rules, of the list of revoked certificates and of the clock that the program has
   never makes a new database by itself, because an empty one would have forgotten
   everything.
 - Only one program can use a database at a time.
-- If another file takes the place of the database, or of one of the two files that SQLite
-  keeps beside it, the program refuses each further request and ends within seconds. It
-  would go on with the old file otherwise, which nobody finds any more. So stop a program
-  before you put a database back.
+- **Stop a program before you put a database back.** If another file takes the place of
+  the database, or of one of the two files that SQLite keeps beside it, a program that
+  runs does nothing more that needs its database, and ends within seconds. It would go on
+  with the old file otherwise, which nobody finds any more. It gives SQLite's two files
+  another name then, such as `state.db.former-1-wal`, because SQLite would mix them into
+  the new database. If you write into the old file instead of replacing it, as `cp` does,
+  the program may not notice.
+- SQLite's two files are `state.db-wal` and `state.db-shm`. A program that somebody has
+  killed leaves them there, and they can have its newest changes. They belong to that one
+  database. So move them away before you put another `state.db` beside them.
 - A program refuses a zone whose operator's key has changed. There is no way yet to
   change that key.
 - A program does not start with a certificate that is revoked or has ended. If that
@@ -307,8 +313,10 @@ newer.
 - **Somebody starts a copy while the program runs.** If the copy can serve, the program that
   was there first does no more work, and only the copy can start again. A copy that cannot
   serve, for example because the port is in use, changes nothing.
-- **Somebody sets the database back while the program runs.** It notices that before it
-  writes to the witness the next time, and does no more work. The files stay as they are.
+- **Somebody sets the database back while the program runs.** If another file takes its
+  place, the program ends. If somebody writes into the same file, the program can notice
+  that before it writes to the witness the next time. Then it does no more work, and the
+  files stay as they are. It does not notice if SQLite still has newer changes beside it.
 - **You take `witness` out of the declaration.** The program still notes what has to be
   named, for as long as the Flight Recorder keeps such records, and writes it when the
   witness is declared again. If you put back an old copy meanwhile, nothing can notice what
@@ -1111,11 +1119,11 @@ A program of your own can use `Sensor` in `kinetic_trust_service.server.sense`.
 
 **A silent sensor.** A second feed for the same signal can stand in for the first one. Then
 every decision goes on as before, and nobody would notice that the next silence stops the
-zone. So the Oracle records when a feed falls silent (`feed_silent`) and when it reports
-again (`feed_reports`), with the feed that counts then. The status page warns as long as it
-lasts. After a start, and after the clock was not trusted for a while, each feed has its
-usual time for the first report. KTP-AUDIT has no
-record type for this, so these are events in a `system_event`.
+zone, or lets each action go on only if somebody agrees to it. So the Oracle records when a
+feed falls silent (`feed_silent`) and when it reports again (`feed_reports`), with the feed
+that counts then. The status page warns as long as it lasts. After a start, and after the
+clock was not trusted for a while, each feed has its usual time for the first report.
+KTP-AUDIT has no record type for this, so these are events in a `system_event`.
 
 ### Answers of the sovereignty frameworks
 

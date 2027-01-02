@@ -10,11 +10,12 @@ import threading
 import unittest
 from contextlib import ExitStack, closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from kinetic_trust_service.server.common import store as stores
 from kinetic_trust_service.server.common.files import FileRefused
-from kinetic_trust_service.server.common.store import Store, StoreRefused
+from kinetic_trust_service.server.common.store import Store, StoreClosed, StoreRefused
 
 OWNER = "oracle:zone:test:oracle-1"
 FIRST = ("CREATE TABLE note (text TEXT NOT NULL)", "INSERT INTO note VALUES ('one')")
@@ -434,8 +435,28 @@ class Readers(StoreCase):
         with open(self.path, "r+b") as stream:
             stream.seek(raw.index(b"before"))
             stream.write(b"behind")
-        self.assertEqual(self.rows(self.store), [("one",), ("behind",)])
+        # Not only the first time that somebody has it again.
+        for text in (b"behind", b"beyond", b"before"):
+            with open(self.path, "r+b") as stream:
+                stream.seek(raw.index(b"before"))
+                stream.write(text)
+            self.assertEqual(self.rows(self.store), [("one",), (text.decode(),)])
         self.assertEqual(len(self.made), 1)
+
+    def test_a_store_that_is_being_closed_says_so(self):
+        """Its two files go first, and nothing else has taken their place."""
+        said, database = [], self.store._db
+
+        def close():
+            database.close()
+            try:
+                self.count()
+            except StoreClosed as error:
+                said.append(str(error))
+
+        self.store._db = SimpleNamespace(close=close)
+        self.store.close()
+        self.assertEqual(said, [f"{self.path} is closed"])
 
     def test_a_closed_store_keeps_none(self):
         with self.store.read():
@@ -531,6 +552,75 @@ class Replaced(StoreCase):
             self.assertGreater(self.path.with_name("state.db-wal").stat().st_size, 0)
         self.raw("PRAGMA wal_checkpoint")
         self.assertEqual(self.rows(self.open()), [("one",), ("other",)])
+
+    def test_its_log_is_not_mixed_into_the_other_file(self):
+        """SQLite would do that at the next start, and call the result undamaged."""
+        other, former = self.path.with_name("other"), self.path.with_name("former")
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("VACUUM INTO ?", (str(other),))
+        other.chmod(0o600)
+        os.link(self.path, former)
+        with self.store.write() as db:
+            db.execute("CREATE TABLE later (text TEXT)")
+            db.execute("INSERT INTO later VALUES ('only in the log')")
+        other.replace(self.path)
+        with self.assertLogs("kinetic_trust_service.server", "ERROR") as logs:
+            self.store.close()
+        self.assertIn(f"{self.path}.former-1-wal", logs.output[0])
+        self.assertEqual(
+            self.beside(), ["state.db.former-1-shm", "state.db.former-1-wal"]
+        )
+        query = "SELECT name FROM sqlite_master WHERE name = 'later'"
+        self.assertEqual(self.rows(self.open(), query), [])
+        # Nothing is lost. The former file can still have its log.
+        former.replace(self.path.with_name("state.db.former-1"))
+        with closing(sqlite3.connect(f"{self.path}.former-1")) as db:
+            found = db.execute("SELECT * FROM later").fetchall()
+        self.assertEqual(found, [("only in the log",)])
+
+    def beside(self):
+        """Return what is left of a log, whatever name it has."""
+        found = (path.name for path in self.path.parent.iterdir())
+        return sorted(name for name in found if name.endswith(("-wal", "-shm")))
+
+    def test_its_log_is_set_aside_again(self):
+        for number in (1, 2):
+            with self.store.write() as db:
+                db.execute("INSERT INTO note VALUES ('two')")
+            # Somebody makes room for the other one first.
+            self.path.unlink()
+            with self.assertLogs("kinetic_trust_service.server", "ERROR"):
+                self.store.close()
+            ends = ("shm", "wal")
+            names = [
+                f"state.db.former-{n}-{e}" for n in range(1, number + 1) for e in ends
+            ]
+            self.assertEqual(self.beside(), names)
+            self.create()
+            self.store = self.open()
+            self.assertEqual(self.rows(self.store), [("one",)])
+
+    def test_its_own_log_stays_beside_it(self):
+        """SQLite leaves that there as well while somebody else still reads."""
+        with self.store.write() as db:
+            db.execute("INSERT INTO note VALUES ('two')")
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("SELECT * FROM note").fetchone()
+            self.store.close()
+            self.assertEqual(self.beside(), ["state.db-shm", "state.db-wal"])
+            self.assertEqual(self.rows(self.open()), [("one",), ("two",)])
+
+    def test_by_one_on_another_disk(self):
+        """A file there can have the same number."""
+        look = os.lstat
+
+        def elsewhere(path):
+            found = look(path)
+            return SimpleNamespace(st_dev=found.st_dev + 1, st_ino=found.st_ino)
+
+        with patch.object(stores.os, "lstat", elsewhere):
+            self.refused()
+        self.store.check()
 
 
 class Floors(StoreCase):

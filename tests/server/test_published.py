@@ -31,6 +31,7 @@ from kinetic_trust_service.server.common.publication import (
     sign_page,
 )
 from kinetic_trust_service.server.common.records import read_time, write_time
+from kinetic_trust_service.server.common.store import StoreClosed
 from kinetic_trust_service.server.oracle import publishing
 from kinetic_trust_service.server.oracle.app import Oracle
 from kinetic_trust_service.server.oracle.publishing import Publishing
@@ -382,6 +383,12 @@ class Writing(PublishedCase):
         self.oracle.key.unlink()
         self.publishing.write()
         self.assertRegex(self.publishing.warnings()[0], "tls.key")
+
+    def test_the_program_ends_meanwhile(self):
+        """It does not wait for these files, and nothing is wrong with them."""
+        with patch.object(self.publishing, "_pages", side_effect=StoreClosed("closed")):
+            self.assertFalse(self.publishing.write())
+        self.assertEqual(self.publishing.warnings(), [])
 
     def test_a_disk_that_does_not_answer(self):
         """The Oracle notices that nothing was written, and does not wait."""

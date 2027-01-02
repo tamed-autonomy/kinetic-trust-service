@@ -11,11 +11,13 @@ from threading import Lock
 from .files import check_private, write_private
 from .refusal import Refusal
 
-__all__ = ["NotShared", "Store", "StoreRefused"]
+__all__ = ["NotShared", "Store", "StoreClosed", "StoreRefused"]
 
 _LOG = logging.getLogger("kinetic_trust_service.server")
 # How long to wait for a reader. Meanwhile nobody can write.
 _SHRED_MILLISECONDS = 100
+# The log, and what programs share about it. SQLite finds them by these names.
+_BESIDE = "-wal", "-shm"
 # How many connections for reading stay open while nobody reads.
 _MOST_SPARE = 8
 
@@ -40,6 +42,10 @@ _SETTINGS = (
 
 class StoreRefused(Exception):
     """The database is damaged, in use, or not the one this program needs."""
+
+
+class StoreClosed(sqlite3.ProgrammingError):
+    """The program ends."""
 
 
 class NotShared(Refusal):
@@ -122,10 +128,22 @@ def _connect(path, mode):
     return db
 
 
+def _file(path):
+    """Say which file this is."""
+    found = os.lstat(path)
+    return found.st_dev, found.st_ino
+
+
+def _is(path, known):
+    try:
+        return _file(path) == known
+    except FileNotFoundError:
+        return False
+
+
 def _files(path):
     """Say which files these are: the database, and what SQLite writes beside it."""
-    found = (os.lstat(f"{path}{end}") for end in ("", "-wal", "-shm"))
-    return [(each.st_dev, each.st_ino) for each in found]
+    return [_file(f"{path}{end}") for end in ("", *_BESIDE)]
 
 
 def _hold(path):
@@ -158,7 +176,7 @@ class Store:
         self._spare, self._most, self._sparing = [], _MOST_SPARE, Lock()
         check_private(self._path)
         self._held = _hold(self._path)
-        self._db = None
+        self._db = self._files = None
         self._follower = None
         # The last program may have ended before it could overwrite everything.
         self.untidy = True
@@ -247,7 +265,7 @@ class Store:
         What is open goes on with the old one, which nobody finds any more.
         """
         if self._held is None:
-            raise sqlite3.ProgrammingError(f"{self._path} is closed")
+            raise StoreClosed(f"{self._path} is closed")
         try:
             found = _files(self._path)
         except OSError:
@@ -423,8 +441,37 @@ class Store:
         for db in spare:
             db.close()
         with self._lock:
-            if self._db is not None:
-                self._db.close()
-            if self._held is not None:
-                os.close(self._held)
-                self._held = None
+            # Nobody looks for files any more that SQLite deletes now.
+            held, self._held = self._held, None
+            try:
+                if self._db is not None:
+                    self._db.close()
+                if self._files is not None and held is not None:
+                    self._set_log_aside()
+            finally:
+                if held is not None:
+                    os.close(held)
+
+    def _set_log_aside(self):
+        """Move the log away if it belongs to a database that is not here any more.
+
+        SQLite leaves it there then, and would mix it into the other one at the next
+        start. It can have changes that are nowhere else, so it is not deleted.
+        """
+        former, *beside = self._files
+        beside = zip(_BESIDE, beside, strict=True)
+        left = [end for end, known in beside if _is(f"{self._path}{end}", known)]
+        if _is(self._path, former) or not left:
+            return
+        number = 1
+        while any(os.path.lexists(f"{self._path}.former-{number}{e}") for e in _BESIDE):
+            number += 1
+        name = f"{self._path}.former-{number}"
+        for end in left:
+            os.rename(f"{self._path}{end}", f"{name}{end}")
+        _LOG.error(
+            "%s: this is not the database any more that the program had. What it has "
+            "written last can be in %s only. If you still have that database, call it "
+            "%s, and SQLite finds both",
+            *(self._path, f"{name}{_BESIDE[0]}", name),
+        )

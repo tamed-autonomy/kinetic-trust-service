@@ -218,6 +218,30 @@ class Asking(SupervisedCase):
         self.assertEqual(self.select("SELECT * FROM questions"), [])
 
 
+class Unknown(SupervisedCase):
+    """The usual action needs nobody else, as long as every sensor reports."""
+
+    usual_rules = None
+
+    def test_a_silent_sensor(self):
+        """It counts as the highest stress, and somebody has to look at the action."""
+        self.now += 4000
+        self.report(drift=None)
+        self.proof = self.issue()
+        self.assertEqual(self.send().status, 200)
+        # A sensor is silent after 5 seconds. The proof lasts longer.
+        self.now += 2000
+        asked = self.ask_first(self.request(request_id="request-2"))
+        self.assertEqual(asked.level, ASSISTED)
+        reading = self.record["content"]["live_reading"]
+        self.assertIs(reading["capacity"]["capacityKnown"], False)
+        self.denied("SUPERVISION_PENDING", *POLICY, self.again(asked))
+        self.agree(asked)
+        self.assertEqual(self.send(self.again(asked)).status, 200)
+        agreement = self.decisions()[-1]["content"]["agreement"]
+        self.assertEqual(len(agreement["statements"]), 2)
+
+
 def text(words):
     """Return the change that lets a request have other content."""
     return {"body": json.dumps({"text": words}).encode()}
