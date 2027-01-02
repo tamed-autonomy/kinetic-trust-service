@@ -112,7 +112,8 @@ def _transaction(db, begin):
         raise
 
 
-def _connect(path, mode):
+def _connect(path, mode, *, look=lambda: None):
+    """Open the database. ``look`` is called before anything is read, also of its log."""
     db = sqlite3.connect(
         f"{path.absolute().as_uri()}?mode={mode}",
         uri=True,
@@ -120,6 +121,7 @@ def _connect(path, mode):
         check_same_thread=False,
     )
     try:
+        look()
         for setting in _SETTINGS:
             db.execute(setting)
     except BaseException:
@@ -129,25 +131,21 @@ def _connect(path, mode):
 
 
 def _file(path):
-    """Say which file this is."""
-    found = os.lstat(path)
+    """Say which file this is, or return None if there is none."""
+    try:
+        found = os.lstat(path)
+    except FileNotFoundError:
+        return None
     return found.st_dev, found.st_ino
 
 
-def _file_or_none(path):
-    try:
-        return _file(path)
-    except FileNotFoundError:
-        return None
-
-
 def _is(path, known):
-    return _file_or_none(path) == known
+    return _file(path) == known
 
 
-def _files(path, *, one=_file):
+def _files(path):
     """Say which files these are: the database, and what SQLite writes beside it."""
-    return [one(f"{path}{end}") for end in ("", *_BESIDE)]
+    return [_file(f"{path}{end}") for end in ("", *_BESIDE)]
 
 
 def _hold(path):
@@ -185,18 +183,16 @@ class Store:
         # The last program may have ended before it could overwrite everything.
         self.untidy = True
         try:
-            before = _files(self._path, one=_file_or_none)
-            self._db = _connect(self._path, "rw")
+            self._files = _files(self._path)
+            self._db = _connect(self._path, "rw", look=self.check)
             self._check(owner, len(upgrades))
+            self._learn_files()
             self._upgrade(upgrades)
             # Readers then never wait for a writer, nor a writer for them.
             self._db.execute("PRAGMA journal_mode = WAL")
             # Only a query makes the files for that. They stay until this is closed.
             self._value("SELECT count(*) FROM owner")
-            # What was there has to be the same. SQLite has made the others.
-            pairs = zip(before, _files(self._path), strict=True)
-            self._files = [known or made for known, made in pairs]
-            self.check()
+            self._learn_files()
         except BaseException as error:
             self.close()
             if isinstance(error, sqlite3.Error):
@@ -266,6 +262,12 @@ class Store:
             with _transaction(self._db, "BEGIN IMMEDIATE"):
                 _run(self._db, statements)
                 self._db.execute(f"PRAGMA user_version = {number}")
+
+    def _learn_files(self):
+        """Note the files that SQLite has made by now. The others have to be the same."""
+        pairs = zip(self._files, _files(self._path), strict=True)
+        self._files = [known or made for known, made in pairs]
+        self.check()
 
     def check(self):
         """Refuse everything once another file has taken the place of the database.
@@ -470,9 +472,13 @@ class Store:
     def _beside(self, *, ours):
         """Return the ends of the files beside the database, either those that this
         program has opened or the others."""
-        known = zip(_BESIDE, self._files[1:], strict=True)
-        there = [each for each in known if os.path.lexists(f"{self._path}{each[0]}")]
-        return [end for end, file in there if _is(f"{self._path}{end}", file) is ours]
+        pairs = zip(_BESIDE, self._files[1:], strict=True)
+        known = [(f"{self._path}{end}", end, file) for end, file in pairs if file]
+        return [
+            end
+            for path, end, file in known
+            if os.path.lexists(path) and _is(path, file) is ours
+        ]
 
     def _rename(self, ends, word):
         """Give these files a name that nobody uses, and return it without the end."""

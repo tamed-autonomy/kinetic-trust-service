@@ -540,22 +540,65 @@ class Replaced(StoreCase):
     def test_while_the_program_starts(self):
         """It must not take the other file for the one that it has opened."""
         self.store.close()
-        connect, other = stores._connect, self.path.with_name("other")
+        check, other = Store._check, self.path.with_name("other")
         Store.create(other, owner=OWNER, upgrades=(("CREATE TABLE note (text)",),))
 
-        def early(path, mode):
-            db = connect(path, mode)
+        def late(*arguments):
+            check(*arguments)
             other.replace(self.path)
-            return db
 
-        with patch.object(stores, "_connect", early):
+        with patch.object(Store, "_check", late):
             with self.assertLogs("kinetic_trust_service.server", "ERROR"):
                 with self.assertRaisesRegex(StoreRefused, "its place"):
-                    self.open()
+                    self.open(upgrades=(FIRST, SECOND))
         self.assertEqual(
             self.beside(), ["state.db.former-1-shm", "state.db.former-1-wal"]
         )
+        # Somebody can still have the former one, and it is as it was.
+        log = self.path.with_name("state.db.former-1-wal")
+        self.assertEqual(log.read_bytes(), b"")
         self.assertEqual(self.rows(self.open()), [])
+
+    def test_what_a_refused_program_has_made_itself(self):
+        """SQLite takes that away again, and nobody has to look at it."""
+        self.store.close()
+        for owner, upgrades in (("pep:zone:test:pep-2", (FIRST,)), (OWNER, ())):
+            with self.subTest(owner):
+                with self.assertNoLogs("kinetic_trust_service.server"):
+                    with self.assertRaisesRegex(StoreRefused, "belongs|newer"):
+                        self.open(upgrades=upgrades, owner=owner)
+                self.assertEqual(self.beside(), [])
+
+    def test_nobody_upgrades_the_other_file(self):
+        """It could belong to an older program, which cannot read it any more then."""
+        self.store.close()
+        connect, other = sqlite3.connect, self.path.with_name("other")
+        log = self.path.with_name("state.db-wal")
+
+        def replace():
+            other.replace(self.path)
+            log.write_bytes(b"its log")
+
+        def before(*arguments, **more):
+            replace()
+            return connect(*arguments, **more)
+
+        def after(*arguments, **more):
+            db = connect(*arguments, **more)
+            replace()
+            return db
+
+        for late in (before, after):
+            with self.subTest(late.__name__):
+                Store.create(other, owner=OWNER, upgrades=(FIRST,))
+                content = other.read_bytes()
+                with patch.object(sqlite3, "connect", late):
+                    with self.assertRaisesRegex(StoreRefused, "its place"):
+                        self.open(upgrades=(FIRST, SECOND))
+                self.assertEqual(self.path.read_bytes(), content)
+                self.assertEqual(log.read_bytes(), b"its log")
+                self.assertEqual(self.beside(), ["state.db-wal"])
+                log.unlink()
 
     def test_only_the_log_while_the_program_starts(self):
         """One that was killed has left it there."""
@@ -574,8 +617,8 @@ class Replaced(StoreCase):
                 other.write_bytes(content)
                 connect = stores._connect
 
-                def late(path, mode):
-                    db = connect(path, mode)
+                def late(path, mode, **more):
+                    db = connect(path, mode, **more)
                     db.execute("SELECT * FROM note").fetchall()
                     other.replace(f"{path}{end}")
                     return db
