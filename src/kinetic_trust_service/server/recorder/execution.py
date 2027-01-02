@@ -23,6 +23,7 @@ from ..common.execution import KIND, LASTS
 from ..common.keys import stand_in
 from ..common.proof_check import EXECUTION, SIGNED_WITH
 from ..common.records import read_time
+from ..common.restricted import check_restrictions, level_with, limits_with
 from ..common.rules import digest
 from ..common.supervisors import is_level, is_stricter
 
@@ -127,18 +128,21 @@ def _is_enough(result):
 
 
 def _permits(decision, record):
-    """Say whether the decision permits what the record says, which has a level."""
+    """Say whether the decision permits what the record says, which has a level. What the
+    record says of the operator's restrictions counts as well."""
     content, result = record["content"], decision["result"]
-    level, needed = record["supervision"], result["supervision"]
+    restrictions = content["execution"].get("restrictions", [])
+    check_restrictions(restrictions, "restrictions")
+    level = record["supervision"]
+    needed = level_with(restrictions, result["supervision"])
     trust = [content["e_trust"], content["live_e_trust"]]
     if trust[1] is None and result["capacityKnown"] is False:
         # Nobody knew the trust of then, and the Oracle says so too.
         del trust[1]
     sizes = content["execution"]["sizes"]
-    most = {
-        each["magnitude"]: each["max"]
-        for each in result["tightenedConstraints"]["ceilings"]
-    }
+    ceilings = result["tightenedConstraints"]["ceilings"]
+    most = {each["magnitude"]: each["max"] for each in ceilings}
+    most = limits_with(restrictions, most)
     return (
         is_level(needed)
         and _is_enough(result)

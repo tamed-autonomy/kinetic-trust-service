@@ -29,7 +29,7 @@ from kinetic_trust_service.server.recorder.app import UPGRADES, Recorder
 
 from .test_admin import Commands
 from .test_enforcement_program import ActingCase
-from .test_oracle import SOUL, OracleCase
+from .test_oracle import RESTRICTIONS, SOUL, OracleCase
 from .test_program import ProgramCase
 from .zone import AGENT, PASSPHRASE, SECRET
 
@@ -620,6 +620,29 @@ class Forgetting(unittest.TestCase):
                     for table in self.tables
                 }
 
+    def test_the_number_of_a_restriction_is_not_used_again(self):
+        """Somebody can have it in an old note, for something else."""
+        enter = """INSERT INTO restrictions (limits, reason, set_at)
+                   VALUES ('{}', 'x', 0) RETURNING number"""
+        for before in (0, 3):
+            with (
+                self.subTest(before=before),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                path = Path(directory) / "state.db"
+                Store.create(path, owner="a program", upgrades=oracle.UPGRADES)
+                with Store.alone(path) as db:
+                    for _ in range(before):
+                        db.execute(enter)
+                    restoring.forget(db, oracle.FORGET, zone="zone:test")
+                    (left,) = db.execute("SELECT count(*) FROM restrictions").fetchone()
+                    (number,) = db.execute(enter).fetchone()
+                    last = """SELECT seq FROM sqlite_sequence
+                              WHERE name = 'restrictions'"""
+                    # SQLite does not say which one counts if there are two.
+                    self.assertEqual(db.execute(last).fetchall(), [(number,)])
+                self.assertEqual((left, number), (before, 1_000_001 + before))
+
     def test_an_oracle(self):
         self.tables = (
             *("signing_keys", "receipts", "agent_reading", "agent_score"),
@@ -646,8 +669,11 @@ class Oracle(RestoredCase):
     async def test_every_agent_begins_again(self):
         await self.begin()
         old = await self.issue()
+        smaller = self.restriction(effectBytes=900)
+        await self.do("POST", RESTRICTIONS, smaller, status=201)
         await self.copy("oracle")
         await self.do("POST", SOUL, self.soul("veto"), status=201)
+        await self.do("POST", RESTRICTIONS, self.restriction("silent_veto"), status=201)
         await self.until(lambda: self.has_delivered(self.oracle.program))
 
         await self.replace("oracle")
@@ -662,7 +688,15 @@ class Oracle(RestoredCase):
             # What is missing can be entered while nothing else works.
             printed = await self.command("restored", "show", "oracle")
             self.assertRegex(printed, r"  20\S+  soul_answered  .*\n")
+            self.assertRegex(printed, r"  20\S+  restricted  .*\n")
             await self.do("POST", SOUL, self.soul("veto"), status=201)
+        # What was in the copy still counts, and the other one has to be entered again.
+        (found,) = (await self.do("GET", RESTRICTIONS))["restrictions"]
+        self.assertEqual((found["number"], found["limits"]), (1, smaller["limits"]))
+        stop = await self.do(
+            "POST", RESTRICTIONS, self.restriction("silent_veto"), status=201
+        )
+        self.assertGreater(stop["number"], 1_000_000)
         await self.confirm("oracle")
 
         async def why():
@@ -690,8 +724,13 @@ class Oracle(RestoredCase):
         reply = await self.act(old)
         self.assertEqual(reply.status_code, 401, reply.text)
         reply = await self.act(await self.issue(), "request-2")
+        self.assertEqual(reply.status_code, 403, reply.text)
+        self.assertIn("operator has stopped", reply.text)
+        lifted = {"number": stop["number"], "reason": "It has been moved"}
+        await self.do("POST", f"{RESTRICTIONS}/lift", lifted)
+        reply = await self.act(await self.issue(), "request-3")
         self.assertEqual(reply.status_code, 200, reply.text)
-        await self.recorded(2)
+        await self.recorded(3)
         await self.check_chain()
 
 

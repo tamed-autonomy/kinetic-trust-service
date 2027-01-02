@@ -59,7 +59,7 @@ class Permitted(SoftwareCase):
             set(found),
             {
                 *("parameters_digest", "session_digest", "sizes", "least", "there"),
-                *("state", "stop", "decision"),
+                *("state", "stop", "restrictions", "decision"),
             },
         )
         self.assertEqual(found["state"], self.progress.now())

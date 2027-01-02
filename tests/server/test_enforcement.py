@@ -1018,6 +1018,8 @@ class Declaring(EnforcingCase):
             questions=self.questions,
             software=self.software,
         )
+        # Nothing is restricted.
+        found._moment = SimpleNamespace(limits=lambda granted: granted)
         unsupervised = "SUPERVISION_UNAVAILABLE"
 
         def agreed(level, satisfied=True):

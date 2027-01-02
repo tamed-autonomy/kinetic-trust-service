@@ -28,7 +28,8 @@ from ..common.account import Account, Accounts
 from ..common.decision import VALID, decide, decide_error, refuse_early
 from ..common.proof_check import DECISION, FULLY_VERIFIED, PROOF, proof_check
 from ..common.reservations import is_used, reserve
-from ..common.rules import ALGORITHM, digest, size_of
+from ..common.restricted import level_with, limits_with
+from ..common.rules import ALGORITHM, SIZES, digest, size_of
 from ..common.sources import (
     Evidence,
     LiveSources,
@@ -283,9 +284,11 @@ class Case:
             return None
         if self._questions.was_done(db, self.operation):
             return "REPORT_EXISTS"
+        if self._moment.is_stopped:
+            return "STOPPED_BY_OPERATOR"
         if decision.reason == VALID:
             return self._unmet(decision)
-        if _exceeds(size_of(self.attempt.parameters), self.attempt.action.limits):
+        if self._is_too_large(self.attempt.action.limits):
             # Nobody has to think about what cannot be done.
             return "CONSTRAINTS_EXCEEDED"
         if self.question is not None and self.question.forbids(self.operation):
@@ -450,17 +453,29 @@ class Case:
             ):
                 return "SUPERVISION_UNAVAILABLE"
         constraints = json.loads(decision.tightened_constraints_bytes)
-        sizes = size_of(self.attempt.parameters)
         limits = {c["magnitude"]: c["max"] for c in constraints["ceilings"]}
-        if limits.keys() != sizes.keys():
+        if limits.keys() != set(SIZES):
             return "CONSTRAINTS_UNSUPPORTED"
-        if _exceeds(sizes, limits):
+        if self._is_too_large(limits):
             return "CONSTRAINTS_EXCEEDED"
         return None
 
+    def _is_too_large(self, granted):
+        """Say so if a size is above what is ``granted``, or what the operator has
+        made of that since."""
+        return self._is_above(self._moment.limits(granted))
 
-def _exceeds(sizes, limits):
-    return any(size > limits[name] for name, size in sizes.items())
+    def _is_above(self, limits):
+        sizes = size_of(self.attempt.parameters)
+        return any(size > limits[name] for name, size in sizes.items())
+
+    def is_overtaken(self, restrictions):
+        """Say whether the operator has restricted this so far that the answers to the
+        open question cannot be enough any more."""
+        level = self.question.level
+        return level_with(restrictions, level) != level or self._is_above(
+            limits_with(restrictions, self.attempt.action.limits)
+        )
 
 
 class _Operator:

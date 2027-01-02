@@ -32,12 +32,12 @@ from kinetic_trust_library.v3.wire_precision import wire_bound
 from .documents import read_object
 from .forms import WORDS, check_number, check_object, check_text
 from .rules import ALGORITHM, ROLLBACK, digest
+from .restricted import NO_LEVEL, stops_as_events, level_with, limits_with
 from .supervisors import LEVELS
 
 __all__ = [
     "KIND",
     "LASTS",
-    "NO_LEVEL",
     "WISH",
     "Asked",
     "Found",
@@ -50,8 +50,6 @@ __all__ = [
 KIND = "ktp-software-substrate-decision-v1"
 # What the enforcement point says for it about a request.
 WISH = "parameters_digest", "session_digest", "sizes", "least", "there"
-# The level at which nobody can agree any more.
-NO_LEVEL = "silent_veto"
 # A decision counts in the second in which it was made, and in the next one. The Flight
 # Recorder calls a longer one wrong, also years later. So this never gets smaller.
 LASTS = 2
@@ -139,6 +137,8 @@ class Found:
     there: dict
     # The name of the Oracle's run, the number with which it began, and that of now.
     state: dict
+    # What the operator has restricted for this request, as in ``restricted``.
+    restrictions: list
     # Whether the proof and everything behind it still counts.
     active: bool
 
@@ -305,9 +305,9 @@ class SoftwareProfile:
     def _action(self, asked):
         return self._rules.actions[asked.operation["operation"]]
 
-    def limits(self, asked):
-        """Return the largest sizes that the operator grants for this action."""
-        return self._action(asked).limits
+    def limits(self, asked, found):
+        """Return the largest sizes that the operator grants for this action now."""
+        return limits_with(found.restrictions, self._action(asked).limits)
 
     def _scope(self, asked):
         revision = self._action(asked).scope["environment_digest"]
@@ -398,7 +398,10 @@ class SoftwareProfile:
                 *(bool(there), _seconds(oldest), oldest),
                 {"there": there},
             ),
-            "invalidation": (status, at, found.state["revision"], found.state),
+            "invalidation": (
+                *(status, at, found.state["revision"]),
+                {"state": found.state, "restrictions": found.restrictions},
+            ),
         }
 
     def six(self, asked, found):
@@ -442,7 +445,7 @@ class SoftwareProfile:
 
         ``trust`` is the lower one of that in the proof and that of this moment, and
         ``known`` whether every input of it was there. ``least`` is the level of
-        supervision that somebody already asks for.
+        supervision that somebody already asks for, besides the operator's restrictions.
         """
         left, why = _exact(trust), []
         for name, condition in self._conditions(asked, found).items():
@@ -455,10 +458,11 @@ class SoftwareProfile:
         thresholds = NativeEnvelopeThresholds(**self._thresholds)
         known = known and self._load(found) is not None
         way_back = self._way_back(found) is not None
+        least = level_with(found.restrictions, least)
         projected = project_software_restrictions(
             requested=asked.sizes,
             candidate_ceilings=asked.sizes,
-            prior_ceilings=action.limits,
+            prior_ceilings=self.limits(asked, found),
             candidate_supervision=least,
             prior_supervision=least,
             demand=demand,
@@ -569,6 +573,10 @@ class _Source:
                 )
             )
         operation, keys = asked.operation, canonical_json(self._keys)
+        zone = profile["zone"]
+        history = stops_as_events(
+            found.restrictions, zone, profile["restriction_authority"], at=found.at
+        )
         first = pieces[0][0]["scope"]
         described = {
             "deployment_digest": profile["deployment_digest"],
@@ -576,7 +584,7 @@ class _Source:
             "operation_digest": digest_demand_operation(operation, algorithm=ALGORITHM),
             "subject": operation["actor"],
             "requesting_principal": operation["subject"],
-            "zone": profile["zone"],
+            "zone": zone,
             "checked_at": evaluated_at,
             "expires_at": ends,
             "request_binding": self._profile.binding(asked),
@@ -584,7 +592,7 @@ class _Source:
             "recovery_boundary": first["recovery_boundary"],
             "mapping_digest": profile["mapping_digest"],
             "requested_magnitudes": asked.sizes,
-            "existing_ceilings": self._profile.limits(asked),
+            "existing_ceilings": self._profile.limits(asked, found),
             "consumption_epoch": state["epoch"],
             "state_revision": state["revision"],
             "state_registry": profile["state_registry"],
@@ -592,9 +600,9 @@ class _Source:
             "key_registry_anchor": digest(self._keys),
             "signing_keys_digest": digest(self._keys),
             "heads": heads,
-            # Nothing in this zone can restrict an action for a while yet.
-            "restriction_history": [],
-            "existing_supervision": self._least,
+            # What is lifted has nothing to say any more.
+            "restriction_history": history,
+            "existing_supervision": level_with(found.restrictions, self._least),
             "assessment": {
                 "profile_digest": profile["assessment_profile_digest"],
                 "basis_anchor": digest(state),
@@ -613,10 +621,10 @@ class _Source:
                 "epoch": state["epoch"],
                 "revision": state["revision"],
                 "counter_heads_digest": digest(counters),
-                "restriction_history_digest": digest([]),
+                "restriction_history_digest": digest(history),
             },
         }
         return AuthenticatedSoftwareContext(
             *(canonical_json(described), keys, tuple(observations), ()),
-            canonical_json(state),
+            canonical_json({"state": state, "restrictions": found.restrictions}),
         )

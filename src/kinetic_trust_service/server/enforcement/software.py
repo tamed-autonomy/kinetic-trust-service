@@ -13,8 +13,9 @@ from kinetic_trust_library.v3.software_readiness import (
 )
 
 from ..common.decision import VALID
-from ..common.execution import LASTS, NO_LEVEL, WISH, Asked, Found
+from ..common.execution import LASTS, WISH, Asked, Found
 from ..common.proof_check import EXECUTION
+from ..common.restricted import NO_LEVEL, level_with, limits_with
 from ..common.rules import ALGORITHM, digest, size_of
 from ..common.supervisors import is_stricter
 
@@ -56,6 +57,7 @@ class Moment:
         self._least = wish["least"]
         self._keys = facts["keys"][EXECUTION]
         said = facts["execution"]
+        self._restrictions = said["restrictions"]
         self._signed = said["decision"]
         self._found = facts["readiness"] and Found(
             at=facts["evidence"]["taken_at"] // 1000,
@@ -64,6 +66,7 @@ class Moment:
             attestation=facts["readiness"]["attestation"],
             there=wish["there"],
             state=said["state"],
+            restrictions=self._restrictions,
             active=not facts["proof"]["revoked"],
         )
         # When the decision ends, once it has turned out to be right.
@@ -71,10 +74,21 @@ class Moment:
 
     @property
     def level(self):
-        """Return the supervision that the Oracle's decision asks for. If that stops
-        everything, or if there is none, nobody can be asked, and it says so later."""
+        """Return the supervision that the Oracle's decision and the operator ask for. If
+        one of them stops everything, nobody can be asked. That is looked at later."""
         level = self._signed and self._signed["result"]["supervision"]
-        return "stable" if level in (None, NO_LEVEL) else level
+        least = "stable" if level in (None, NO_LEVEL) else level
+        level = level_with(self._restrictions, least)
+        return least if level == NO_LEVEL else level
+
+    @property
+    def is_stopped(self):
+        """Say whether the operator has stopped this, whoever could agree."""
+        return level_with(self._restrictions, "stable") == NO_LEVEL
+
+    def limits(self, granted):
+        """Return the largest sizes that count now, of those ``granted`` by the rules."""
+        return limits_with(self._restrictions, granted)
 
     def needs_more(self, level):
         """Say whether the Oracle has to decide again, for a stricter ``level``. If it stops

@@ -46,7 +46,7 @@ from kinetic_trust_service.server.sense import Sensor
 from .oracle import OTHER, registration
 from .test_agent import WRITE
 from .test_enforcement_program import ActingCase
-from .test_oracle import BREACHES
+from .test_oracle import BREACHES, RESTRICTIONS
 from .test_oracle_issuing import STOP
 from .test_restored import RestoredCase
 from .zone import AGENT, PASSPHRASE, Zone, another_port
@@ -84,7 +84,7 @@ class Tables(unittest.TestCase):
                 "outbox",
             ),
             *("party_keys", "reconciled", "repairs", "seen_tier", "silent_feeds"),
-            *("soul_answers", "statements"),
+            *("restrictions", "soul_answers", "statements"),
             # Whoever has the data of a restored program has its gap as well.
             "restored",
         }
@@ -430,6 +430,29 @@ class TakingOver(PairCase):
         await self.do("POST", "/v1/breaches", breach, status=201)
         reply = await self.ask("POST", "/v1/trust-proofs", self.wish(), kind="agent")
         self.assertEqual(reply.status_code, 403, reply.text)
+
+    async def test_what_is_stopped_stays_stopped(self):
+        await self.begin()
+        for body in (
+            self.restriction(effectBytes=900),
+            self.restriction("silent_veto"),
+        ):
+            await self.do("POST", RESTRICTIONS, body, status=201)
+        lifted = {"number": 1, "reason": "It has been moved"}
+        await self.do("POST", f"{RESTRICTIONS}/lift", lifted)
+        await self.lose(ONE)
+        (found,) = (await self.do("GET", RESTRICTIONS))["restrictions"]
+        self.assertEqual((found["number"], found["supervision"]), (2, "silent_veto"))
+        reply = await self.act(await self.issue())
+        self.assertEqual(reply.status_code, 403, reply.text)
+        self.assertIn("operator has stopped", reply.text)
+        await self.do("POST", f"{RESTRICTIONS}/lift", {**lifted, "number": 2})
+        reply = await self.act(await self.issue(), "request-2")
+        self.assertEqual(reply.status_code, 200, reply.text)
+        # No number is used twice, whoever gives them.
+        body = self.restriction(effectBytes=900)
+        found = await self.do("POST", RESTRICTIONS, body, status=201)
+        self.assertEqual(found["number"], 3)
 
     async def test_it_comes_back_and_follows(self):
         await self.begin()

@@ -69,7 +69,8 @@ _UNSUPERVISED = _Kind(
     403,
     "POLICY_VIOLATION",
     "This action needs supervision that nobody provides here",
-    "Request an action with less risk, or wait until trust recovers.",
+    "Request an action with less risk, or wait until trust recovers. If the operator "
+    "asks for this supervision, only the operator can change that.",
 )
 _ALONE = _Kind(
     403,
@@ -109,6 +110,19 @@ _POLICY = _Kind(
     "POLICY_VIOLATION",
     "The action does not meet this zone's requirements",
     "Check the request and its evidence, then request a new evaluation.",
+)
+_STOPPED = _Kind(
+    403,
+    "POLICY_VIOLATION",
+    "The operator has stopped this action",
+    "Ask the operator when it can be done again, and send it with a new request ID then.",
+)
+_TOO_LARGE = _Kind(
+    403,
+    "POLICY_VIOLATION",
+    "This action is larger than it may be now",
+    "Send less, with a new request ID. The zone's declaration has the largest sizes, and "
+    "the operator can have set smaller ones.",
 )
 # KTP's software profile has KINETIC_CAPACITY_EXCEEDED for it.
 _BUSY = _Kind(
@@ -166,6 +180,8 @@ _KINDS = {
     "SOFTWARE_CURRENT_BINDING_INVALID": _UNAVAILABLE,
     "SOFTWARE_RESTRICTED": _ALONE,
     "KINETIC_CAPACITY_EXCEEDED": _BUSY,
+    "STOPPED_BY_OPERATOR": _STOPPED,
+    "CONSTRAINTS_EXCEEDED": _TOO_LARGE,
     "HIBERNATION_UNAVAILABLE": _UNAVAILABLE,
 }
 

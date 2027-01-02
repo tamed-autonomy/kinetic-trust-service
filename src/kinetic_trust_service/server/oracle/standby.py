@@ -29,7 +29,10 @@ OWN = frozenset(
     }
 )
 # An Oracle with a row in one of these is not new.
-_DATA = ("agents", "former_agents", "breaches", "attestations", "soul_answers")
+_DATA = (
+    *("agents", "former_agents", "breaches", "attestations", "soul_answers"),
+    "restrictions",
+)
 
 _PAGE = "/v1/standby"
 _CHARGE = "/v1/charge"

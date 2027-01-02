@@ -516,6 +516,45 @@ class Trust(ForgingCase):
             self.assertSignatures(0, problem="did not permit")
 
 
+class Restricted(ForgingCase):
+    def test_what_the_operator_had_restricted(self):
+        """Here the record itself says that the action was not permitted."""
+        self.begin()
+        size = self.decisions()[-1]["content"]["execution"]["sizes"]["effectBytes"]
+        for more, problem in (
+            ({"limits": {"effectBytes": size}}, None),
+            ({"limits": {"effectBytes": size - 1}}, "did not permit"),
+            ({"supervision": "assisted"}, "did not permit"),
+            ({"supervision": "silent_veto"}, "did not permit"),
+        ):
+            one = {"number": 1, "supervision": None, "limits": {}, "set_at": 0, **more}
+            with self.subTest(**more):
+                self.instead(
+                    lambda c, one=one: c["execution"]["restrictions"].append(one)
+                )
+                self.assertSignatures(int(problem is None), problem=problem)
+
+    def test_what_is_no_restriction(self):
+        """None of these would change what the action may be."""
+        self.begin()
+        one = {"number": 1, "supervision": None, "limits": {}, "set_at": 0}
+        for wrong in (
+            {"number": 1},
+            {},
+            [{"number": 1}],
+            [{**one, "more": 1}],
+            [{**one, "number": 0}],
+            [{**one, "limits": {"more": 1}}],
+            [one, one],
+        ):
+            with self.subTest(wrong):
+                self.instead(
+                    lambda c, wrong=wrong: c["execution"].update(restrictions=wrong)
+                )
+                with self.assertLogs("kinetic_trust_service.server", "ERROR"):
+                    self.assertSignatures(0, problem="cannot be checked")
+
+
 class Keys(ForgingCase):
     """What a record about a key can change."""
 

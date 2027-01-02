@@ -22,6 +22,7 @@ from ..common.records import new_name, new_record, read_time, write_time
 from ..common.refusal import Refusal
 from ..common.reply import refusal_reply
 from ..common.reservations import RESERVATION_TABLES
+from ..common.restricted import check_restrictions
 from ..common.rules import ALGORITHM
 from ..common.sources import Evidence, digest_of
 from ..common.turns import Turns
@@ -359,6 +360,7 @@ class Gate:
         try:
             state = facts["execution"]["state"]
             check_state(state, "state")
+            check_restrictions(facts["execution"]["restrictions"], "restrictions")
         except Exception as error:
             return case.fail(error)
         if self._reached.take(db, asked.reached, state):
@@ -367,13 +369,15 @@ class Gate:
 
     def _evaluate(self, db, case, facts, reading):
         """Let Library decide, unless somebody has to answer first. The name of the
-        request is not used up as long as that is so."""
+        request is not used up as long as that is so, and as long as it helps."""
         attempt = case.attempt
         case.question = found = self._questions.find(
             db, attempt.request_id, agent=attempt.agent
         )
-        if found is not None and self._questions.waits_for(
-            found, case.operation, case.bond
+        if (
+            found is not None
+            and self._questions.waits_for(found, case.operation, case.bond)
+            and not case.is_overtaken(facts["execution"]["restrictions"])
         ):
             return case.refuse("SUPERVISION_PENDING")
         return case.decide(db, facts, now=reading.time, clock_healthy=reading.healthy)
