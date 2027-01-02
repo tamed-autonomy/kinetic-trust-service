@@ -22,9 +22,12 @@ from kinetic_trust_service.server.common.certificates import (
     Revocations,
     read_authority,
 )
+from kinetic_trust_service.server.common import declaration
 from kinetic_trust_service.server.common.declaration import (
     load_declaration,
+    open_operator_key,
     read_operator_key,
+    sign_declaration,
 )
 from kinetic_trust_service.server.common.files import write_private
 from kinetic_trust_service.server.common.sealed import seal
@@ -34,7 +37,7 @@ from .test_program import ProgramCase, SecondPlaceCase, SigningCase
 from .test_recorder import RecorderCase
 from kinetic_trust_service.server.common.versions import SOFTWARE
 
-from .zone import AGENT, PASSPHRASE, SECRET, ZONE, zone_rules
+from .zone import AGENT, PASSPHRASE, REPORT, SECRET, ZONE, zone_rules
 
 
 @contextmanager
@@ -316,6 +319,52 @@ class Admin(Commands, unittest.TestCase):
             self.do(*words, answers=(PASSPHRASE,))
             again = json.loads(self.do("declaration", "draft", self.zone, answers=()))
             self.assertEqual(again["rules"], new["rules"])
+
+    def test_rules_that_this_software_does_not_know_any_more(self):
+        """Somebody signed them with an older one, and has to get on from there."""
+        body = self.declared_zone()
+        limits = body["rules"]["actions"][REPORT]["limits"]
+        old = {**body, "rules": zone_rules()}
+        old["rules"]["actions"][REPORT]["limits"] = {"max_bytes": 1000}
+        place = self.zone / "declaration.json"
+        with patch.object(declaration, "check_declaration"):
+            key = open_operator_key(self.zone, PASSPHRASE)
+            place.write_bytes(sign_declaration(old, key))
+        new = json.loads(self.do("declaration", "draft", self.zone, answers=()))
+        self.assertEqual(new, {**old, "version": 2})
+        draft = self.home / "draft.json"
+        words = ("declaration", "sign", self.zone, draft)
+        draft.write_text(json.dumps(new))
+        self.refused("affectedObjects is missing", *words, answers=(PASSPHRASE,))
+        new["rules"]["actions"][REPORT]["limits"] = limits
+        # Everything else still counts.
+        draft.write_text(json.dumps(new))
+        self.refused("rules: version 1 had", *words, answers=(PASSPHRASE,))
+        new["rules"]["version"] = 2
+        draft.write_text(json.dumps({**new, "version": 1}))
+        self.refused("higher than 1", *words, answers=(PASSPHRASE,))
+        self.refused(
+            f"{place}: rules.actions.{REPORT}.limits: affectedObjects is missing",
+            *("key", "list", self.zone, "--as", self.home, "oracle"),
+            answers=(),
+        )
+        draft.write_text(json.dumps(new))
+        self.do(*words, answers=(PASSPHRASE,))
+        again = json.loads(self.do("declaration", "draft", self.zone, answers=()))
+        self.assertEqual(again, {**new, "version": 3})
+
+    def test_a_declaration_that_the_operator_did_not_sign(self):
+        """Nobody goes on from that."""
+        body = self.declared_zone()
+        place = self.zone / "declaration.json"
+        file = json.loads(place.read_bytes())
+        file["declaration"]["version"] = 7
+        place.write_text(json.dumps(file))
+        self.refused("did not sign", "declaration", "draft", self.zone, answers=())
+        draft = self.home / "draft.json"
+        draft.write_text(json.dumps({**body, "version": 8}))
+        words = ("declaration", "sign", self.zone, draft)
+        self.refused(f"{place}: the operator", *words, answers=(PASSPHRASE,))
 
     def declared_zone(self):
         """Make a zone with a signed declaration."""

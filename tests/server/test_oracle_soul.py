@@ -133,7 +133,9 @@ class Answering(KnowledgeCase):
             (f"actions/{REPORT}/class", "Write (modify)"),
             (f"actions/{REPORT}/affected_outside", []),
             (f"actions/{REPORT}/demand", 19),
-            (f"actions/{REPORT}/limits", {"max_bytes": 1_000_000}),
+            (f"actions/{REPORT}/limits/effectBytes", 1_000_000),
+            (f"actions/{REPORT}/limits/affectedObjects", 2),
+            (f"actions/{REPORT}/limits/fanoutTargets", 2),
         ):
             with self.subTest(path=path):
                 self.open()

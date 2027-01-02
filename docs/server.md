@@ -97,9 +97,13 @@ that it is independent.
 **Actions.** An action is one method, one path and one content, and nothing else is
 the same action. The method is `PATCH`, `POST` or `PUT`. The paths `/v1/…` and
 `/.well-known/…` belong to the programs. `class` and `demand` say how risky it is, and
-`limits.max_bytes` how large the content of a request can be. What counts is its
+`limits.effectBytes` how large the content of a request can be. What counts is its
 canonical JSON, without the spaces around it. A line feed counts two there, and a letter
-beyond ASCII two to four.
+beyond ASCII two to four. The store also keeps who sent it, when, and under which name.
+These notes belong to this package, and do not count. The other two limits say how many
+objects an action can change, and how many receivers it can reach. KTP wants all three.
+An action here writes one report into one store, so write 1 for both. A higher number
+permits nothing more.
 
 **Free text.** One content means that every other text is another action with another
 readiness test. With `parameter_range`, an action takes any content inside of the
@@ -125,7 +129,7 @@ may write:
 - Three characters with a hyphen in the middle are a first and a last one, with all
   between them. So `" -."` is not a space, a hyphen and a dot, but everything from the
   space to the dot, `$` and `&` too.
-- `limits.max_bytes` has to be large enough. The draft allows 1000, and 500 line feeds
+- `limits.effectBytes` has to be large enough. The draft allows 1000, and 500 line feeds
   need 1011 here.
 - **One readiness test, one answer of each framework and one `demand` hold for all of
   it.** So they have to be right for the worst text that these characters allow. Nothing
@@ -140,7 +144,8 @@ reading of the RFC.
 
 **When a readiness test has to be repeated.** It counts for one version of the rules.
 So every change of the rules ends it, and so does new software. After an upgrade
-`draft` prints the new versions, and you sign again. Two builds with the same version
+`draft` prints the new versions, and you sign again. If the new software needs to know
+more than the old one, `sign` names what is missing. Two builds with the same version
 number look alike, so give your own builds their own numbers. Changes outside `rules`,
 such as another port, do not end a test.
 
@@ -1933,7 +1938,8 @@ It decides one request after the other, and takes 200 in 10 seconds from one age
 3. The present: it asks the Oracle for [facts](#facts-for-the-enforcement-point), and
    Library decides with them. Sovereignty comes first. After that, everything that
    the proof said has to hold again, with the readings of now.
-4. The limits: the content is not larger than permitted.
+4. The limits: none of the three sizes is larger than permitted. Nobody has to agree to
+   an action that is too large.
 5. The last moment: the clock, the end of the proof and the certificate of the agent
    are looked at again, right before the action is done.
 

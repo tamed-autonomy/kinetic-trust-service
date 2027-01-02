@@ -21,7 +21,7 @@ from .certificates import component_id
 from .forms import DeclarationRefused
 from .people import read_people
 from .roots import Attestations
-from .rules import ALGORITHM, LEVEL, digest, read_rules
+from .rules import ALGORITHM, LEVEL, SIZES, digest, read_rules
 from .sources import Action, Policy, Pressure, Sources, digest_of, sensor_configuration
 
 __all__ = ["ZoneRules"]
@@ -326,7 +326,10 @@ class ZoneRules:
                 "sources": {
                     name: f"urn:ktp:source:{self.zone}:{name}" for name in sources
                 },
-                "magnitudes": {"max_bytes": {"unit": "bytes", "direction": "maximum"}},
+                "magnitudes": {
+                    name: {"unit": unit, "direction": "maximum"}
+                    for name, unit in SIZES.items()
+                },
                 "thresholds": {
                     "veto": margins["veto"],
                     "assisted_floor": margins["assisted"],
