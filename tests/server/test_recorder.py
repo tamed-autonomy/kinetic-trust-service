@@ -53,6 +53,13 @@ class RecorderCase(ProgramCase):
         self.addCleanup(self.recorder.program.close)
         self.stopping = await self.start(self.recorder.program, self.recorder.routes)
 
+    @staticmethod
+    def not_announced():
+        """Nothing can say meanwhile that the program has started, also not what has
+        just begun to do so."""
+        never = property(lambda recorder: False, lambda recorder, value: None)
+        return patch.object(Recorder, "_announced", never, create=True)
+
     async def end(self):
         stop, task = self.stopping
         stop.set()
@@ -240,8 +247,9 @@ class Storing(RecorderCase):
         """So the chain shows which records belong to which start."""
         await self.begin()
         self.recorder.program.jobs.remove(self.recorder._announce)
+        with self.not_announced():
+            self.assertRefused(await self.post(), 503, "UNAVAILABLE")
         self.recorder._announced = False
-        self.assertRefused(await self.post(), 503, "UNAVAILABLE")
         self.recorder._announce()
         self.assertEqual((await self.post()).json()["chain_position"], 2)
         (first, _) = (await self.find()).json()["records"]
@@ -429,6 +437,7 @@ class Reading(RecorderCase):
                 "signatures_valid": None,
                 "signatures_checked": 0,
                 "signatures_unchecked": 0,
+                "first_unchecked": None,
                 "decisions_unsigned": 0,
                 "anchors_verified": 0,
                 "problem": None,
@@ -559,7 +568,8 @@ class Reading(RecorderCase):
         # The recorder still works.
         self.assertEqual((await self.post()).status_code, 202)
 
-    async def test_a_signature_without_its_key_shows_nothing(self):
+    async def test_a_signature_with_the_name_of_no_key_is_wrong(self):
+        """Or any text would count as one whose key is not here any more."""
         await self.begin()
         segments = (
             {"alg": "ES256", "kid": "a", "typ": "ktp-decision-geometry-v1"},
@@ -578,25 +588,29 @@ class Reading(RecorderCase):
                 found[name]
                 for name in ("verified", "chain_unbroken", "signatures_valid")
             ],
-            [False, True, None],
+            [False, True, False],
         )
-        self.assertEqual(
-            [found[f"signatures_{name}"] for name in ("checked", "unchecked")], [0, 1]
-        )
+        self.assertRegex(found["problem"], "DG_CARRIER_KEY")
 
     async def test_every_signature_has_to_be_checked(self):
         await self.begin()
         first = (await self.post()).json()["record_id"]
-        for checked, unchecked, valid in ((2, 0, True), (2, 1, None), (0, 0, None)):
+        for checked, unchecked, valid in (
+            *((2, 0, True), (2, 1, None)),
+            *((0, 1, None), (0, 0, None)),
+        ):
             with self.subTest(checked=checked, unchecked=unchecked):
-                report = Report(
-                    3, None, 0, SignatureReport(checked, unchecked, 0, None)
-                )
+                first_unchecked = first if unchecked else None
+                signed = SignatureReport(checked, unchecked, 0, None, first_unchecked)
+                report = Report(3, None, 0, signed)
                 more = {"return_value": report}
                 with patch.object(self.recorder.chain, "verify", **more):
                     found = (await self.check(first, first)).json()
                 self.assertIs(found["signatures_valid"], valid)
                 self.assertIs(found["verified"], not unchecked)
+                self.assertEqual(found["signatures_checked"], checked)
+                self.assertEqual(found["signatures_unchecked"], unchecked)
+                self.assertEqual(found["first_unchecked"], first_unchecked)
 
     async def test_a_broken_chain_stops_the_recorder(self):
         """KTP-AUDIT: preserve the evidence, and do not try to fix the chain."""
@@ -690,6 +704,7 @@ class Keeping(RecorderCase):
                 "signatures_valid": None,
                 "signatures_checked": 0,
                 "signatures_unchecked": 0,
+                "first_unchecked": None,
                 "decisions_unsigned": 1,
                 "anchors_verified": 0,
                 "problem": None,
@@ -807,8 +822,7 @@ class Keeping(RecorderCase):
 
     async def test_every_change_waits_until_all_is_well(self):
         await self.begin()
-        self.recorder.program.jobs.remove(self.recorder._announce)
-        with patch.object(self.recorder, "_announced", False):
+        with self.not_announced():
             for path, body in (
                 (HOLDS, self.hold()),
                 (HOLDS + "/end", {"hold_id": "x", "reason": "x"}),

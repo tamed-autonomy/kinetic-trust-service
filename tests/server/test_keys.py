@@ -25,7 +25,11 @@ from kinetic_trust_service.server.common.keys import (
     is_es256,
     sign_es256,
 )
-from kinetic_trust_service.server.common.records import check_record, write_time
+from kinetic_trust_service.server.common.records import (
+    check_record,
+    read_time,
+    write_time,
+)
 from kinetic_trust_service.server.common.sealed import SealRefused
 from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.v3.clock import ClockReading
@@ -278,6 +282,37 @@ class OneSignature(unittest.TestCase):
         self.assertFalse(is_es256(key.public_key(), shorter, message))
 
 
+class Waiting(KeysCase):
+    """Another change can take a while. Meanwhile the former key goes on signing."""
+
+    def setUp(self):
+        super().setUp()
+        write = self.store.write
+
+        @contextmanager
+        def after_a_while(**more):
+            with write(**more) as db:
+                self.clock.time += 5
+                yield db
+
+        self.enterContext(patch.object(self.store, "write", after_a_while))
+
+    def assertEnds(self, event):
+        (at,) = (r["timestamp"] for r in self.records if r["content"]["event"] == event)
+        self.assertEqual(read_time(at) // 1000, NOW + 5)
+
+    def test_a_planned_rotation(self):
+        self.keys.rotate("trust-proof", by="operator")
+        self.assertEnds("key_retired")
+        self.assertEqual(self.keys.current("trust-proof").not_before, NOW + 5)
+
+    def test_a_revocation(self):
+        kid = self.keys.current("trust-proof").kid
+        self.keys.revoke(kid, "key_compromise", by="operator")
+        self.assertEnds("key_revoked")
+        self.assertEqual(self.keys.listed("trust-proof")[kid].revoked_at, NOW + 5)
+
+
 class Rotating(KeysCase):
     def test_the_new_key_signs_at_once_and_the_old_one_stays_valid(self):
         old = self.assertSigns(self.keys)
@@ -425,6 +460,20 @@ class Revoking(KeysCase):
         new = self.assertSigns(self.keys)
         self.keys.revoke(old, "key_compromise", by="operator")
         self.assertEqual(self.assertSigns(self.keys), new)
+
+    def test_a_key_is_revoked_at_a_time_that_has_surely_come(self):
+        """What it has signed before stays right, whatever the clock says now."""
+        for wrong in (-9999, 9999):
+            with self.subTest(wrong=wrong):
+                kid = self.assertSigns(self.keys)
+                self.clock._time, self.clock.healthy = NOW + wrong, False
+                self.keys.revoke(kid, "key_compromise", by="operator")
+                self.assertEqual(self.keys.listed("trust-proof")[kid].revoked_at, NOW)
+                self.assertEqual(
+                    self.records[-1]["timestamp"], "2027-01-15T08:00:00.000Z"
+                )
+                self.clock._time, self.clock.healthy = NOW, True
+                self.keys.make_missing()
 
     def test_a_revoked_key_is_never_forgotten(self):
         """Its proofs must fail as revoked, not as unknown."""

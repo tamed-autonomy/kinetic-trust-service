@@ -52,7 +52,8 @@ KIND = "ktp-software-substrate-decision-v1"
 WISH = "parameters_digest", "session_digest", "sizes", "least", "there"
 # The level at which nobody can agree any more.
 NO_LEVEL = "silent_veto"
-# A decision counts in the second in which it was made, and in the next one.
+# A decision counts in the second in which it was made, and in the next one. The Flight
+# Recorder calls a longer one wrong, also years later. So this never gets smaller.
 LASTS = 2
 
 _LARGEST = 2**53 - 1
