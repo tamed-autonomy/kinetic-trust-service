@@ -248,6 +248,11 @@ class Checked(unittest.TestCase):
             (f"{sensor}/feeds/0/sensor", "sensor:zone:test:monitor"),
             (f"{sensor}/feeds/0/interval_ms", 99),
             (f"{sensor}/feeds/0/interval_ms", 0),
+            (
+                f"sensors/{STORE}/feeds/0/interval_ms",
+                999,
+                "rules.sensors.*feeds: the load .* once per second",
+            ),
             (f"{sensor}/feeds/0/other", 1),
             (f"{sensor}/feeds/0/independence", "group"),
             (

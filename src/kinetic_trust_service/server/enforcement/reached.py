@@ -15,11 +15,13 @@ __all__ = ["REACHED_TABLES", "Reached"]
 
 REACHED_TABLES = (
     # ``run`` is the newest one of this Oracle, and ``revision`` its highest number.
+    # ``stops`` only counts.
     """CREATE TABLE reached (
         oracle TEXT PRIMARY KEY,
         run TEXT NOT NULL,
         revision INTEGER NOT NULL,
-        lost INTEGER NOT NULL
+        lost INTEGER NOT NULL,
+        stops INTEGER NOT NULL DEFAULT 0
     ) WITHOUT ROWID""",
 )
 # No database gets so far.
@@ -85,6 +87,14 @@ class Reached:
         self._note(db, name, known, heard)
         return known.run if has is None else None
 
+    def stop(self, db, name, heard):
+        """``hear`` the same from a stop. This is a change each time, so the disk gets
+        it. Otherwise one about nothing would be faster than all others, and the Oracle
+        measures them with that."""
+        asks = self.hear(db, name, heard)
+        db.execute("UPDATE reached SET stops = stops + 1 WHERE oracle = ?", (name,))
+        return asks
+
     def take(self, db, asked, heard):
         """Say whether an answer can count. ``asked`` is what ``known`` returned before
         the question."""
@@ -103,18 +113,18 @@ class Reached:
             return False
         return bool(has) and not self._states[name].lost
 
-    def forget(self, name):
-        """Take this Oracle as it is. Only the operator can say that."""
-        former = self._states.get(name)
-        try:
-            with self._store.write() as db:
-                db.execute("DELETE FROM reached WHERE oracle = ?", (name,))
-                # Before the next message can store it again.
-                self._states.pop(name, None)
-        except BaseException:
+    def forget(self, db, name):
+        """Take this Oracle as it is. Only the operator can say that. Return what has to
+        be called if the transaction fails."""
+        db.execute("DELETE FROM reached WHERE oracle = ?", (name,))
+        # Before the next message can store it again.
+        former = self._states.pop(name, None)
+
+        def remember():
             if former is not None:
-                self._states.setdefault(name, former)
-            raise
+                self._states[name] = former
+
+        return remember
 
     def _note(self, db, name, state, heard):
         # If the transaction fails, this program has heard it all the same, and stores it

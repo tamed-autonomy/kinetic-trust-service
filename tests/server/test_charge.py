@@ -4,6 +4,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -47,7 +48,7 @@ class ChargeCase(unittest.TestCase):
             put=self.put,
             now=lambda: 1_800_000_000_000,
             stop=self.stop,
-            accept=self.accepted.append,
+            accept=self.accept,
             steady=lambda: self.steady,
         )
         return self.charge
@@ -58,6 +59,11 @@ class ChargeCase(unittest.TestCase):
 
     def stop(self):
         self.stops += 1
+
+    def accept(self, db, name):
+        self.assertTrue(db.in_transaction)
+        self.accepted.append(name)
+        return lambda: self.accepted.remove(name)
 
     def records(self):
         with self.store.read() as db:
@@ -457,9 +463,22 @@ class Giving(ChargeCase):
 
     def test_nothing_is_accepted_if_that_is_not_stored(self):
         self.ask(ONE, "alone")
-        with patch.object(self.charge, "_put", side_effect=sqlite3.OperationalError):
-            with self.assertRaises(sqlite3.OperationalError):
-                self.give(loses=True)
+        real, accepted = self.store.write, []
+
+        @contextmanager
+        def write(**more):
+            """The disk is full, as it turns out at the end."""
+            with real(**more) as db:
+                yield db
+                accepted.extend(self.accepted)
+                raise sqlite3.OperationalError
+
+        with (
+            patch.object(self.store, "write", write),
+            self.assertRaises(sqlite3.OperationalError),
+        ):
+            self.give(loses=True)
+        self.assertEqual(accepted, [TWO])
         self.assertEqual(self.charge.leader(), ONE)
         self.assertEqual(self.accepted, [])
 
@@ -654,18 +673,22 @@ class Losing(ChargeCase):
             self.report("b", 1, TWO)
         self.report("b", 1, TWO, former=[["a", 10]])
 
-    def test_the_rest_of_the_past_ends_all_the_same(self):
-        """What is remembered of this Oracle can be stored in a place that is full."""
+    def test_nothing_ends_if_the_rest_cannot_be_forgotten(self):
+        """Otherwise this one would be in charge, and nothing that it says would count."""
         for _ in range(2):
             self.assertRefused("a", 9)
         self.assertRegex(self.charge.problem(), "lost changes")
         self.steady += 50
+        before = self.records()
         full = sqlite3.OperationalError("database or disk is full")
         with (
             patch.object(self.charge, "_accept", side_effect=full),
             self.assertRaises(sqlite3.OperationalError),
         ):
             self.charge.give("oracle-1", "why", loses=True, by=OPERATOR)
+        self.assertRegex(self.charge.problem(), "lost changes")
+        self.assertEqual(self.records(), before)
+        self.charge.give("oracle-1", "why", loses=True, by=OPERATOR)
         self.assertIsNone(self.charge.problem())
         self.assertEqual(self.charge.shown()["silent_seconds"], 0)
 

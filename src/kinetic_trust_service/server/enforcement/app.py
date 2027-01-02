@@ -132,7 +132,7 @@ class Enforcer:
             put=program.outbox.put,
             now=program.clock.milliseconds,
             stop=lambda: self.gate.count_stop(),
-            accept=lambda name: self.reached.forget(name),
+            accept=lambda db, name: self.reached.forget(db, name),
         )
         self.oracle = _Oracles(self.charge, links)
         self.reached = Reached(

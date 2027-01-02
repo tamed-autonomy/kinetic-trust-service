@@ -96,8 +96,12 @@ def check_state(state, where):
 
 def is_recent(at, moment, longest):
     """Say whether what somebody has observed at ``moment``, in milliseconds, counts for
-    as long as a decision of the second ``at``. ``longest`` is for how many seconds."""
-    return at + LASTS - 1 < _seconds(moment) + longest
+    as long as a decision of the second ``at``. ``longest`` is for how many seconds.
+
+    Nobody has observed what is still to come. A clock was wrong then.
+    """
+    second = _seconds(moment)
+    return second <= at and at + LASTS - 1 < second + longest
 
 
 @dataclass(frozen=True)
@@ -200,10 +204,10 @@ class SoftwareProfile:
 
     @staticmethod
     def _longest(feed):
-        """Return how old a reading may be, in whole seconds. Its own second is not
-        over when it is made, and it has to count in the next one too."""
+        """Return how old a reading may be, in whole seconds. After that, the feed is
+        silent, and another one can say that it got worse."""
         patience = effective_stale_threshold({"refresh_interval_ms": feed.interval_ms})
-        return -(-patience // 1000) + LASTS
+        return patience // 1000
 
     def _profile(self, kind, **members):
         name = f"urn:ktp:profile:{self._rules.zone}:{kind}"
@@ -328,7 +332,7 @@ class SoftwareProfile:
 
     def _stress(self, load):
         """Return the stress of a reading, rounded against the agent, or None."""
-        return None if load is None else _up(_exact(self._signal.stress(load)))
+        return None if load is None else _up(self._signal.stress(load, number=_exact))
 
     def _stop(self, found):
         """Return the last stop if it says something, or None."""

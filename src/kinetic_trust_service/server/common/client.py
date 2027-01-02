@@ -202,6 +202,8 @@ class Client:
 
     def _meet(self, line, certificate):
         """Refuse a server that is not the expected one."""
+        # ``close`` cannot end a connection that is not there yet.
+        self._check_open()
         try:
             found = read_caller(certificate, self._zone)
         except CertificateRefused as error:
@@ -210,6 +212,10 @@ class Client:
             raise CallFailed(f"{self.server}: another program answers, {found.ktp_id}")
         self._check(found)
         line.server = found
+
+    def _check_open(self):
+        if self._closed:
+            raise NotReached(f"{self.server}: this client is closed")
 
     def _check(self, server):
         now = self._now()
@@ -264,8 +270,7 @@ class Client:
 
     def _choose(self):
         """Return the connection for the next call."""
-        if self._closed:
-            raise NotReached(f"{self.server}: this client is closed")
+        self._check_open()
         if self._line is not None and self._line.server is not None:
             try:
                 self._check(self._line.server)

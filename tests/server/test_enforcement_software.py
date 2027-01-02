@@ -446,6 +446,25 @@ class SetBack(SoftwareCase):
         self.gate._count_stop(OTHER, self.owner, newer)
         self.denied("ORACLE_SET_BACK", *SILENT)
 
+    def test_a_stop_is_on_the_disk(self):
+        """Otherwise an old copy of the Oracle could get through after a loss of power.
+        One about nothing takes as long, because it is there to measure the others."""
+        waits, write = [], self.pep_store.write
+
+        def note(*, wait=True, **more):
+            waits.append(wait)
+            return write(wait=wait, **more)
+
+        with patch.object(self.pep_store, "write", note):
+            for _ in range(2):
+                with self.pep_store.read() as db:
+                    before = db.execute("SELECT * FROM reached").fetchall()
+                self.count_stop()
+                with self.pep_store.read() as db:
+                    after = db.execute("SELECT * FROM reached").fetchall()
+                self.assertNotEqual(before, after)
+        self.assertEqual(waits, [True, True])
+
     def test_a_stop_during_the_question(self):
         """Then the answer can have less than the stop, and only the next one counts."""
 

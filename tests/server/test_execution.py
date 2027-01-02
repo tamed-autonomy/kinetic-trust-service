@@ -172,7 +172,7 @@ class SixPieces(SoftwareCase):
         self.assertEqual(
             ages,
             {
-                "resource_pressure": 7,
+                "resource_pressure": 5,
                 "control_latency": 30,
                 "operation_assessment": 86400,
                 "repair_path": 86400,
@@ -197,7 +197,8 @@ class SixPieces(SoftwareCase):
         )
 
     def test_the_load_counts_as_long_as_it_is_fresh_in_the_next_second_too(self):
-        for offset, known in ((-5, True), (-6, False), (-7, False)):
+        """After five seconds, KTP-SENSORS calls it stale."""
+        for offset, known in ((-3, True), (-4, False), (-7, False), (1, False)):
             with self.subTest(offset):
                 six = self.pieces(readings={self.feed: {STORE: reading(0, offset)}})
                 found = six["resource_pressure"]
@@ -219,7 +220,7 @@ class SixPieces(SoftwareCase):
         self.assertEqual(
             self.pieces(readings=readings)["resource_pressure"]["value"], 0.1
         )
-        readings[self.feed] = {STORE: reading(10, -6)}
+        readings[self.feed] = {STORE: reading(10, -4)}
         self.assertEqual(
             self.pieces(readings=readings)["resource_pressure"]["value"], 0.8
         )
@@ -229,6 +230,15 @@ class SixPieces(SoftwareCase):
         self.assertEqual(
             self.pieces(readings=readings)["resource_pressure"]["value"], 0.333334
         )
+
+    def test_a_scale_that_is_too_fine_for_the_usual_numbers(self):
+        calm, rules = 10**15, zone_rules()
+        rules["sensors"][STORE] |= {"calm": calm, "alarm": calm + 1}
+        self.use(rules)
+        # The difference of the two would be 0.75.
+        readings = {self.feed: {STORE: reading(calm + 0.8)}}
+        found = self.pieces(readings=readings)["resource_pressure"]["value"]
+        self.assertEqual(found, 0.8)
 
     def test_nobody_knows_how_long_a_stop_takes(self):
         for stop in (
@@ -493,7 +503,7 @@ class Installed(SoftwareCase):
         """Nothing that this module lets count is too old a second later."""
         found = self.evaluate(
             NOW + 1,
-            readings={self.feed: {STORE: reading(0, -5)}},
+            readings={self.feed: {STORE: reading(0, -3)}},
             stop={"took_ms": 1, "measured_at": ms(-28)},
             there={"assisted": ms(-298), "regulated": ms(-298)},
         )

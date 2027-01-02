@@ -76,6 +76,20 @@ class Counting(KnowledgeCase):
         self.note()
         self.assertEqual(progress.now()["revision"], 3)
 
+    def test_a_change_that_is_none(self):
+        """SQLite writes nothing for a row that stays as it was. Then the disk would hear
+        nothing of what came before."""
+        progress = Progress(self.store)
+        with self.store.write(wait=False) as db:
+            self.put(db, new_record("system_event", at=NOW, content={"event": "x"}))
+        log = self.path.with_name("state.db-wal")
+        before = log.stat().st_size
+        with self.store.write() as db:
+            changed = db.execute("UPDATE runs SET run = run").rowcount
+        self.assertEqual(changed, 1)
+        self.assertEqual(progress.now()["revision"], 2)
+        self.assertGreater(log.stat().st_size, before)
+
     def test_the_first_number_is_on_the_disk(self):
         with self.store.write(wait=False) as db:
             self.put(db, new_record("system_event", at=NOW, content={"event": "x"}))
@@ -366,10 +380,46 @@ class Measured(unittest.IsolatedAsyncioTestCase):
         self.steady += 1
         await self.stops.probe()
         newest = self.stops.last
+        self.assertEqual(newest["took_ms"], 0)
+        # By now, the older one takes too long as well.
+        self.steady += 1
+        self.assertEqual(self.stops.last, newest)
         gate.set()
         self.assertIsNotNone(await older)
         self.assertEqual(self.stops.last, newest)
         self.assertFalse(self.stops._trouble.is_set())
+
+    async def test_one_that_takes_too_long_already(self):
+        """Nobody has to wait for its end to know that."""
+        gate, ask = asyncio.Event(), self.ask
+
+        async def wait(method, path, body, **more):
+            await gate.wait()
+            return await ask(method, path, body, **more)
+
+        await self.stops.probe()
+        before = self.stops.last
+        self.stops._pep.ask = wait
+        began, self.now = self.now + 5000, self.now + 5000
+        sending = asyncio.create_task(self.stops.probe())
+        await asyncio.sleep(0)
+        self.steady += 1
+        self.assertEqual(self.stops.last, before)
+        self.steady += 0.25
+        unknown = {"took_ms": None, "measured_at": began}
+        self.assertEqual(self.stops.last, unknown)
+        self.assertIn("has not confirmed the last stop", self.stops.warnings()[0])
+        gate.set()
+        self.assertTrue(await sending)
+        self.assertEqual(self.stops.last, {"took_ms": 1250, "measured_at": began})
+        # One that the program gives up is no longer on its way.
+        gate.clear()
+        sending = asyncio.create_task(self.stops.probe())
+        await asyncio.sleep(0)
+        sending.cancel()
+        await asyncio.wait({sending})
+        self.steady += 9
+        self.assertEqual(self.stops.last["took_ms"], 1250)
 
 
 class SigningCase(IssuingCase):

@@ -104,8 +104,9 @@ class Charge:
 
     ``put`` stores a record with a change, and ``now`` gives the milliseconds. ``stop``
     lets no action be done with facts from before. It is called in the transaction that
-    makes the change, and actions are done in such a transaction as well. ``accept`` is
-    called after that if the operator takes an Oracle whatever it has lost.
+    makes the change, and actions are done in such a transaction as well. So is
+    ``accept``, if the operator takes an Oracle whatever it has lost. It returns what has
+    to be called if nothing comes of that.
     """
 
     def __init__(
@@ -116,7 +117,7 @@ class Charge:
         put,
         now,
         stop,
-        accept=lambda name: None,
+        accept=lambda db, name: lambda: None,
         steady=steady,
     ):
         self._store = store
@@ -443,26 +444,38 @@ class Charge:
         about = {"history": history, "reached": reached}
         state = _State(self._state.number + 1, name, **about)
         self._keep(
-            *(state, True), event="oracle_in_charge", former=former, why=why, **more
+            *(state, True),
+            accepts=name if more.get("loses") else None,
+            event="oracle_in_charge",
+            former=former,
+            why=why,
+            **more,
         )
         self._heard = self._began = self._steady()
         self._why = self._starts = None
         self._refused, self._behind = 0, False
-        if more.get("loses"):
-            self._accept(name)
 
-    def _keep(self, state, stop=False, **content):
-        """Store it with its record. Only then does anybody hear of it."""
+    def _keep(self, state, stop=False, *, accepts=None, **content):
+        """Store it with its record. Only then does anybody hear of it. ``accepts`` is
+        the Oracle that counts as it is from now on, or None."""
         about = {"number": state.number, "in_charge": state.in_charge}
         content = {"event": content.pop("event"), **about, **content}
         record = new_record("system_event", at=self._now(), content=content)
+        undo = []
 
         def tell(db):
             self._put(db, record)
             if stop:
                 self._stop()
+            if accepts is not None:
+                undo.append(self._accept(db, accepts))
 
-        self._store_state(state, tell)
+        try:
+            self._store_state(state, tell)
+        except BaseException:
+            for each in undo:
+                each()
+            raise
 
     def _store_state(self, state, tell=lambda db: None, *, wait=True):
         with self._store.write(wait=wait) as db:

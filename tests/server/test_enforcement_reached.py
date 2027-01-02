@@ -59,6 +59,16 @@ class Remembering(StoreCase):
         with self.store.write() as db:
             return self.reached.take(db, asked, state(*found))
 
+    def forget(self, name):
+        """Take this Oracle as it is, as in the transaction that gives it the charge."""
+        remember = None
+        try:
+            with self.store.write() as db:
+                remember = self.reached.forget(db, name)
+        except BaseException:
+            remember()
+            raise
+
     def test_a_number_only_grows(self):
         self.assertTrue(self.take("run-1", 1, 5))
         self.assertTrue(self.take("run-1", 1, 5))
@@ -192,10 +202,10 @@ class Remembering(StoreCase):
 
         with patch.object(self.store, "write", write):
             with self.assertRaises(sqlite3.OperationalError):
-                self.reached.forget(ONE)
+                self.forget(ONE)
         self.assertIsNotNone(self.reached.problem())
-        self.reached.forget(ONE)
-        self.reached.forget(TWO)
+        self.forget(ONE)
+        self.forget(TWO)
         self.assertIsNone(self.reached.problem())
         self.start()
         self.assertTrue(self.take("copy-1", 3, 3))
@@ -215,7 +225,7 @@ class Remembering(StoreCase):
                 self.reached.hear(db, ONE, state("copy-1", 3, 4))
 
         with patch.object(self.store, "write", write):
-            self.reached.forget(ONE)
+            self.forget(ONE)
         self.assertIsNone(self.reached.problem())
         self.start()
         self.assertIsNone(self.reached.problem())
@@ -224,7 +234,7 @@ class Remembering(StoreCase):
         """The operator has taken this Oracle as it is meanwhile."""
         self.take("run-1", 1, 5)
         asked = self.reached.known()
-        self.reached.forget(ONE)
+        self.forget(ONE)
         with self.store.write() as db:
             self.assertFalse(self.reached.take(db, asked, state("run-1", 1, 4)))
         self.assertIsNone(self.reached.problem())
@@ -259,14 +269,32 @@ class Remembering(StoreCase):
             self.reached.hear(db, ONE, state("run-1", 1, 4))
             self.assertEqual(db.total_changes, before)
 
+    def test_every_stop_waits_for_the_disk(self):
+        """One about nothing is there to measure the others."""
+        log = self.path.with_name("pep.db-wal")
+        for count in range(3):
+            before = log.stat().st_size
+            with self.store.write() as db:
+                found = self.reached.stop(db, ONE, state("run-1", 1, 5))
+            self.assertIsNone(found)
+            with self.subTest(count):
+                self.assertGreater(log.stat().st_size, before)
+        with self.store.write() as db:
+            self.assertEqual(self.reached.stop(db, ONE, state("run-2", 6, 6)), "run-1")
+
 
 class There(unittest.TestCase):
     """Who could agree to an action, if somebody asked now."""
 
     def setUp(self):
-        self.now = 1_800_000_000_000
+        self.now, self.steady = 1_800_000_000_000, 50.0
         self.supervisors = read_supervisors(supervision(), ZONE)
-        self.presence = Presence(self.supervisors, longest=300, now=lambda: self.now)
+        self.presence = Presence(
+            self.supervisors,
+            longest=300,
+            now=lambda: self.now,
+            steady=lambda: self.steady,
+        )
 
     def see(self, name, kind="supervisor"):
         caller = SimpleNamespace(kind=kind, ktp_id=f"{kind}:{ZONE}:{name}")
@@ -287,6 +315,23 @@ class There(unittest.TestCase):
         self.see("checker-1")
         self.assertEqual(self.presence.there()["assisted"], first + 1000)
         self.assertIsNone(self.presence.there()["regulated"])
+        self.see("approver")
+        self.assertEqual(self.presence.there()["regulated"], self.now)
+
+    def test_a_clock_that_was_wrong_for_a_moment(self):
+        """Somebody would be there for longer, or again after a while."""
+        right = self.now
+        self.now += 100_000
+        self.see("approver")
+        self.assertEqual(self.presence.there()["regulated"], self.now)
+        self.now = right
+        self.assertIsNone(self.presence.there()["regulated"])
+        self.assertIn("approver", " ".join(self.presence.warnings()))
+        self.steady, self.now = self.steady + 299.9, right + 299_900
+        self.assertEqual(self.presence.there()["regulated"], right + 100_000)
+        self.steady += 0.1
+        self.assertIsNone(self.presence.there()["regulated"])
+        self.assertIn("approver", " ".join(self.presence.warnings()))
         self.see("approver")
         self.assertEqual(self.presence.there()["regulated"], self.now)
 

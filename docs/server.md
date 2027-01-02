@@ -124,7 +124,7 @@ says how this zone judges them:
 
 | Member | Content |
 |---|---|
-| `load` | The signal that says how busy the store is. It needs a sensor in `sensors`, and can be one that a Risk Factor uses as well. |
+| `load` | The signal that says how busy the store is. It needs a sensor in `sensors`, and can be one that a Risk Factor uses as well. Its feeds have an `interval_ms` of 1000 at least. |
 | `longest_stop_ms` | How long a stop may take until the enforcement point has confirmed it, in milliseconds. 2000 at most. If it takes longer, nobody can do anything. |
 | `max_age_seconds` | For how many seconds counts what was seen: `stop` is for the time that a stop has taken, and `supervision` for a supervisor who was there. At least 5 each. |
 | `shares` | How much of the trust value each condition takes away if it is as bad as can be, from 0 to 1 |
@@ -1675,17 +1675,20 @@ Then it tells the enforcement point at once, and waits 2 seconds at most. The an
 the header `X-KTP-Stop`:
 
 - `complete`: the enforcement point has dropped the facts that it had. No request that
-  it lets through from now on rests on what was true before.
+  it lets through from now on rests on what was true before. It also has on its disk how far
+  the Oracle is, so [an old copy of the Oracle](#the-state-of-the-system) cannot bring back
+  what was taken away, not even after a power cut.
 - `unconfirmed`: it has not answered. The change counts all the same, but a request
   that was checked just before can still go through. The Flight Recorder has the
   reason, and `ktp-admin` prints a warning.
 
 **How long a stop takes is part of every decision.** The Oracle measures it from the moment
-when it sends the stop until the enforcement point has confirmed it. So that there is always a
-new measurement, it also sends stops that change nothing, three times in
+when it sends the stop until the enforcement point has confirmed it. So that there is always
+a new measurement, it also sends stops that change nothing, three times in
 `rules.execution.max_age_seconds.stop`. The one counts that began last. If that took longer
-than `longest_stop_ms`, or if nobody confirmed it, no action can be done. The status page of
-the Oracle says so, and the next try comes a second later.
+than `longest_stop_ms`, or if nobody confirmed it, no action can be done. That also counts
+for a stop that is still on its way and has taken longer already. The status page of the
+Oracle says so, and the next try comes a second later.
 
 The Oracle uses one clock for both ends, which nobody can set, and rounds up to a whole
 millisecond. The way of the answer is in it as well, so the facts are gone a little earlier
@@ -2019,13 +2022,15 @@ profile asks that, with six pieces of evidence:
 | Novelty | None, because an action that no readiness test is for is refused anyway |
 | Supervision | Since when those can be reached who would have to agree |
 
-Each one counts for a time, and [the rules](#the-rules) say how much trust it takes away. The
-Oracle signs the result as a `ktp-software-substrate-decision-v1`: the risk, the trust that is
-left, the supervision that this needs, and the three limits. This counts in the second in
-which it was made, and in the next one. The enforcement point makes the same six pieces again
-from the facts, and Library compares everything right before the action is done. What the
-Oracle signed has to be at least as strict as what the enforcement point finds out. Such a
-decision alone permits nothing. All that is described above has to be right as well.
+Each one counts for a time, and [the rules](#the-rules) say how much trust it takes away. A
+reading of the load counts until its feed would be silent, which is after five intervals.
+What is from the future does not count at all. The Oracle signs the result as a
+`ktp-software-substrate-decision-v1`: the risk, the trust that is left, the supervision that
+this needs, and the three limits. This counts in the second in which it was made, and in the
+next one. The enforcement point makes the same six pieces again from the facts, and Library
+compares everything right before the action is done. What the Oracle signed has to be at
+least as strict as what the enforcement point finds out. Such a decision alone permits
+nothing. All that is described above has to be right as well.
 
 The record of each decision has all of it in `execution`, so that somebody else can check it:
 what the enforcement point has asked (`parameters_digest`, `session_digest`, `sizes`, `least`

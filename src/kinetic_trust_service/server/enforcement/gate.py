@@ -161,11 +161,12 @@ class Gate:
         return await asyncio.to_thread(self._count_stop, agent, oracle, state)
 
     def _count_stop(self, agent, oracle, state):
-        # Actions are done under the same lock. Somebody waits for this, and the disk need
-        # not have it: with a smaller number, this program only notices less.
-        with self._store.write(wait=False) as db:
+        # Actions are done under the same lock. The Oracle relies on this from now on, so
+        # the disk has to have it: an old copy of the Oracle must not get through after a
+        # loss of power.
+        with self._store.write() as db:
             self.count_stop(agent)
-            return self._reached.hear(db, oracle, state)
+            return self._reached.stop(db, oracle, state)
 
     def count_stop(self, agent=None):
         """Do what ``stop`` does, in a transaction that somebody else began."""

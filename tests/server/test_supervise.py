@@ -22,7 +22,7 @@ from kinetic_trust_service.server.common.declaration import (
 from kinetic_trust_service.server.common.documents import moment
 from kinetic_trust_service.server.common.files import write_private
 from kinetic_trust_service.server.common.records import write_time
-from kinetic_trust_service.server.common.rules import ALGORITHM
+from kinetic_trust_service.server.common.rules import ALGORITHM, LONGEST_STOP_MS
 from kinetic_trust_service.server.supervise import Supervisor
 from kinetic_trust_service.server.supervise_command import main
 
@@ -38,12 +38,21 @@ from .test_supervisors import CHECKER, supervision
 from .zone import AGENT, REPORT, SECRET
 
 
+def unhurried(rules):
+    """Return the rules for a zone in which it does not matter how long a stop takes. On a
+    busy computer that is long, and here the level depends on a little trust."""
+    rules["execution"]["shares"]["stop"] = 0
+    rules["execution"]["longest_stop_ms"] = LONGEST_STOP_MS
+    return rules
+
+
 class SupervisingCase(AgentCase):
     level = ASSISTED
 
     @property
     def declared(self):
-        return {"rules": demanding(self.level), "supervision": supervision()}
+        rules = unhurried(demanding(self.level))
+        return {"rules": rules, "supervision": supervision()}
 
     async def begin(self):
         await super().begin()
@@ -86,8 +95,9 @@ class SupervisingCase(AgentCase):
 
     async def waits_for(self, participant):
         """Return the name of the one open question, as soon as there is one."""
-        while not (found := await participant.waiting()):
-            await asyncio.sleep(0.02)
+        async with asyncio.timeout(60):
+            while not (found := await participant.waiting()):
+                await asyncio.sleep(0.02)
         (one,) = found
         return one.request_id
 
@@ -859,7 +869,7 @@ class Silent(CommandingCase):
 
     # This leaves enough trust for the action when everything speaks against it.
     declared = {
-        "rules": changed(f"actions/{REPORT}/demand", 29),
+        "rules": unhurried(changed(f"actions/{REPORT}/demand", 29)),
         "supervision": supervision(),
     }
 

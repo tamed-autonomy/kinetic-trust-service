@@ -61,6 +61,9 @@ _CONSEQUENCES = ("Logistics", "Coordination")
 ROLLBACK = "rollback"
 # Nobody waits longer than this for an answer to a stop.
 LONGEST_STOP_MS = 2000
+# A reading counts for five intervals, and a decision for the rest of its second and the
+# whole next one.
+_LEAST_FOR_LOAD = 1000
 # What lowers the trust value for an action, if it gets worse. An action that is new, or
 # that nobody has tried to undo, is refused, so nobody has to say how much that counts.
 _SHARES = ("load", "stop", "irreversibility", "supervision")
@@ -225,11 +228,13 @@ class Signal:
         """A scale can end with the lower number, for example with no trust at all."""
         return {"invert": True} if self.calm > self.alarm else {}
 
-    def stress(self, reading):
-        """Return what a reading says, from 0 for calm to 1 for the highest stress."""
+    def stress(self, reading, *, number=lambda each: each):
+        """Return what a reading says, from 0 for calm to 1 for the highest stress.
+        ``number`` makes of each number one that is exact enough."""
         if self.labels is not None:
-            return reading["normalized"]
-        share = (reading["raw"] - self.calm) / (self.alarm - self.calm)
+            return number(reading["normalized"])
+        calm = number(self.calm)
+        share = (number(reading["raw"]) - calm) / (number(self.alarm) - calm)
         return min(max(share, 0), 1)
 
     def normalization(self):
@@ -412,6 +417,12 @@ def _read_signals(rules):
         name: _read_signal(rules["sensors"][name], f"rules.sensors.{name}")
         for name in used
     }
+    load = rules["execution"]["load"]
+    if any(feed.interval_ms < _LEAST_FOR_LOAD for feed in signals[load].feeds):
+        raise DeclarationRefused(
+            f"rules.sensors.{load}.feeds: the load can be reported once per second at "
+            "most. A decision lasts longer than readings that come faster"
+        )
     names = [feed.name for signal in signals.values() for feed in signal.feeds]
     for name in names:
         if names.count(name) > 1:

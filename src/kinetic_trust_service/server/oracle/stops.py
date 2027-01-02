@@ -44,8 +44,7 @@ class Stops:
 
     ``progress`` says how far the memory of this Oracle has come, ``longest`` how many
     milliseconds a stop may take, and ``every`` in how many seconds that is measured
-    again. ``last`` is how long the last one took, in milliseconds, or None in it if
-    nobody has confirmed that. It is None before the first one.
+    again.
     """
 
     def __init__(
@@ -59,10 +58,24 @@ class Stops:
         self._longest = longest
         self._every = every
         self._steady = steady
-        self.last = None
+        self._last = None
         # When that one began, and whether another one has to follow it soon.
         self._began = -math.inf
         self._trouble = asyncio.Event()
+        # When each one began that nobody has confirmed yet, on both clocks.
+        self._open = ()
+
+    @property
+    def last(self):
+        """Return how long the last one took, in milliseconds, and when that was. It is
+        None before the first one, and there is a None in it if nobody has confirmed that,
+        or not in the time that a stop may take."""
+        now = self._steady()
+        for began, at in self._open:
+            # One that has ended meanwhile says more than an older one.
+            if began >= self._began and (now - began) * 1000 > self._longest:
+                return {"took_ms": None, "measured_at": at}
+        return self._last
 
     async def watch(self):
         """Know at any time how long a stop takes."""
@@ -81,9 +94,9 @@ class Stops:
 
     def warnings(self):
         """Say that nobody can do anything because a stop would come too late."""
-        if self.last is None:
+        if (last := self.last) is None:
             return []
-        if (took := self.last["took_ms"]) is None:
+        if (took := last["took_ms"]) is None:
             return [
                 "no action can be done: the enforcement point has not confirmed the last "
                 "stop"
@@ -114,17 +127,20 @@ class Stops:
     async def _send(self, stop):
         """Return why nobody confirmed the stop, or None. Measure how long that took."""
         at, began = self._now(), self._steady()
+        self._open = (*self._open, one := (began, at))
         try:
             reply = await self._ask(stop, began + _LONGEST_WAIT)
             why = None if reply.status == 204 else f"it answers {reply.status}"
         except CallFailed as error:
             why = str(error)
+        finally:
+            self._open = tuple(each for each in self._open if each is not one)
         took = math.ceil((self._steady() - began) * 1000)
         if began < self._began:
             # A newer one has ended before this one, and says more.
             return why
         self._began = began
-        self.last = {"took_ms": took if why is None else None, "measured_at": at}
+        self._last = {"took_ms": took if why is None else None, "measured_at": at}
         if why is None and took <= self._longest:
             self._trouble.clear()
         else:

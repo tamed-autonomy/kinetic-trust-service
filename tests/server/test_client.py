@@ -238,6 +238,19 @@ class NoAnswer(ClientCase):
         await self.assertFails(client.ask("GET", "/note"), "closed")
         await self.assertEnded(server)
 
+    async def test_a_client_that_is_closed_while_it_connects(self):
+        """There is no connection yet that could be ended."""
+        server = await self.serve(self.routes)
+        for steps in range(0, 40, 3):
+            client = self.client(server)
+            slow = asyncio.create_task(client.ask("GET", "/slow"))
+            for _ in range(steps):
+                await asyncio.sleep(0)
+            await client.close()
+            with self.subTest(steps):
+                await self.assertFails(slow)
+        await self.assertEnded(server)
+
     async def test_an_answer_that_comes_too_late(self):
         client = self.client(await self.serve(self.routes), seconds=0.1)
         self.pause = 3

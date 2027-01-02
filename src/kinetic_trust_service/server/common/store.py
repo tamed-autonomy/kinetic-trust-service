@@ -386,7 +386,11 @@ class Store:
 
     def watch(self, look):
         """Keep in ``sure`` what ``look(db)`` finds in the newest transaction that the
-        disk has for certain. That begins with the next one that waits for it."""
+        disk has for certain. That begins with the next one that waits for it.
+
+        If ``look`` finds something new, it has to write that into a row. SQLite leaves
+        the disk alone for a change that leaves each row as it was.
+        """
         self._look = look
 
     def share(self, follower):
