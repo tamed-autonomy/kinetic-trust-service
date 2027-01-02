@@ -16,6 +16,7 @@ from kinetic_trust_service.server.recorder.retention import (
     HoldRefused,
     Retention,
 )
+from kinetic_trust_service.server.recorder.signatures import SIGNATURE_TABLES
 
 from .test_chain import AUDITOR, ORACLE, OWNER, PEP, ChainCase
 from .test_records import NOW, decision
@@ -30,7 +31,7 @@ def veto(at=NOW, **more):
 
 
 class RetentionCase(ChainCase):
-    tables = (CHAIN_TABLES, HOLD_TABLES)
+    tables = (CHAIN_TABLES, HOLD_TABLES, SIGNATURE_TABLES)
     sure = True
 
     def open(self):

@@ -12,10 +12,17 @@ from ..common.web import Refusal, Route, json_response
 from ..common.witness import WITNESS_TABLES, note_change
 from .chain import CHAIN_TABLES, Chain, RecordRefused, Search
 from .retention import HOLD_TABLES, HoldRefused, Retention
+from .signatures import SIGNATURE_TABLES
 
 __all__ = ["UPGRADES", "Recorder", "main"]
 
-UPGRADES = (CHAIN_TABLES, HOLD_TABLES, WITNESS_TABLES, RESTORED_TABLES)
+UPGRADES = (
+    CHAIN_TABLES,
+    HOLD_TABLES,
+    WITNESS_TABLES,
+    RESTORED_TABLES,
+    SIGNATURE_TABLES,
+)
 
 _NEWEST = "SELECT max(position) FROM chain"
 
@@ -307,6 +314,7 @@ class Recorder:
                 ),
                 "signatures_checked": signed.checked,
                 "signatures_unchecked": signed.unchecked,
+                "first_unchecked": signed.first_unchecked,
                 "decisions_unsigned": signed.unsigned,
                 "anchors_verified": 0,
                 "problem": report.problem or signed.problem,

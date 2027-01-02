@@ -8,6 +8,7 @@ import base64
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -27,7 +28,7 @@ from kinetic_trust_library.v3._jws_keys import public_key
 from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from .documents import moment
-from .jws import segment, sign_over
+from .jws import segment, sign_over, unsegment
 from .records import new_record
 from .sealed import seal, unseal
 
@@ -40,7 +41,9 @@ __all__ = [
     "KeyRefused",
     "Keys",
     "is_es256",
+    "name_of_key",
     "sign_es256",
+    "stand_in",
 ]
 
 _LOG = logging.getLogger("kinetic_trust_service.server")
@@ -73,6 +76,10 @@ _WARNING = 30 * _DAY
 _NEXT_LIST = 60 * 60
 
 _ALGORITHM = "ES256"
+# How many bytes each signature has.
+_LENGTH = 64
+# No key ends later than this.
+_NEVER = 2**53 - 1
 _ORDER = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
 _LIST_TYPE = "ktp-key-revocation-list-v1"
 
@@ -134,7 +141,8 @@ def _public(private):
     }
 
 
-def _name(purpose, jwk):
+def name_of_key(purpose, jwk):
+    """Return the name of a key, which nobody can give to another one."""
     return f"{purpose}-{hashlib.sha256(canonical_json(jwk)).hexdigest()[:16]}"
 
 
@@ -149,13 +157,30 @@ def sign_es256(private, message):
 def is_es256(public, signature, message):
     """Tell whether this is the one signature that ``sign_es256`` would make."""
     r, s = (int.from_bytes(half, "big") for half in (signature[:32], signature[32:]))
-    if len(signature) != 64 or s > _ORDER // 2:
+    if len(signature) != _LENGTH or s > _ORDER // 2:
         return False
     try:
         public.verify(encode_dss_signature(r, s), message, ec.ECDSA(SHA256()))
     except InvalidSignature:
         return False
     return True
+
+
+def stand_in(purpose, kid, compact):
+    """Return a key in place of one that nobody has, and ``compact`` signed with it.
+
+    Then all the rest of the signed text can be checked as usual. Raise ValueError if no
+    key for this purpose has such a name, or no signature this form.
+    """
+    message, _, signature = compact.rpartition(".")
+    if not re.fullmatch(f"{purpose}-[0-9a-f]{{16}}", kid):
+        raise ValueError("this is the name of no key")
+    if len(unsegment(signature)) != _LENGTH:
+        raise ValueError("this is no signature")
+    private = ec.generate_private_key(ec.SECP256R1())
+    again = segment(sign_es256(private, message.encode("ascii")))
+    dates = 0, _NEVER, None, None, None
+    return Key(kid, purpose, _public(private), *dates), f"{message}.{again}"
 
 
 class _Signer:
@@ -216,7 +241,7 @@ class Keys:
                 if purpose not in keys:
                     continue
                 key = Key(kid, purpose, json.loads(jwk), *dates)
-                if kid != _name(purpose, key.jwk):
+                if kid != name_of_key(purpose, key.jwk):
                     raise KeyRefused(f"{kid}: this name belongs to another key")
                 keys[purpose][kid] = key
                 if sealed is not None:
@@ -249,7 +274,7 @@ class Keys:
     def _create(self, db, purpose, now, by):
         private = ec.generate_private_key(ec.SECP256R1())
         jwk = _public(private)
-        kid = _name(purpose, jwk)
+        kid = name_of_key(purpose, jwk)
         plain = private.private_bytes(
             serialization.Encoding.DER,
             serialization.PrivateFormat.PKCS8,
@@ -303,10 +328,11 @@ class Keys:
 
     def rotate(self, purpose, *, by):
         """Replace the key of this purpose as planned. Return the new one."""
-        reading = self._clock.read()
-        if not reading.healthy:
-            raise KeyRefused("a planned rotation needs a trusted clock")
         with self._changing() as db:
+            # Another change can take a while, and the former key signs until now.
+            reading = self._clock.read()
+            if not reading.healthy:
+                raise KeyRefused("a planned rotation needs a trusted clock")
             former = db.execute(
                 "SELECT kid FROM signing_keys WHERE purpose = ? AND sealed IS NOT NULL",
                 (purpose,),
@@ -328,8 +354,10 @@ class Keys:
         """Stop trusting a key at once, and replace it if it is the one that signs."""
         if reason not in REASONS:
             raise KeyRefused(f"reason: use one of {', '.join(REASONS)}")
-        reading = self._clock.read()
         with self._changing() as db:
+            reading = self._clock.read()
+            # What it has signed until now has the last trusted time at most.
+            now = reading.time if reading.healthy else self._clock.latest
             found = db.execute(
                 "SELECT revoked_at FROM signing_keys WHERE kid = ?", (kid,)
             ).fetchone()
@@ -341,9 +369,9 @@ class Keys:
                 """UPDATE signing_keys SET sealed = NULL, forgotten_at = NULL,
                           revoked_at = ?, reason = ?
                    WHERE kid = ?""",
-                (reading.time, reason, kid),
+                (now, reason, kid),
             )
-            self._note(db, reading.time, "key_revoked", kid, by, reason=reason)
+            self._note(db, now, "key_revoked", kid, by, reason=reason)
         try:
             self.make_missing()
         except Exception:

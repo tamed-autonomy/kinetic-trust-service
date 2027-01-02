@@ -270,7 +270,16 @@ ktp-admin clock reset /srv/ktp/oracle
 
 Do this only after such a mistake. The stored time is what keeps expired rights from
 becoming valid again. If the program has made a signing key in the meantime, replace
-it. When the Oracle starts again and trusts its clock, it brings back to now every date
+it. If the clocks of more than one program were ahead, two things decide
+[what `verify` says later](#the-flight-recorder), and nobody can change that afterwards:
+
+- **Begin with the Flight Recorder.** As long as its own clock is ahead, the next honest
+  actions look as if somebody had entered old ones afterwards.
+- **Let the enforcement point send its records** before you replace a key of the Oracle.
+  Wait a minute, until its status page names no problem. Otherwise `verify` can hear of the
+  end of the key before it sees a decision from before that.
+
+When the Oracle starts again and trusts its clock, it brings back to now every date
 in the future that it has stored for a breach, a repair, an agent, an act, the rules or
 somebody who stands behind an agent. They keep their order. So each breach still belongs
 to the rules and to the owner of its time. What was longer than a second becomes a second
@@ -685,17 +694,60 @@ as long as a decision that needs it. The signed part must also name the same dec
 agent and proof as the rest of the record. If the record says that the action was
 permitted, the signed part has to say so too, and a missing signature is wrong.
 
-`signatures_checked` counts the right ones. `signatures_unchecked` counts those whose
-key is not in the chain, or not any more. `decisions_unsigned` counts the refusals that
-have none. `signatures_valid` is false if one is wrong or missing, and `problem` says
-which is the first. It is null if there is none to check, or if a key is missing, because
-then nobody can say it. `verified` is true only if every one of them is right.
+Then the record also needs [what the Oracle signed](#the-state-of-the-system) about the
+system:
+
+- An Oracle of the zone must have announced the key for it, and no Oracle of the zone may
+  have given that up by then. `ktp-admin key revoke` does this while the Oracle with the key
+  still runs. There is no command yet for the key of an Oracle that is lost or stolen: it
+  counts here until its year ends.
+- It must name the same request, agent, session, action, resource, parameters, risk, proof
+  and readiness test.
+- It must have counted at the moment that the record names, and no longer than an Oracle
+  lets one count. The record must be from about that moment, to a minute.
+- It must permit what was done: the supervision, the sizes, and no more trust than the
+  record has.
+- It counts for one record. And no action may be more than a minute older than an earlier one
+  of the same program in the chain. `verify` notices both only if the two records are in the
+  part that you ask for. It does not notice the second if it could not check the earlier
+  action, or if the clock of the recorder was put back by more than a minute between them.
+  If the clock of the program was ahead of the recorder's for the earlier one, the time
+  when the recorder got that counts instead.
+
+Two things cannot be seen here. Whether the Oracle has calculated it right needs the rules
+of that time. And the Oracle signs before the enforcement point looks at everything again,
+so some refusals also have such a decision. Whoever can sign for the enforcement point can
+use it to say that the action was done, as long as the chain has no action of that program
+from more than two minutes later. If the clocks of the Oracle and of that program were ahead
+of the recorder's when it refused, this works for as much longer as they were ahead. So if
+you suspect that, look for refusals with the same `request_id` as an action, and compare the
+actions with what the target system shows.
+
+Records of permitted actions from before the Oracle signed this are wrong here, because
+they do not have it.
+
+`signatures_checked` counts the right ones. `signatures_unchecked` counts those whose key
+is not in the chain, or not any more, and in which nothing else is wrong. If the key was
+deleted with the last decision of its time, a signature that it did not make is among them
+too. And so is an action that the Oracle signed after the end of its key, if the recorder
+got it before the time that it names: then a clock was ahead, and nobody can say what came
+first.
+`first_unchecked` names the first of these records. Whoever can sign for the enforcement
+point can also name a key that never existed, so find out where such a key has gone.
+`decisions_unsigned` counts the refusals that have no signature. A record of another type is
+wrong if it has such a signature, or says that an action was permitted. `signatures_valid`
+is false if one is wrong or missing, and `problem` says which is the first. It is null if
+there is none to check, or if a key is missing, because then nobody can say it. `verified`
+is true only if every one of them is right.
 
 [Only a part of a decision is signed](#the-signature-of-a-decision). For all the rest,
 such as the reason, the chain shows that nobody changed it since it came, and the
 certificate of the sender shows who sent it.
 
-A key that was revoked later still counts for the records from before that. If it was
+A key that was revoked later still counts for the records from before that. For a key of the
+enforcement point, before means the order in the chain. For one of the Oracle, it means
+that or the time in the record, to a minute: the records of two programs come in any order,
+and if a clock was ahead, a key can have signed at a time that came after its end. If it was
 revoked because others may know it, decide yourself since when you do not trust it.
 
 A wrong signature does not break the chain, and the recorder goes on: it stored what it
@@ -799,7 +851,9 @@ them to what holds for you.
 - Free blocks of the disk can hold remains for longer. An encrypted disk helps there.
 - The records about a key that signs decisions stay as long as one of its decisions
   still has its content, whether by the declared days or by a hold. They stay as well
-  while the key can still sign.
+  while the key can still sign. Those about a key with which an Oracle signs what it says
+  about the system stay while there is a decision of any program from the time of that
+  key, or from a day before or after it.
 - The record of a deletion stays as long as a line that it explains. A content that is
   gone without such a record breaks the chain.
 - While the chain is broken or the clock is not trusted, nothing is deleted.
@@ -2250,6 +2304,10 @@ That is what Library can make a geometry of. What the enforcement point found ou
 in the same record without a signature: `live_reading`, `reason`, `supervision`,
 `evidence` and `readiness`. So if an action is refused because trust has fallen since,
 the signed part still says `stable`. Always read both.
+
+The exception is the `decision` in `execution`. That is what the Oracle [said about the
+system](#the-state-of-the-system) in that moment, and the Oracle has signed it. So two
+programs have to sign before `verify` says that a permitted action is right.
 
 Library's `verify_archived_carrier` checks such a signature without a server. It needs
 the key, which the enforcement point announced in a `system_event` with the `event`

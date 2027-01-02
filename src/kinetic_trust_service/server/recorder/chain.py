@@ -540,8 +540,9 @@ class Chain:
                     return Report(number - first, flaw, deleted)
                 previous = row[7]
                 deleted += by is not None
-                if signatures is not None and by is None:
-                    signatures.look(number, row[3], row[10])
+                if signatures is not None:
+                    raw = row[10] if by is None else None
+                    signatures.look(number, row[3], row[4], raw)
         except sqlite3.Error:
             # The row that comes after the last good one, for example no UTF-8.
             number += 1

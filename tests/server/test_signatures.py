@@ -1,5 +1,6 @@
 """The Flight Recorder checks what the enforcement point signed, also years later."""
 
+import copy
 import json
 import unittest
 import unittest.mock
@@ -10,6 +11,8 @@ from unittest.mock import patch
 
 import rfc8785
 
+from kinetic_trust_service.server.common.execution import KIND
+from kinetic_trust_service.server.common.proof_check import EXECUTION
 from kinetic_trust_service.server.common.records import (
     RECORD_TYPES,
     new_name,
@@ -17,6 +20,7 @@ from kinetic_trust_service.server.common.records import (
     pack_record,
     write_time,
 )
+from kinetic_trust_service.server.common.rules import digest
 from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.server.common.supervisors import (
     read_statement,
@@ -25,10 +29,14 @@ from kinetic_trust_service.server.common.supervisors import (
 from kinetic_trust_service.server.recorder import signatures
 from kinetic_trust_service.server.recorder.chain import CHAIN_TABLES, Chain
 from kinetic_trust_service.server.recorder.retention import HOLD_TABLES, Retention
-from kinetic_trust_service.server.recorder.signatures import ANNOUNCED
+from kinetic_trust_service.server.recorder.signatures import (
+    KEY_EVENTS,
+    SIGNATURE_TABLES,
+)
 
 from .enforcing import GEOMETRY, EnforcingCase, geometry_of
 from .oracle import OPERATOR, OTHER
+from .test_oracle_acts import STRESS
 from .supervising import ASSISTED, METACOGNITIVE, REGULATED, SupervisedCase
 from .test_rules import changed
 from .zone import AGENT, REPORT, Zone
@@ -50,6 +58,24 @@ def given_up(record):
     return {**record, "record_id": new_name("system_event"), "content": content}
 
 
+def sign_again(facts, keys, content, **changes):
+    """Let the Oracle sign another decision for the content of a record."""
+    body = copy.deepcopy(content["execution"]["decision"])
+    del body["signature"]
+    for path, value in changes.items():
+        *way, last = (
+            int(part) if part.isdigit() else part for part in path.split("__")
+        )
+        place = body
+        for name in way:
+            place = place[name]
+        place[last] = value
+    if "request_digest" not in changes:
+        body["request_digest"] = digest(body["request_binding"])
+    signed = facts._sign(body, EXECUTION, KIND, keys.current(EXECUTION))
+    content["execution"]["decision"] = signed
+
+
 class SignedCase(EnforcingCase):
     """What the enforcement point sends is stored in a real chain."""
 
@@ -62,7 +88,8 @@ class SignedCase(EnforcingCase):
 
     def renew_recorder(self, name):
         """Begin with an empty chain."""
-        path, tables = self.path.with_name(f"{name}.db"), (CHAIN_TABLES, HOLD_TABLES)
+        path = self.path.with_name(f"{name}.db")
+        tables = CHAIN_TABLES, HOLD_TABLES, SIGNATURE_TABLES
         Store.create(path, owner=RECORDER, upgrades=tables)
         self.recorder_store = Store(path, owner=RECORDER, upgrades=tables)
         self.addCleanup(self.recorder_store.close)
@@ -73,7 +100,7 @@ class SignedCase(EnforcingCase):
             authority=self.authority,
         )
         self.last = {}
-        self.delivered = 0
+        self.delivered = self.heard = 0
 
     def store_record(self, record, sender=None):
         sender = sender or self.pep
@@ -88,7 +115,23 @@ class SignedCase(EnforcingCase):
             self.store_record(change(record), sender)
             self.delivered += 1
 
+    def deliver_oracle(self, change=lambda record: record, sender=None):
+        """Store what the Oracle has sent. Nobody knows which program's records come
+        first, so these come last here."""
+        for record in self.records()[self.heard :]:
+            self.store_record(change(record), sender or self.owner)
+            self.heard += 1
+
+    def key_of_the_oracle(self):
+        """Return the record that announced its first key for decisions."""
+        return next(
+            record
+            for record in self.records()
+            if record["content"].get("purpose") == EXECUTION
+        )
+
     def signatures(self, *part):
+        self.deliver_oracle()
         report = self.chain.verify(*part, signatures=True)
         self.assertIsNone(report.problem)
         return report.signatures
@@ -132,15 +175,26 @@ class Right(SignedCase):
         self.assertSignatures(1)
 
     def test_the_keys_are_found_without_reading_every_decision(self):
-        """A program has a few keys, and can have millions of decisions."""
+        """A zone has a few keys, and can have millions of decisions and proofs."""
         with self.recorder_store.read() as db:
-            plan = db.execute(f"EXPLAIN QUERY PLAN {ANNOUNCED}", (self.pep,)).fetchall()
-        self.assertIn("by_program", plan[0][3])
+            plan = db.execute(f"EXPLAIN QUERY PLAN {KEY_EVENTS}").fetchall()
+        self.assertRegex(plan[0][3], "SCAN contents USING INDEX by_key")
+        self.send()
+        self.deliver()
+        self.deliver_oracle()
+        with self.recorder_store.read() as db:
+            found = db.execute(KEY_EVENTS).fetchall()
+            query = "SELECT count(*) FROM chain WHERE record_type = 'system_event'"
+            (events,) = db.execute(query).fetchone()
+        said = [json.loads(row[-1])["content"]["event"] for row in found]
+        self.assertEqual(set(said), {"key_created"})
+        self.assertGreater(events, len(said))
 
     def test_a_part_of_the_chain_needs_no_key_in_it(self):
         self.send()
         self.send(request_id="request-2")
         self.deliver()
+        self.deliver_oracle()
         name = self.decisions()[-1]["record_id"]
         report = self.chain.verify(name, name, signatures=True)
         self.assertEqual((report.checked, report.signatures.checked), (1, 1))
@@ -306,8 +360,8 @@ class Wrong(SignedCase):
         self.store_record(decisions[0], OTHER_PEP)
         self.assertSignatures(1)
         self.store_record(given_up(key), OTHER_PEP)
-        self.store_record(decisions[1], OTHER_PEP)
-        self.assertSignatures(1, problem="record 5 is wrong: DG_CARRIER_KEY")
+        last = self.store_record(decisions[1], OTHER_PEP).position
+        self.assertSignatures(1, problem=f"record {last} is wrong: DG_CARRIER_KEY")
 
     def test_a_key_that_was_announced_later(self):
         self.send()
@@ -501,6 +555,233 @@ class Wrong(SignedCase):
         self.assertSignatures(1, problem="record 2")
 
 
+class Weighed(SignedCase):
+    """An action also needs the Oracle's word that the system could take it."""
+
+    def rewritten(self, change):
+        """Store the records anew. ``change`` gets the content of the last decision."""
+        self.renew_recorder(f"recorder-{new_name('system_event')}")
+        *_, last = self.decisions()
+
+        def changed(record):
+            if record["record_id"] != last["record_id"]:
+                return record
+            content = copy.deepcopy(record["content"])
+            change(content)
+            return {**record, "content": content}
+
+        self.deliver(changed)
+
+    def signed(self, **changes):
+        """Change what the Oracle has signed, and let it sign that."""
+
+        def change(content):
+            sign_again(self.facts, self.keys, content, **changes)
+
+        self.rewritten(change)
+
+    def test_without_the_key_nobody_knows(self):
+        self.send()
+        self.deliver()
+        # It is not enough that any program has announced it.
+        for sender in (OTHER_PEP, "agent:guarantor:7gen:optimized:a1b2c3d4"):
+            with self.subTest(sender):
+                self.deliver_oracle(sender=sender)
+                self.assertSignatures(0, unchecked=1)
+                self.renew_recorder(f"without-{sender[:3]}")
+                self.deliver()
+        self.deliver_oracle()
+        self.assertSignatures(1)
+
+    def test_a_key_that_another_oracle_has_sent(self):
+        """A restored one sends again what was still waiting."""
+        self.send()
+        self.deliver()
+        self.deliver_oracle(sender="oracle:zone:test:oracle-2")
+        self.assertSignatures(1)
+
+    def test_an_action_without_it(self):
+        self.send()
+
+        def nothing(content):
+            del content["execution"]
+
+        for change in (
+            nothing,
+            lambda content: content.update(execution=None),
+            lambda content: content["execution"].update(decision=None),
+        ):
+            self.rewritten(change)
+            self.assertSignatures(0, problem="nobody can see that the system could")
+
+    def test_a_refusal_needs_none(self):
+        self.suspend_test()
+        self.send()
+        self.rewritten(lambda content: content.update(execution=None))
+        self.assertSignatures(1)
+
+    def test_somebody_else_has_signed_it(self):
+        self.send()
+
+        def change(content):
+            content["execution"]["decision"]["result"]["environmentalCapacity"] += 1
+
+        self.rewritten(change)
+        self.assertSignatures(0, problem="not signed by the Oracle")
+        for other in (self.pep, "oracle:zone:b:oracle-1", "oracle:zone:test", "x"):
+            with self.subTest(other):
+                self.signed(issuer_id=other)
+                self.assertSignatures(0, problem="not signed by the Oracle")
+
+    def test_what_is_no_decision(self):
+        self.send()
+        for wrong in (1, "x", [], {}, {"signature": "a.b.c"}, {"signature": None}):
+            with self.subTest(wrong=wrong):
+                self.rewritten(
+                    lambda content, w=wrong: content["execution"].update(decision=w)
+                )
+                found = self.assertSignatures(0, problem="not signed by the Oracle")
+                self.assertEqual(found.unchecked, 0)
+        for wrong in (1, "x", [1]):
+            with self.subTest(execution=wrong):
+                self.rewritten(lambda content, w=wrong: content.update(execution=w))
+                self.assertSignatures(0, problem="record 2 is wrong")
+
+    def test_the_rest_of_the_record_is_about_something_else(self):
+        self.send()
+        other = "sha256:" + "0" * 64
+        for changes in (
+            {"proof_digest": other},
+            {"request_digest": other},
+            {"prerequisite_digests": [other]},
+            {"request_binding__request_id": "request-2"},
+            {"request_binding__actor_id": OTHER},
+            {"request_binding__workload_id": OTHER},
+            {"request_binding__operation_id": "urn:ktp:operation:other"},
+            {"request_binding__resource_id": "urn:ktp:resource:other"},
+            {"request_binding__parameters_digest": other},
+            {"request_binding__identity_session_digest": other},
+            {"result__autonomyDemand": 19},
+        ):
+            with self.subTest(changes=changes):
+                self.signed(**changes)
+                self.assertSignatures(
+                    0, problem="the Oracle has decided about something"
+                )
+
+    def test_it_did_not_count_then(self):
+        self.pass_time(3)
+        self.send()
+        now = self.now // 1000
+        for evaluated_at, expires_at in ((now + 1, now + 2), (now - 2, now)):
+            with self.subTest(evaluated_at=evaluated_at):
+                self.signed(evaluated_at=evaluated_at, expires_at=expires_at)
+                self.assertSignatures(0, problem="did not count at that moment")
+
+    def test_it_does_not_permit_the_action(self):
+        self.send()
+        trust = self.decisions()[-1]["content"]["live_e_trust"]
+        for changes in (
+            {"result__supervision": "metacognitive"},
+            {"result__supervision": "silent_veto"},
+            {"result__environmentalCapacity": trust + 0.1},
+            {"result__tightenedConstraints__ceilings__0__max": 35},
+        ):
+            with self.subTest(changes=changes):
+                self.signed(**changes)
+                self.assertSignatures(0, problem="the Oracle did not permit this")
+
+    def test_the_lower_one_of_two_trust_values_is_the_limit(self):
+        self.open(changed(f"actions/{REPORT}/demand", 18))
+        self.answer()
+        self.assess()
+        for name, before, now in (("proof", STRESS, {}), ("live", {}, STRESS)):
+            with self.subTest(name):
+                self.pass_time(1, **before)
+                self.proof = self.issue()
+                self.pass_time(1, **now)
+                self.start()
+                self.assertEqual(self.send(request_id=name).status, 200)
+                content = self.decisions()[-1]["content"]
+                trust = {"proof": content["e_trust"], "live": content["live_e_trust"]}
+                self.assertEqual(min(trust, key=trust.get), name)
+                self.signed(result__environmentalCapacity=sum(trust.values()) / 2)
+                self.assertRegex(
+                    self.signatures().problem, "the Oracle did not permit this"
+                )
+
+    def test_a_key_that_the_oracle_had_given_up(self):
+        """What counts is the time that the Oracle has written."""
+        self.send()
+        key = self.keys.current(EXECUTION).kid
+        self.pass_time(1)
+        self.keys.rotate(EXECUTION, by=OPERATOR)
+        self.keys.revoke(key, "hardware_retired", by=OPERATOR)
+        self.deliver()
+        self.assertSignatures(1)
+        # It goes on with the former key until the new one is on its disk.
+        for earlier, right in ((61_000, 1), (61_001, 0)):
+            with self.subTest(earlier=earlier):
+                self.renew_recorder(f"recorder-{earlier}")
+
+                def change(record, by=earlier):
+                    # The second end does not bring it back.
+                    if record["content"]["event"] != "key_retired":
+                        return record
+                    return {**record, "timestamp": write_time(self.now - by)}
+
+                self.deliver_oracle(change)
+                self.deliver()
+                self.assertSignatures(
+                    right, problem=None if right else "not signed by the Oracle"
+                )
+
+    def test_a_key_that_was_made_while_the_clock_was_ahead(self):
+        """The operator puts it right, and replaces the key, as the guide says. So its end
+        has an earlier time than what it has signed, and comes after that."""
+        self.send()
+        self.deliver()
+        self.deliver_oracle()
+        self.now -= 3_600_000
+        key = self.key_of_the_oracle()
+        self.store_record(
+            {**given_up(key), "timestamp": write_time(self.now)}, self.owner
+        )
+        self.assertSignatures(1)
+
+    def test_a_key_that_the_next_oracle_has_given_up(self):
+        """Its own Oracle has done that as well, and names a later time."""
+        self.pass_time(1)
+        self.send()
+        self.keys.rotate(EXECUTION, by=OPERATOR)
+        self.deliver()
+        self.deliver_oracle()
+        self.assertSignatures(1)
+        end = {
+            **given_up(self.key_of_the_oracle()),
+            "timestamp": write_time(self.now - 61_000),
+        }
+        self.renew_recorder("another")
+        # Its name comes first, and its records do not.
+        self.deliver_oracle()
+        self.store_record(end, "oracle:zone:test:a")
+        self.deliver()
+        self.assertSignatures(0, problem="not signed by the Oracle")
+
+    def test_a_key_for_something_else(self):
+        self.send()
+        self.deliver()
+
+        def change(record):
+            content = record["content"]
+            if content.get("purpose") != EXECUTION:
+                return record
+            return {**record, "content": {**content, "purpose": "readiness-decision"}}
+
+        self.deliver_oracle(change)
+        self.assertSignatures(0, unchecked=1)
+
+
 class Kept(SignedCase):
     """A signature is worth nothing without the key, so the key stays as long."""
 
@@ -509,6 +790,9 @@ class Kept(SignedCase):
         self.days = {**dict.fromkeys(RECORD_TYPES, 1000), "chain": 9000}
         self.days |= {"authorization_decision": 900, "system_event": 30}
         self.hours = 0
+        self.renew_retention()
+
+    def renew_retention(self):
         self.retention = Retention(
             self.recorder_store,
             self.chain,
@@ -525,11 +809,19 @@ class Kept(SignedCase):
             self.hours += 1
             self.retention.look()
 
-    def kept(self):
-        """Return the position and the event of what a program said of itself."""
+    def said_by(self, sender):
+        """Return the position and the content of what a program said of itself."""
         with self.recorder_store.read() as db:
-            rows = db.execute(ANNOUNCED, (self.pep,)).fetchall()
-        return [(row[0], json.loads(row[3])["content"]["event"]) for row in rows]
+            rows = db.execute(
+                """SELECT position, raw FROM chain JOIN contents USING (position)
+                   WHERE sender = ? AND record_type = 'system_event'
+                   ORDER BY position""",
+                (sender,),
+            ).fetchall()
+        return [(position, json.loads(raw)["content"]) for position, raw in rows]
+
+    def kept(self):
+        return [(number, said["event"]) for number, said in self.said_by(self.pep)]
 
     def test_as_long_as_a_decision_needs_it(self):
         self.send()
@@ -538,6 +830,136 @@ class Kept(SignedCase):
         self.assertSignatures(1)
         self.later(2)
         self.assertEqual(self.kept(), [])
+
+    def of_oracle(self):
+        found = [said for _, said in self.said_by(self.owner)]
+        return [(each["event"], each.get("purpose")) for each in found]
+
+    def test_the_key_of_the_oracle(self):
+        self.send()
+        self.now += 2 * DAY
+        self.keys.rotate(EXECUTION, by=OPERATOR)
+        self.deliver()
+        self.deliver_oracle()
+        # Another decision, for which nobody needs the first key.
+        self.now += 2 * DAY
+        self.store_record(self.another(self.decisions()[-1]))
+        self.later(300)
+        kept = [("key_created", EXECUTION), ("key_retired", None)]
+        self.assertCountEqual(self.of_oracle(), [*kept, kept[0]])
+        self.later(595)
+        self.assertCountEqual(self.of_oracle(), [*kept, kept[0]])
+        self.later(2)
+        self.assertEqual(self.of_oracle(), kept[:1])
+        self.later(4)
+        self.assertEqual(self.of_oracle(), [])
+
+    def test_a_key_that_has_signed_nothing_yet(self):
+        """The first decision with it can still come."""
+        self.days["system_event"] = 1
+        self.deliver_oracle()
+        ends = self.keys.current(EXECUTION).not_after
+        days = (ends - self.now // 1000) * 1000 // DAY
+        self.assertGreater(days, 3)
+        self.later(days - 1)
+        self.assertEqual(self.of_oracle(), [("key_created", EXECUTION)])
+        self.later(2)
+        self.assertEqual(self.of_oracle(), [])
+
+    def test_a_key_that_was_given_up_and_has_signed_nothing(self):
+        self.days["system_event"] = 1
+        self.keys.rotate(EXECUTION, by=OPERATOR)
+        self.deliver_oracle()
+        self.assertIn(("key_retired", None), self.of_oracle())
+        self.later(2)
+        self.assertEqual(self.of_oracle(), [("key_created", EXECUTION)])
+
+    def test_a_key_of_the_enforcement_point_that_was_given_up_unused(self):
+        self.days["system_event"] = 1
+        self.pep_keys.rotate(GEOMETRY, by=OPERATOR)
+        self.deliver()
+        self.assertEqual(len(self.kept()), 3)
+        self.later(2)
+        self.assertEqual([event for _, event in self.kept()], ["key_created"])
+
+    def test_the_clocks_of_two_programs_differ(self):
+        """The decision with this key can be in a record from before or after it."""
+        self.days["system_event"] = 1
+        self.assertEqual(self.send().status, 200)
+        decision = self.decisions()[-1]
+        self.pass_time(1)
+        self.keys.rotate(EXECUTION, by=OPERATOR)
+        for hours, kept in ((23, True), (-23, True), (25, False), (-25, False)):
+            with self.subTest(hours=hours):
+                self.renew_recorder(f"recorder-{hours}")
+                self.renew_retention()
+                self.deliver_oracle()
+                at = write_time(self.now + hours * DAY // 24)
+                self.store_record({**decision, "timestamp": at})
+                before = self.now
+                self.later(3)
+                self.now = before
+                self.assertEqual(("key_retired", None) in self.of_oracle(), kept)
+
+    def test_a_key_from_a_clock_that_was_ahead(self):
+        """Its end has an earlier time than its beginning."""
+        self.days["system_event"] = 1
+        self.send()
+        self.deliver()
+        self.deliver_oracle()
+        end = given_up(self.key_of_the_oracle())
+        early = write_time(self.now - 40 * DAY)
+        self.store_record({**end, "timestamp": early}, self.owner)
+        self.later(899)
+        self.assertSignatures(1)
+        self.later(2)
+        self.assertEqual(self.of_oracle(), [])
+
+    def test_a_key_from_before_the_clock_was_ahead(self):
+        """Its decision has a later time than its end, and comes before that."""
+        for ahead in (2, 5, 300):
+            with self.subTest(ahead=ahead):
+                self.doCleanups()
+                self.setUp()
+                self.now += ahead * DAY
+                self.report()
+                self.answer()
+                self.assess()
+                self.proof = self.issue()
+                self.assertEqual(self.send().status, 200)
+                self.deliver()
+                end = given_up(self.key_of_the_oracle())
+                self.now -= (ahead - 1) * DAY
+                self.deliver_oracle()
+                self.store_record(
+                    {**end, "timestamp": write_time(self.now)}, self.owner
+                )
+                self.later(890)
+                self.assertSignatures(1)
+                self.later(30 + ahead)
+                self.assertNotIn(("key_retired", None), self.of_oracle())
+
+    def test_the_clock_was_put_right_and_nothing_shows_it_but_the_chain(self):
+        """Also without the content, a record says when it was received."""
+        begin, records = self.now, []
+        for number in (1, 2):
+            self.assertEqual(self.send(request_id=f"request-{number}").status, 200)
+            records.append(self.sent()[-1])
+            self.pass_time(100)
+            self.proof = self.issue()
+        key, *_ = self.sent()
+        self.store_record(key)
+        self.now = begin + 100 * 1000
+        self.store_record(records[1])
+        self.now = begin
+        note = new_record("system_event", at=self.now, content={"event": "x"})
+        self.store_record(note, OTHER_PEP)
+        self.now = begin + 45 * 1000
+        self.store_record(records[0])
+        self.assertSignatures(2)
+        self.later(31)
+        self.assertEqual(self.said_by(OTHER_PEP), [])
+        self.assertSignatures(2)
 
     def test_a_hold_on_the_decision_is_enough(self):
         self.days["authorization_decision"] = 30
@@ -744,18 +1166,23 @@ class Agreed(SupervisedCase, SignedCase):
         self.compact = usual
 
     def test_the_time_of_the_action_is_none(self):
-        """It is not in the signed part, but it cannot be before that or after the
+        """It is not in the signed part, but it cannot be before that, or far after the
         record."""
         self.later_action()
         now = self.now // 1000
         said = self.said(*(self.sign_again(n, iat=now - 60) for n in (0, 1)))
-        for at, counts in (
-            (now, True),
-            (now - 5, True),
-            (now - 6, False),
-            (now + 1, False),
-            (None, False),
-            (str(now), False),
+        late, unreadable = "did not count at that moment", "cannot be checked"
+        for at, problem in (
+            (now, None),
+            # The supervisors had agreed by then. The Oracle had not.
+            (now - 5, late),
+            (now - 6, late),
+            # A clock can go back by a second, and every program trusts it all the same.
+            (now + 1, None),
+            (now + 60, late),
+            (now + 61, late),
+            (None, unreadable),
+            (str(now), unreadable),
         ):
 
             def change(record, at=at):
@@ -770,7 +1197,7 @@ class Agreed(SupervisedCase, SignedCase):
             with self.subTest(at=at):
                 self.renew_recorder(f"recorder-{type(at).__name__}-{at}")
                 self.deliver(change)
-                self.assertEqual(self.signatures().problem is None, counts)
+                self.assertSignatures(3 if problem else 4, problem=problem)
 
     def test_there_is_no_agreement(self):
         def change(record):
@@ -862,9 +1289,9 @@ class Agreed(SupervisedCase, SignedCase):
             found = [self.sign_again(number, **changes) for number in (0, 1)]
             with self.subTest(changes=changes):
                 self.wrong(statements=self.said(*found))
-        for digest in ("sha256:" + "0" * 64, None):
-            with self.subTest(digest=digest):
-                self.wrong(operation_digest=digest)
+        for other in ("sha256:" + "0" * 64, None):
+            with self.subTest(other=other):
+                self.wrong(operation_digest=other)
 
     def test_who_agrees_is_no_supervisor(self):
         """The enforcement point could name anybody as asked."""
