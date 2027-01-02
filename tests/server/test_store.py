@@ -1,5 +1,6 @@
 """The database file of one program."""
 
+import itertools
 import os
 import sqlite3
 import subprocess
@@ -646,9 +647,14 @@ class Replaced(StoreCase):
         """Nobody knows yet which file it was."""
         self.store.close()
         check, other = Store._check, self.path.with_name("other")
-        for number, end in enumerate(("-wal", "-shm"), 1):
-            with self.subTest(end):
+        ways = itertools.product((False, True), ("-wal", "-shm"))
+        for number, (is_read, end) in enumerate(ways, 1):
+            with self.subTest(end, is_read=is_read):
                 other.write_bytes(b"of somebody else")
+                if is_read:
+                    # This program can have that one open for another reason.
+                    reader = other.open("rb")
+                    self.addCleanup(reader.close)
 
                 def late(*arguments):
                     check(*arguments)

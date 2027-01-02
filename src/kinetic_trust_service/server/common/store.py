@@ -148,13 +148,13 @@ def _is(path, known):
 
 
 def _open_files():
-    """Return every file that this process has open."""
-    found = set()
+    """Return every file that this process has open, by the number of its handle."""
+    found = {}
     for name in os.listdir("/dev/fd"):
         # One of them was the directory itself, and other threads close theirs.
         with suppress(OSError):
             file = os.fstat(int(name))
-            found.add((file.st_dev, file.st_ino))
+            found[int(name)] = file.st_dev, file.st_ino
     return found
 
 
@@ -198,16 +198,18 @@ class Store:
         # The last program may have ended before it could overwrite everything.
         self.untidy = True
         try:
+            # What this process has open for other reasons.
+            before = _open_files()
             self._files = _files(self._path)
             self._db = _connect(self._path, "rw", look=self.check)
             self._check(owner, len(upgrades))
-            self._learn_files()
+            self._learn_files(before)
             self._upgrade(upgrades)
             # Readers then never wait for a writer, nor a writer for them.
             self._db.execute("PRAGMA journal_mode = WAL")
             # Only a query makes the files for that. They stay until this is closed.
             self._value("SELECT count(*) FROM owner")
-            self._learn_files()
+            self._learn_files(before)
             if None in self._files:
                 raise StoreRefused(f"{self._path}: SQLite keeps no log beside it")
         except BaseException as error:
@@ -280,10 +282,11 @@ class Store:
                 _run(self._db, statements)
                 self._db.execute(f"PRAGMA user_version = {number}")
 
-    def _learn_files(self):
-        """Note the files that SQLite has made by now. Others can already be in their
-        place, and those that were there before stay the ones to look for."""
-        opened = {None, *_open_files()}
+    def _learn_files(self, before):
+        """Note the files that SQLite has made by now, and has open since ``before``.
+        Others can already be in their place, and those that were there at the start stay
+        the ones to look for."""
+        opened = {None, *dict(_open_files().items() - before.items()).values()}
         found = _files(self._path)
         self._files = [
             known or (file if file in opened else _LOST)
