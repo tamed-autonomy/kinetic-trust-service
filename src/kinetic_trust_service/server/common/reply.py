@@ -71,6 +71,13 @@ _UNSUPERVISED = _Kind(
     "This action needs supervision that nobody provides here",
     "Request an action with less risk, or wait until trust recovers.",
 )
+_ALONE = _Kind(
+    403,
+    "POLICY_VIOLATION",
+    "This action needs supervision, and nobody who can give it is there",
+    "Send the action again with a new request ID when its supervisors look for "
+    "questions, or request one with less risk.",
+)
 _ASKED = _Kind(
     403,
     "POLICY_VIOLATION",
@@ -103,6 +110,13 @@ _POLICY = _Kind(
     "The action does not meet this zone's requirements",
     "Check the request and its evidence, then request a new evaluation.",
 )
+# KTP's software profile has KINETIC_CAPACITY_EXCEEDED for it.
+_BUSY = _Kind(
+    403,
+    "POLICY_VIOLATION",
+    "The system cannot take an action of this risk now",
+    "Request an action with less risk, or send this one later with a new request ID.",
+)
 _COUNTED = _Kind(
     403,
     "POLICY_VIOLATION",
@@ -118,6 +132,7 @@ _NO_ORACLE = _Kind(
 _KINDS = {
     "ORACLE_UNAVAILABLE": _NO_ORACLE,
     "FACTS_TOO_OLD": _NO_ORACLE,
+    "ORACLE_SET_BACK": _NO_ORACLE,
     "RB_GATE": _SOVEREIGNTY,
     "SOVEREIGNTY_CONSTRAINT": _SOVEREIGNTY,
     "SOVEREIGNTY_UNDETERMINED": _SOVEREIGNTY,
@@ -143,6 +158,14 @@ _KINDS = {
     "RB_REPLAY_STATE": _UNAVAILABLE,
     "READINESS_UNAVAILABLE": _UNAVAILABLE,
     "SOFTWARE_SOURCE_UNAVAILABLE": _UNAVAILABLE,
+    "SOFTWARE_OBSERVATION_UNAVAILABLE": _UNAVAILABLE,
+    "SOFTWARE_CONTROL_LATENCY": _UNAVAILABLE,
+    "SOFTWARE_CONTROL_LATENCY_UNAVAILABLE": _UNAVAILABLE,
+    "SOFTWARE_DECISION_MISSING": _UNAVAILABLE,
+    "SOFTWARE_SIGNATURE_INVALID": _UNAVAILABLE,
+    "SOFTWARE_CURRENT_BINDING_INVALID": _UNAVAILABLE,
+    "SOFTWARE_RESTRICTED": _ALONE,
+    "KINETIC_CAPACITY_EXCEEDED": _BUSY,
     "HIBERNATION_UNAVAILABLE": _UNAVAILABLE,
 }
 

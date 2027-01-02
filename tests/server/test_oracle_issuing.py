@@ -21,6 +21,7 @@ from kinetic_trust_service.server.oracle.assessor import sign_order
 from kinetic_trust_service.server.recorder.app import Recorder
 from kinetic_trust_service.server.recorder.chain import CHAIN_TABLES
 
+from .issuing import wish_for
 from .oracle import CALM, OTHER, crisis, digest, registration
 from .test_admin_oracle import AskingTheOracle
 from .test_oracle import AGENTS, ASSESSMENTS, BREACHES, KINDS, SOUL, OracleCase
@@ -46,13 +47,19 @@ class WorkingCase(OracleCase):
         looking = patch(f"{MODULE}._LOOK_EVERY", 0.05)
         looking.start()
         self.addCleanup(looking.stop)
-        self.stops = []
+        self.stops, self.probes = [], []
         self.stop_answer = 204
         self.on_stop = None
 
     async def _take_stop(self, request):
-        self.stops.append(request.json())
-        if self.on_stop is not None:
+        stop = request.json()
+        state = stop.pop("state")
+        self.assertEqual(set(state), {"run", "epoch", "revision", "former"})
+        if stop["event"] == "probe":
+            self.probes.append(stop)
+        else:
+            self.stops.append(stop)
+        if self.on_stop is not None and stop["event"] != "probe":
             await self.on_stop()
         if self.stop_answer != 204:
             raise Refusal(self.stop_answer, "UNAVAILABLE", "Not now")
@@ -147,6 +154,8 @@ class WorkingCase(OracleCase):
             "operation": REPORT,
             "request_id": "request-1",
             "proof_id": proof["proof_id"],
+            "execution": wish_for(),
+            "known_run": None,
             **changes,
         }
 
@@ -481,16 +490,12 @@ class Stopping(WorkingCase):
     async def test_all_stops_use_one_connection(self):
         """The enforcement point allows each program only a few."""
         await self.begin()
-        connect, clients = self.oracle.pep._connect, []
-
-        def remember():
-            clients.append(connect())
-            return clients[-1]
-
-        self.oracle.pep._connect = remember
+        # It knows already how long a stop takes.
+        await self.until(lambda: self.probes)
+        client = self.oracle.pep._client
         vetoes = (self.change("POST", SOUL, self.soul("veto")) for _ in range(20))
         self.assertEqual(set(await asyncio.gather(*vetoes)), {"complete"})
-        (client,) = clients
+        self.assertIs(self.oracle.pep._client, client)
         self.assertEqual(len(client._lines), 1)
 
     async def test_a_stop_reaches_an_enforcement_point_that_was_restarted(self):
@@ -543,6 +548,8 @@ class Stopping(WorkingCase):
             raise OSError("tls.pem cannot be read")
 
         self.oracle.pep._connect = fail
+        await self.oracle.pep.close()
+        self.oracle.pep._client = None
         with self.assertLogs("kinetic_trust_service.server"):
             told = await self.change("POST", SOUL, self.soul("veto"))
         self.assertEqual(told, "unconfirmed")

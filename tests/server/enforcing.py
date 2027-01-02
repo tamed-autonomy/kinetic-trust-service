@@ -18,10 +18,13 @@ from kinetic_trust_service.server.common.store import Store
 from kinetic_trust_service.server.common.web import Request
 from kinetic_trust_service.server.enforcement.acts import Acts
 from kinetic_trust_service.server.enforcement.app import UPGRADES
+from kinetic_trust_service.server.enforcement.attempt import read_attempt
 from kinetic_trust_service.server.enforcement.bypasses import Bypasses
 from kinetic_trust_service.server.enforcement.gate import Gate
 from kinetic_trust_service.server.enforcement.observing import Observing
 from kinetic_trust_service.server.enforcement.questions import Questions
+from kinetic_trust_service.server.enforcement.reached import Reached
+from kinetic_trust_service.server.enforcement.software import about, wish_of
 
 from .issuing import IssuingCase
 from .oracle import OPERATOR, OTHER, crisis, registration
@@ -116,6 +119,12 @@ class EnforcingCase(IssuingCase):
             self.rules, self.pep_store, boundary=self.pep, kept_days=30, **shared
         )
         self.questions = self.make_questions(**shared)
+        self.reached = Reached(
+            self.pep_store,
+            leader=lambda: self.owner,
+            put=self.put,
+            now=lambda: self.now,
+        )
         parts = {
             **shared,
             "questions": self.questions,
@@ -126,11 +135,25 @@ class EnforcingCase(IssuingCase):
             "unexplained": self.bypasses.is_open,
             "keys": self.pep_keys,
             "oracle": self.oracle.ask,
+            "software": self.software,
+            "reached": self.reached,
+            "there": self.there,
             "steady": lambda: self.steady,
             **changes,
         }
         parts = {name: part for name, part in parts.items() if part is not None}
         self.gate = Gate(self.rules, self.pep_store, **parts)
+
+    def there(self):
+        """Say since when somebody can be reached who would agree. Usually nobody."""
+        return {"assisted": None, "regulated": None}
+
+    def sender(self):
+        """Return what each stop says about the Oracle."""
+        return {"oracle": self.owner, "state": self.progress.now()}
+
+    def count_stop(self, agent=None):
+        self.gate._count_stop(agent, *self.sender().values())
 
     def make_questions(self, **shared):
         """Usually there are no supervisors."""
@@ -155,6 +178,17 @@ class EnforcingCase(IssuingCase):
             **changes,
         }
         return Request(**found)
+
+    def wish_about(self, request, least="stable"):
+        """Return what the enforcement point would say about it."""
+        attempt = read_attempt(self.rules, request)
+        operation = self.rules.operation(
+            attempt.action.operation,
+            agent=attempt.agent,
+            request_id=attempt.request_id,
+            parameters=attempt.parameters,
+        )
+        return wish_of(about(attempt, operation), least=least, there=self.there())
 
     def register_other(self):
         history = [crisis(number) for number in range(500)]

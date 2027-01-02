@@ -22,19 +22,30 @@ from kinetic_trust_service.server.common.declaration import (
 from kinetic_trust_service.server.common.documents import moment
 from kinetic_trust_service.server.common.files import write_private
 from kinetic_trust_service.server.common.records import write_time
-from kinetic_trust_service.server.common.rules import ALGORITHM
+from kinetic_trust_service.server.common.rules import ALGORITHM, LONGEST_STOP_MS
 from kinetic_trust_service.server.supervise import Supervisor
 from kinetic_trust_service.server.supervise_command import main
 
 from kinetic_trust_library.v3.demand_operation import digest_demand_operation
 
 from .enforcing import TEXT
-from .oracle import OTHER
+from .oracle import CALM, OTHER
 from .supervising import ASSISTED, METACOGNITIVE, REGULATED, demanding
 from .test_admin import Commands
 from .test_agent import WRITE, AgentCase
+from .test_rules import changed
 from .test_supervisors import CHECKER, supervision
 from .zone import AGENT, REPORT, SECRET
+
+DRIFT = "soul.consistency.behavioral_drift_rate"
+
+
+def unhurried(rules):
+    """Return the rules for a zone in which it does not matter how long a stop takes. On a
+    busy computer that is long, and here the level depends on a little trust."""
+    rules["execution"]["shares"]["stop"] = 0
+    rules["execution"]["longest_stop_ms"] = LONGEST_STOP_MS
+    return rules
 
 
 class SupervisingCase(AgentCase):
@@ -42,11 +53,15 @@ class SupervisingCase(AgentCase):
 
     @property
     def declared(self):
-        return {"rules": demanding(self.level), "supervision": supervision()}
+        rules = unhurried(demanding(self.level))
+        return {"rules": rules, "supervision": supervision()}
 
     async def begin(self):
         await super().begin()
         self.checkers = [self.supervisor(f"checker-{number}") for number in (1, 2)]
+        for checker in self.checkers:
+            # Nobody is asked who cannot be reached.
+            self.assertEqual(await checker.waiting(), [])
 
     def supervisor(self, name, kind="supervisor"):
         directory = self.zone.directory
@@ -82,8 +97,9 @@ class SupervisingCase(AgentCase):
 
     async def waits_for(self, participant):
         """Return the name of the one open question, as soon as there is one."""
-        while not (found := await participant.waiting()):
-            await asyncio.sleep(0.02)
+        async with asyncio.timeout(60):
+            while not (found := await participant.waiting()):
+                await asyncio.sleep(0.02)
         (one,) = found
         return one.request_id
 
@@ -126,6 +142,35 @@ class Supervising(SupervisingCase):
         first, _, last = await self.recorded(3)
         self.assertEqual(len(last["content"]["agreement"]["statements"]), 2)
         await self.check_signatures(first, last)
+
+    async def test_how_somebody_shows_that_they_are_there(self):
+        """Each of these counts, even if there is no such question."""
+        await AgentCase.begin(self)
+        people = [
+            self.supervisor(name) for name in ("checker-1", "checker-2", "approver")
+        ]
+        page, missing = "/v1/questions", "/v1/questions/report-1"
+        statement = {"statement": "x"}
+        for person, question, status in zip(
+            people,
+            (
+                ("GET", page),
+                ("GET", missing),
+                ("POST", f"{missing}/statement", statement),
+            ),
+            (200, 404, 404),
+            strict=True,
+        ):
+            with self.subTest(question):
+                self.assertIn(person.ktp_id, await self.missed())
+                reply = await person._enforcer.ask(*question)
+                self.assertEqual(reply.status, status)
+                self.assertNotIn(person.ktp_id, await self.missed())
+
+    async def missed(self):
+        """Return what the operator reads about those who have not looked."""
+        status = await self.client("operator").get(f"{self.pep_url}/v1/status")
+        return " ".join(status.json()["warnings"])
 
     async def check_signatures(self, first, last):
         """The Flight Recorder finds who agreed."""
@@ -322,6 +367,44 @@ class Supervising(SupervisingCase):
             for asking in (checker.waiting(), checker.look("request-1")):
                 with self.assertRaisesRegex(Refused, "It has no clock"):
                     await asking
+
+
+class Reaching(SupervisingCase):
+    """Nobody is asked who cannot be reached."""
+
+    async def test_they_look_for_questions(self):
+        await self.begin()
+        self.enforcer.presence._seen.clear()
+        refused = await self.refused(*WRITE)
+        self.assertIsNone(refused.supervision)
+        self.assertIn("nobody who can give it is there", str(refused))
+        await self.checkers[0].waiting()
+        # The level needs both of them.
+        self.assertIsNone((await self.refused(*WRITE)).supervision)
+        await self.checkers[1].waiting()
+        await self.asked()
+
+    async def test_whatever_they_ask_for(self):
+        await self.begin()
+        asked, presence = await self.asked(), self.enforcer.presence
+        checker = self.checkers[0]
+        name = checker.identity.caller().ktp_id
+        question = await checker.look(asked["request_id"])
+        for use in (
+            checker.waiting(),
+            checker.look(asked["request_id"]),
+            checker.answer(question, favorable=True),
+        ):
+            with self.subTest(use.__name__):
+                presence._seen.clear()
+                await use
+                self.assertEqual(set(presence._seen), {name})
+
+    async def test_an_agent_is_no_supervisor(self):
+        await self.begin()
+        self.enforcer.presence._seen.clear()
+        await self.agent.waiting()
+        self.assertEqual(self.enforcer.presence._seen, {})
 
 
 class Waiting(SupervisingCase):
@@ -574,12 +657,13 @@ class AgentTerminal(Commands, unittest.TestCase):
     main = staticmethod(agent_main)
 
 
-class Commanding(SupervisingCase):
+class CommandingCase(SupervisingCase):
     async def begin(self):
         await super().begin()
         self.homes = {}
         for kind, name in (
             *(("supervisor", f"checker-{number}") for number in (1, 2)),
+            ("supervisor", "approver"),
             ("agent", "writer"),
         ):
             home = self.zone.issue(kind, name).certificate.parent
@@ -602,6 +686,8 @@ class Commanding(SupervisingCase):
         self.assertRegex(printed, text)
         return printed
 
+
+class Commanding(CommandingCase):
     async def test_two_supervisors(self):
         await self.begin()
         await self.assertSays(0, "Nothing waits for you", "checker-1", "list")
@@ -778,6 +864,61 @@ class CommandingAlone(Commanding):
         await self.assertSays(
             0, "was done", "writer", *self.write, "--request-id", "report-1"
         )
+
+
+class Silent(CommandingCase):
+    """A sensor says nothing any more, right after the agent has got its proof."""
+
+    @property
+    def declared(self):
+        # This leaves enough trust for the action when everything speaks against it.
+        rules = unhurried(changed(f"actions/{REPORT}/demand", 29))
+        (feed,) = rules["sensors"][DRIFT]["feeds"]
+        # After three seconds it is silent, and a proof lasts ten.
+        feed["interval_ms"] = 600
+        return {"rules": rules, "supervision": supervision()}
+
+    async def keep_reporting(self, *but):
+        while True:
+            for feed in set(CALM) - set(but):
+                body = {"timestamp": self.at(), "value": CALM[feed]}
+                path = f"/v1/sensors/{feed}/readings"
+                await self.do("POST", path, body, kind="sensor", status=202)
+            await asyncio.sleep(1)
+
+    async def test_what_nobody_knows_counts_as_the_worst(self):
+        await self.begin()
+        await self.report()
+        known = await self.asked(request_id="report-1")
+        proof = await self.issue()
+        # That has reported everything as well. Two at once could cross on their way.
+        reporting = asyncio.create_task(self.keep_reporting("drift"))
+        self.addCleanup(reporting.cancel)
+        # The Oracle gives no new one from then on, and this one lasts a little longer.
+        await asyncio.sleep(4)
+        self.assertFalse(reporting.done(), reporting)
+        approver = self.supervisor("approver")
+        self.assertEqual(await approver.waiting(), [])
+        reply = await self.act(proof, "report-2")
+        self.assertEqual(reply.status_code, 403, reply.text)
+        asked = reply.json()["details"]["supervision"]
+        levels = known["level"], asked["level"]
+        self.assertEqual(levels, (METACOGNITIVE, REGULATED))
+        name = asked["request_id"]
+        self.assertIsNone((await approver.look(name)).e_trust)
+        printed = await self.assertSays(0, REPORT, "approver", "show", name)
+        self.assertIn("and nobody knows how far the agent can be trusted now", printed)
+        await approver.answer(await approver.look(name), favorable=True)
+        reply = await self.act(proof, name)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        *_, record = await self.recorded(3)
+        content = record["content"]
+        self.assertIsNone(content["live_e_trust"])
+        self.assertIs(
+            content["execution"]["decision"]["result"]["capacityKnown"], False
+        )
+        refused = await self.refused(*WRITE, request_id="report-3")
+        self.assertEqual(refused.code, "UNAVAILABLE")
 
 
 if __name__ == "__main__":

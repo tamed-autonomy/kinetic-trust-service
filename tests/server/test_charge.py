@@ -1,8 +1,10 @@
 """The enforcement point decides which of two Oracles is in charge."""
 
 import json
+import sqlite3
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -26,6 +28,8 @@ class ChargeCase(unittest.TestCase):
         self.path = Path(directory.name) / "state.db"
         Store.create(self.path, owner="pep", upgrades=UPGRADES)
         self.steady, self.stops, self.store = 0, 0, None
+        # Those that the operator has taken as they are.
+        self.accepted = []
         # The histories that somebody has to begin.
         names = (SimpleNamespace(hex=name) for name in "hijklmnopqrstuvwxyz")
         made = SimpleNamespace(uuid4=lambda: next(names))
@@ -44,6 +48,7 @@ class ChargeCase(unittest.TestCase):
             put=self.put,
             now=lambda: 1_800_000_000_000,
             stop=self.stop,
+            accept=self.accept,
             steady=lambda: self.steady,
         )
         return self.charge
@@ -54,6 +59,11 @@ class ChargeCase(unittest.TestCase):
 
     def stop(self):
         self.stops += 1
+
+    def accept(self, db, name):
+        self.assertTrue(db.in_transaction)
+        self.accepted.append(name)
+        return lambda: self.accepted.remove(name)
 
     def records(self):
         with self.store.read() as db:
@@ -406,6 +416,7 @@ class Giving(ChargeCase):
                 "loses": False,
             },
         )
+        self.assertEqual(self.accepted, [])
 
     def test_one_that_was_complete(self):
         """It is not there, or somebody has set it back since then."""
@@ -448,6 +459,28 @@ class Giving(ChargeCase):
         self.give(loses=True)
         self.assertState(4, TWO, None)
         self.assertIs(self.records()[-1]["loses"], True)
+        self.assertEqual(self.accepted, [TWO])
+
+    def test_nothing_is_accepted_if_that_is_not_stored(self):
+        self.ask(ONE, "alone")
+        real, accepted = self.store.write, []
+
+        @contextmanager
+        def write(**more):
+            """The disk is full, as it turns out at the end."""
+            with real(**more) as db:
+                yield db
+                accepted.extend(self.accepted)
+                raise sqlite3.OperationalError
+
+        with (
+            patch.object(self.store, "write", write),
+            self.assertRaises(sqlite3.OperationalError),
+        ):
+            self.give(loses=True)
+        self.assertEqual(accepted, [TWO])
+        self.assertEqual(self.charge.leader(), ONE)
+        self.assertEqual(self.accepted, [])
 
     def test_nothing_is_lost_if_nobody_has_anything(self):
         """This one was in charge before, or there is only one."""
@@ -639,6 +672,25 @@ class Losing(ChargeCase):
         with self.assertRaises(Refusal):
             self.report("b", 1, TWO)
         self.report("b", 1, TWO, former=[["a", 10]])
+
+    def test_nothing_ends_if_the_rest_cannot_be_forgotten(self):
+        """Otherwise this one would be in charge, and nothing that it says would count."""
+        for _ in range(2):
+            self.assertRefused("a", 9)
+        self.assertRegex(self.charge.problem(), "lost changes")
+        self.steady += 50
+        before = self.records()
+        full = sqlite3.OperationalError("database or disk is full")
+        with (
+            patch.object(self.charge, "_accept", side_effect=full),
+            self.assertRaises(sqlite3.OperationalError),
+        ):
+            self.charge.give("oracle-1", "why", loses=True, by=OPERATOR)
+        self.assertRegex(self.charge.problem(), "lost changes")
+        self.assertEqual(self.records(), before)
+        self.charge.give("oracle-1", "why", loses=True, by=OPERATOR)
+        self.assertIsNone(self.charge.problem())
+        self.assertEqual(self.charge.shown()["silent_seconds"], 0)
 
     def test_the_operator_accepts_that(self):
         with self.assertRaises(Refusal) as caught:

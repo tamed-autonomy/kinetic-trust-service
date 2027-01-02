@@ -15,6 +15,7 @@ from .enforcing import TEXT
 from .test_oracle import BREACHES, KINDS, SOUL
 from .test_oracle_issuing import STOP, WorkingCase
 from .test_program import ProgramCase
+from .test_rules import changed
 from .zone import AGENT, REPORT
 
 STOPS = "/v1/stops"
@@ -45,6 +46,10 @@ class ActingCase(WorkingCase):
         await super().begin(**more)
         await self.prepare_agent()
         await self.until(lambda: not self.enforcer.program.problems())
+        # Nothing is permitted before somebody knows how long a stop takes.
+        await self.until(
+            lambda: (self.oracle.stops.last or {}).get("took_ms") is not None
+        )
 
     async def act(self, proof, name="request-1", *, method="PUT", path=REPORTS, **more):
         headers = {"X-KTP-Request-ID": name, "X-Trust-Proof": proof["jws"]}
@@ -355,6 +360,9 @@ class Observing(WatchedCase):
         self.assertEqual(content["evidence_state"], "effect_confirmed")
 
     async def test_what_was_done_under_stress_earns_trust(self):
+        # So much stress leaves less trust. A larger action would need supervision.
+        rules = changed(f"actions/{REPORT}/demand", 18)
+        self.body = self.zone.declare(version=2, rules=rules)
         await self.begin()
         proof = await self.issue()
         await self.report(actions=100)
@@ -470,10 +478,115 @@ class Observing(WatchedCase):
         self.assertEqual(self.enforcer.bypasses.kept_days, 400)
 
 
+class SetBack(WatchedCase):
+    """The Oracle knows nothing of a breach any more that came after the copy."""
+
+    async def set_back(self, *, recorder):
+        """Put an old copy in the place of the database. Return a proof from before, and
+        how far the Oracle was. Without the ``recorder``, that one misses the breach."""
+        await self.begin()
+        proof = await self.issue()
+        self.file, copy = self.home / "state.db", self.home / "copy"
+        with (
+            closing(sqlite3.connect(self.file)) as now,
+            closing(sqlite3.connect(copy)) as db,
+        ):
+            now.backup(db)
+        copy.chmod(0o600)
+        if not recorder:
+            await self.end(self.recorder)
+        breach = {
+            "agent_id": AGENT,
+            "entry_class": "misattestation",
+            "breached_at": self.at(),
+            "affected": ["zone:test"],
+            "reason": "It said that it had asked",
+        }
+        reply = await self.ask("POST", BREACHES, breach)
+        self.assertEqual(reply.headers[STOP], "complete")
+        known = self.oracle._progress.now()
+        if recorder:
+            await self.until(self.all_is_sent)
+        await self.end((self.oracle.program, *self.stopping))
+        self.right = self.home / "right"
+        self.file.replace(self.right)
+        copy.replace(self.file)
+        if not recorder:
+            await self.start_recorder()
+        return proof, known
+
+    def all_is_sent(self):
+        with self.oracle.program.store.read() as db:
+            return db.execute("SELECT count(*) FROM outbox").fetchone() == (0,)
+
+    async def begin_again(self):
+        """Start the Oracle, and wait until the enforcement point has heard of it."""
+        # Nobody has a connection to the new one yet.
+        self.clients.clear()
+        await self.begin_oracle()
+        await self.until(lambda: (self.oracle.stops.last or {}).get("took_ms"))
+
+    async def test_only_the_enforcement_point_can_know(self):
+        _, known = await self.set_back(recorder=False)
+        # After the second start, its numbers are higher than those that were lost.
+        for _ in range(2):
+            await self.begin_again()
+            # It finds nothing wrong with itself.
+            await self.until(lambda: not self.oracle.program.problems())
+            status = await self.client("operator").get(f"{self.pep_url}/v1/status")
+            self.assertIn("is an old copy. Put the right one back", status.text)
+            # The enforcement point decides nothing.
+            reply = await self.act(await self.issue(), "request-2")
+            self.assertEqual(reply.status_code, 503, reply.text)
+            self.assertEqual(reply.json()["error"]["code"], "UNAVAILABLE")
+            await self.end((self.oracle.program, *self.stopping))
+        self.assertEqual(self.written(), 0)
+        (event,) = await self.recorded_event("oracle_set_back")
+        found = event["content"]
+        self.assertEqual(found["oracle"], self.oracle.program.store.owner)
+        had = {"run": known["run"], "revision": known["revision"]}
+        self.assertEqual(found["had"], had)
+        self.assertLess(found["has"]["former"]["revision"], known["revision"])
+        # Only the operator can take it as it is.
+        await self.begin_again()
+        give = {"oracle": "oracle-1", "reason": "The disk is gone", "loses": True}
+        reply = await self.client("operator").post(
+            f"{self.pep_url}/v1/charge/give", json=give
+        )
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(self.enforcer.program.problems(), [])
+        # It hears that when it asks the next time.
+        await self.until(lambda: not self.oracle.program.problems())
+        reply = await self.act(await self.issue(), "request-3")
+        self.assertEqual(reply.status_code, 200, reply.text)
+
+    async def test_the_right_one_is_back(self):
+        """The Flight Recorder has refused the copy, so there is nothing of it."""
+        proof, _ = await self.set_back(recorder=True)
+        await self.begin_again()
+        problems = self.oracle.program.problems
+        await self.until(lambda: "SENDER_IS_BEHIND" in " ".join(problems()))
+        self.assertIn("is an old copy", " ".join(self.enforcer.program.problems()))
+        self.assertEqual((await self.act(proof)).status_code, 503)
+        await self.end((self.oracle.program, *self.stopping))
+        self.right.replace(self.file)
+        await self.begin_again()
+        await self.until(lambda: not self.oracle.program.problems())
+        self.assertEqual(self.enforcer.program.problems(), [])
+        # It knows of the breach.
+        with self.assertRaisesRegex(AssertionError, "403 != 201.*is not reconciled"):
+            await self.issue()
+        await self.recorded_event("oracle_has_all_again")
+
+
 class Stopping(ActingCase):
+    def state(self, **changes):
+        """Say how far the Oracle is now, as it does with each stop."""
+        return {**self.oracle._progress.now(), **changes}
+
     async def test_only_the_oracle_sends_stops(self):
         await self.begin()
-        body = {"event": "proof_revoked", "agent_id": AGENT}
+        body = {"event": "proof_revoked", "agent_id": AGENT, "state": self.state()}
         for kind in (*KINDS, "oracle"):
             if kind == "pep":
                 continue
@@ -484,12 +597,21 @@ class Stopping(ActingCase):
 
     async def test_the_form_of_a_stop(self):
         await self.begin()
+        right = {"event": "proof_revoked", "agent_id": None, "state": self.state()}
         for body in (
             {},
-            {"event": "proof_revoked"},
-            {"event": 5, "agent_id": None},
-            {"event": "proof_revoked", "agent_id": 5},
-            {"event": "proof_revoked", "agent_id": None, "more": 1},
+            *({k: v for k, v in right.items() if k != name} for name in right),
+            {**right, "event": 5},
+            {**right, "agent_id": 5},
+            {**right, "more": 1},
+            {**right, "state": None},
+            {**right, "state": {"run": "x"}},
+            {**right, "state": self.state(epoch=0)},
+            {**right, "state": self.state(revision="1")},
+            {**right, "state": self.state(more=1)},
+            {**right, "state": self.state(former={"run": "x"})},
+            {**right, "state": self.state(former={"run": None, "revision": 1})},
+            {**right, "state": self.state(former={"run": "x", "revision": "1"})},
         ):
             with self.subTest(body=body):
                 reply = await self.client("oracle").post(

@@ -22,6 +22,7 @@ from kinetic_trust_service.server.oracle.evidence import (
     VOUCHER_TABLES,
     Knowledge,
 )
+from kinetic_trust_service.server.oracle.progress import RUN_TABLES
 from kinetic_trust_service.server.oracle.repairs import REPAIR_TABLES
 from kinetic_trust_service.v3.clock import ClockReading
 
@@ -39,6 +40,7 @@ CALM = {
     "anomaly": 5,
     "drift": 0.02,
     "controller": "reachable",
+    "store": 0,
 }
 DAY = 86_400_000
 
@@ -125,7 +127,7 @@ class KnowledgeCase(unittest.TestCase):
     UPGRADES = (
         *(OUTBOX_TABLES, KNOWLEDGE_TABLES, REPAIR_TABLES, RECONCILING_TABLES),
         *(AMENDING_TABLES, VOUCHER_TABLES, BYPASSED_TABLES, ACT_TABLES),
-        *(SILENCE_TABLES, CONTEST_TABLES),
+        *(SILENCE_TABLES, CONTEST_TABLES, RUN_TABLES),
     )
     people = read_people({})
     # What this zone declares otherwise: the entries of these people, and its rules.

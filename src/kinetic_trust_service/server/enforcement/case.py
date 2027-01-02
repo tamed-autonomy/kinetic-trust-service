@@ -29,9 +29,18 @@ from ..common.decision import VALID, decide, decide_error, refuse_early
 from ..common.proof_check import DECISION, FULLY_VERIFIED, PROOF, proof_check
 from ..common.reservations import is_used, reserve
 from ..common.rules import ALGORITHM, digest, size_of
-from ..common.sources import Evidence, LiveSources, Roots, Sources, claims_again
+from ..common.sources import (
+    Evidence,
+    LiveSources,
+    Roots,
+    Sources,
+    claims_again,
+    estimate,
+)
+from ..common.supervisors import is_stricter
 from .questions import Bond
 from .signature import sign_geometry
+from .software import Moment, TooOld, about, wish_of
 
 __all__ = ["Case"]
 
@@ -43,11 +52,13 @@ _USED_UP = "RB_REPLAY", "RB_COLLISION"
 
 
 class Case:
-    """``questions`` knows the supervisors, if there are any."""
+    """``questions`` knows the supervisors, if there are any. ``software`` is what the
+    zone has made of KTP's software profile."""
 
-    def __init__(self, rules, attempt, *, decision_id, questions):
+    def __init__(self, rules, attempt, *, decision_id, questions, software):
         self._rules = rules
         self._questions = questions
+        self._software = software
         # What supervisors were asked before about this request, or None.
         self.question = None
         # What a refusal asks them now, and what they said about this request. Both
@@ -55,8 +66,13 @@ class Case:
         self.asked = self.agreement = None
         self.attempt = attempt
         self.decision_id = decision_id
-        # The Oracle's answer.
-        self.facts = None
+        # What the Oracle was told of the request last, its answer, and to which question.
+        self.wish = self.facts = self.answered = None
+        # The supervision that somebody has asked for already.
+        self._least = "stable"
+        # What KTP's software profile makes of the answer, and how Library came to its
+        # result without that.
+        self._moment = self._evaluated = None
         # The answer to the caller, if it is not one about an action.
         self.refusal = attempt.refusal
         # What the Oracle said last about its keys, this proof, and who stands behind
@@ -112,7 +128,7 @@ class Case:
         try:
             return self._prepare(behind, now=now, clock_healthy=clock_healthy)
         except Exception as error:
-            return self._fail(error)
+            return self.fail(error)
 
     def _prepare(self, behind, *, now, clock_healthy):
         attempt, rules = self.attempt, self._rules
@@ -142,11 +158,32 @@ class Case:
         self._geometry = self._evaluate_geometry(basis)
         return None
 
+    def look_for_question(self, db):
+        """Look whether somebody was asked about this before, and for which level."""
+        attempt = self.attempt
+        found = self._questions.find(db, attempt.request_id, agent=attempt.agent)
+        if found is not None:
+            self._least = found.level
+
+    def ask(self, there):
+        """Return what the Oracle has to know of the request. ``there`` says for each
+        level since when everybody can be reached whom it needs."""
+        subject = about(self.attempt, self.operation)
+        self.wish = wish_of(subject, least=self._least, there=there)
+        return self.wish
+
+    @property
+    def software_ends(self):
+        """Return until when the Oracle's decision about this moment counts, or None if
+        nothing was permitted."""
+        return self._moment and self._moment.ends
+
     @property
     def proof_ends(self):
         return self._basis["metadata"]["exp"]
 
-    def _fail(self, error):
+    def fail(self, error):
+        """Refuse the action because something went wrong with it."""
         proof, account = self.attempt.proof, self._account()
         return decide_error(proof, error, "EVALUATION_ERROR", account)
 
@@ -231,9 +268,13 @@ class Case:
         """Return the decision, and use the request up in the transaction of ``db``."""
         try:
             decision = self._decide(db, facts, now=now, clock_healthy=clock_healthy)
-            reason = self._look_beyond(db, decision)
+            reason = self._look_beyond(db, decision) or self._look_at_moment(
+                decision, now=now
+            )
+        except TooOld:
+            raise
         except Exception as error:
-            return self._fail(error)
+            return self.fail(error)
         return decision if reason is None else decision.refuse(reason)
 
     def _look_beyond(self, db, decision):
@@ -252,21 +293,49 @@ class Case:
             return "SUPERVISION_REFUSED"
         return None
 
+    def _look_at_moment(self, decision, *, now):
+        """Name what stands against the action in the state of the system, or None."""
+        if decision.reason not in (VALID, "SUPERVISION_REQUIRED"):
+            return None
+        verifier, result, core = self._evaluated
+        if self._moment.needs_more(result.supervision):
+            self._least = result.supervision
+            raise TooOld
+        account = decision.account
+        return self._moment.look(
+            *(verifier, result),
+            operation=self.operation,
+            e_trust=account.e_trust,
+            estimate=estimate(core, json.loads(self._rules.policy.deployment)),
+            known=account.live_e_trust is not None,
+            now=now,
+        )
+
     def _decide(self, db, facts, *, now, clock_healthy):
         evidence = Evidence(**facts["evidence"])
         self._say(facts["keys"][PROOF], facts["proof"]["revoked"], evidence)
-        self.facts = facts
+        self.facts, self.answered = facts, self.wish
+        self._moment = Moment(
+            *(self._rules, self._software, about(self.attempt, self.operation)),
+            wish=self.wish,
+            facts=facts,
+        )
+        # The Oracle can ask for more than Library does. Then that is what counts here, or
+        # nobody would be asked.
+        least = self._moment.level
+        if self.question is not None and is_stricter(self.question.level, least):
+            least = self.question.level
         sources = Sources(self._rules.policy, self.operation, lambda _: evidence)
         live = LiveSources(sources)
+        verifier = self._install(db, sources, live)
         result = evaluate_invocation(
-            self._install(db, sources, live),
+            verifier,
             self._invocation(facts["readiness"]),
             now=now,
             clock_healthy=clock_healthy,
-            minimum_supervision=(
-                "stable" if self.question is None else self.question.level
-            ),
+            minimum_supervision=least,
         )
+        self._evaluated = verifier, result, live.core
         account = self._account(
             claims=self._claims(result.association),
             core=live.core,

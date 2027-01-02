@@ -758,12 +758,12 @@ class Waiting(EnforcingCase):
 class Stopping(EnforcingCase):
     """The Oracle takes something back while a request is on its way."""
 
-    def stop(self, *who, times=99):
+    def stopping(self, *who, times=99):
         """Stop when the Oracle has given its facts, but nothing was done yet."""
 
         def act(what):
             if what == FACTS and self.oracle.asked.count(FACTS) <= times:
-                self.gate._count_stop(*who)
+                self.count_stop(*who)
 
         return act
 
@@ -772,17 +772,17 @@ class Stopping(EnforcingCase):
             with self.subTest(who=who):
                 self.start()
                 name = f"request-{who[0]}".replace(":", "-")
-                self.oracle.after = self.stop(*who, times=1)
+                self.oracle.after = self.stopping(*who, times=1)
                 self.assertEqual(self.send(request_id=name).status, 200)
                 self.assertEqual(self.oracle.asked, [EVIDENCE, FACTS, FACTS])
 
     def test_a_stop_for_another_agent(self):
-        self.oracle.after = self.stop(OTHER)
+        self.oracle.after = self.stopping(OTHER)
         self.assertEqual(self.send().status, 200)
         self.assertEqual(self.oracle.asked, [EVIDENCE, FACTS])
 
     def test_stops_without_end(self):
-        self.oracle.after = self.stop(None)
+        self.oracle.after = self.stopping(None)
         self.denied("FACTS_TOO_OLD", *SILENT)
 
     def test_what_is_taken_back_after_the_facts(self):
@@ -813,7 +813,7 @@ class Stopping(EnforcingCase):
                 def act(what, change=change):
                     if what == FACTS and self.oracle.asked.count(FACTS) == 1:
                         change()
-                        self.gate._count_stop(None)
+                        self.count_stop(None)
 
                 self.oracle.after = act
                 self.denied(reason, *error)
@@ -833,7 +833,7 @@ class Stopping(EnforcingCase):
         async def both():
             acting = asyncio.create_task(self.gate.enforce(self.request()))
             await asyncio.to_thread(inside.wait, 5)
-            stopping = asyncio.create_task(self.gate.stop(AGENT))
+            stopping = asyncio.create_task(self.gate.stop(AGENT, **self.sender()))
             stopping.add_done_callback(lambda _: events.append("stopped"))
             await asyncio.sleep(0.05)
             self.assertEqual(events, [])
@@ -1016,6 +1016,7 @@ class Declaring(EnforcingCase):
             *(self.rules, read_attempt(self.rules, self.request())),
             decision_id="",
             questions=self.questions,
+            software=self.software,
         )
         unsupervised = "SUPERVISION_UNAVAILABLE"
 
@@ -1059,13 +1060,17 @@ class Declaring(EnforcingCase):
 class EndingCase(EnforcingCase):
     """The program ends in the middle of a request, as if somebody had killed it."""
 
-    def end_after(self, moment, request=None, **supervised):
+    def end_after(self, moment, request=None, *, least="stable", **supervised):
         self.start()
         request = request or self.request()
         path = f"/v1/trust-proofs/{self.proof['proof_id']}/evidence"
         answers = {
             "evidence": asyncio.run(self.oracle.ask("GET", path)).json(),
-            "facts": self.ask(self.proof, request_id=request.request_id),
+            "facts": self.ask(
+                self.proof,
+                request_id=request.request_id,
+                execution=self.wish_about(request, least),
+            ),
         }
         caller = {name: getattr(request.caller, name) for name in _CALLER}
         given = {
@@ -1075,6 +1080,8 @@ class EndingCase(EnforcingCase):
             "now": self.now // 1000,
             "store": str(self.pep_path),
             "owner": self.pep,
+            "oracle": self.owner,
+            "there": self.there(),
             "rules": self.rules_body,
             "request": {
                 "caller": caller,
@@ -1145,6 +1152,7 @@ class Signing(EnforcingCase):
             read_attempt(self.rules, self.request(request_id=content["request_id"])),
             decision_id=record["record_id"],
             questions=self.questions,
+            software=self.software,
         )
         now = self.now // 1000
         self.assertIsNone(case.prepare(behind, now=now, clock_healthy=True))
@@ -1331,7 +1339,7 @@ class Signing(EnforcingCase):
                 self.start()
                 key = self.pep_keys.current(GEOMETRY)
                 key = replace(key, not_after=self.now // 1000 + 1)
-                self.oracle.after = lambda what, late=late: (
+                self.oracle.before = lambda what, late=late: (
                     what == FACTS and self.pass_time(1 + late)
                 )
                 with (

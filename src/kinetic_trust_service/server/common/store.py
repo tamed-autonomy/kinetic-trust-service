@@ -216,6 +216,8 @@ class Store:
         self._held = _hold(self._path)
         self._db = self._files = None
         self._follower = None
+        # See ``watch``.
+        self._look = self.sure = None
         # The last program may have ended before it could overwrite everything.
         self.untidy = True
         try:
@@ -364,7 +366,9 @@ class Store:
             for name, value, _ in unusual:
                 self._db.execute(f"PRAGMA {name} = {value}")
             try:
+                sure = self.sure
                 with _transaction(self._db, "BEGIN IMMEDIATE") as db:
+                    before = db.total_changes
                     if self._follower is not None:
                         self._follower.begin()
                     yield db
@@ -372,9 +376,22 @@ class Store:
                     self.check()
                     if self._follower is not None:
                         self._follower.end(db, wait=wait)
+                    # Without a change, nothing goes to the disk.
+                    if wait and self._look and db.total_changes > before:
+                        sure = self._look(db)
+                self.sure = sure
             finally:
                 for name, _, value in unusual:
                     self._db.execute(f"PRAGMA {name} = {value}")
+
+    def watch(self, look):
+        """Keep in ``sure`` what ``look(db)`` finds in the newest transaction that the
+        disk has for certain. That begins with the next one that waits for it.
+
+        If ``look`` finds something new, it has to write that into a row. SQLite leaves
+        the disk alone for a change that leaves each row as it was.
+        """
+        self._look = look
 
     def share(self, follower):
         """Let somebody hear of each change from now on, before it counts.

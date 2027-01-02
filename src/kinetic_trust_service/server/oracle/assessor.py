@@ -43,7 +43,10 @@ _ORDER = (
     "assessor_id",
     *INSTRUCTIONS,
 )
-_TESTED = ("software", "method", "path", "parameters", "parameter_range")
+_TESTED = (
+    *("software", "method", "path", "irreversibility"),
+    *("parameters", "parameter_range"),
+)
 _DIGESTS = ("environment_digest", "parameters_digest")
 _LAST_SECOND = 2**53 - 1
 

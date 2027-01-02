@@ -75,6 +75,9 @@ class Example(unittest.TestCase):
             r"Entered: verify, by Example Audit",
             r"closed at \S+: the standing is at most 27\.",
             r"the Oracle refuses: POLICY_VIOLATION: This action needs a readiness test",
+            r"The agent itself has to look at it again, until \S+Z: ",
+            r'"text": "All programs are running."',
+            r"agreed to request-",
             r"request-[0-9a-f-]+ was done, by the decision dr-",
             r"Everything is stopped",
         )
@@ -97,6 +100,7 @@ class Example(unittest.TestCase):
     def test_from_a_question_to_an_agreement(self):
         self.says(
             "one_agreement.py",
+            r"Nothing waits for you",
             r"needs somebody who agrees",
             r"about (request-\S+): supervisor:zone:example:supervisor-1",
             r"request-\S+  until \S+Z  assisted  agent:",

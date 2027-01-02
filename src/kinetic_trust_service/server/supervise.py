@@ -55,6 +55,7 @@ class Question:
 
     ``operation`` is the whole request, and ``method`` and ``path`` where it goes.
     ``answers`` has everybody who is asked, and True, False or None for no answer yet.
+    ``e_trust`` is None if it cannot be measured now, because a sensor is silent.
     ``digest`` names what everybody signs, and is the same as long as that is.
     """
 
@@ -66,7 +67,7 @@ class Question:
     path: str
     level: str
     action_risk: float
-    e_trust: float
+    e_trust: float | None
     asked_at: int
     ends_at: int
     answers: dict
@@ -129,7 +130,7 @@ def _read_question(body, rules, supervisors):
             } as terms,
             "answers": list(answers),
             "action_risk": int() | float() as risk,
-            "e_trust": int() | float() as trust,
+            "e_trust": int() | float() | None as trust,
         } if (
             is_request_id(first)
             and _THUMBPRINT.fullmatch(key_id)

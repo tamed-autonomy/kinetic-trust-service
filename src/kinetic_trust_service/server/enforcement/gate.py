@@ -8,11 +8,13 @@ confirmed is known to every action that is done later.
 import asyncio
 import logging
 from contextlib import suppress
+from dataclasses import dataclass
 
 from ..common.client import CallFailed
 from ..common.clock import steady
 from ..common.decision import VALID
 from ..common.documents import read_object
+from ..common.execution import check_state
 from ..common.geometry import GEOMETRY
 from ..common.keys import KeyInside
 from ..common.names import DECISION_HEADER
@@ -26,6 +28,7 @@ from ..common.turns import Turns
 from ..common.web import Response, json_response
 from .attempt import read_attempt
 from .case import Case
+from .software import TooOld
 from .target import REPORT_TABLES, is_taken, say_done, write_report
 
 __all__ = ["ENFORCEMENT_TABLES", "Gate"]
@@ -45,12 +48,20 @@ _LONGEST_WAIT = 1
 _REQUESTS, _SECONDS = 200, 10
 
 
-class _TooOld(Exception):
-    """The facts are from too long ago, or something was taken away since then."""
-
-
 class _NoAnswer(Exception):
     """The Oracle does not say what this program has to know."""
+
+
+@dataclass(frozen=True)
+class _Question:
+    """How it was when the Oracle was asked."""
+
+    # How many stops there were, and how far the Oracle was.
+    stops: tuple
+    reached: tuple
+    at: float
+    # How long the answer took, in seconds.
+    waited: float
 
 
 async def _to_its_end(function, *arguments):
@@ -91,7 +102,10 @@ class Gate:
 
     ``questions`` asks supervisors, if an action needs them. ``observing`` looks later
     at what each decision has done. ``daily`` limits how many
-    decisions about one agent are recorded in a day. ``problems`` says what
+    decisions about one agent are recorded in a day. ``software`` is what the zone has
+    made of KTP's software profile. ``reached`` knows how far the Oracle was before, and
+    ``there`` says for each level since when its supervisors can be reached. ``problems``
+    says what
     keeps this program from doing its work. With any, nothing is decided, because the
     decision could not be recorded. ``unexplained`` says whether the protected data
     shows something that nobody has permitted. Then every action is refused.
@@ -109,6 +123,9 @@ class Gate:
         questions,
         observing,
         daily,
+        software,
+        reached,
+        there,
         problems=lambda: [],
         unexplained=lambda db: False,
         steady=steady,
@@ -122,6 +139,9 @@ class Gate:
         self._questions = questions
         self._observing = observing
         self._daily = daily
+        self._software = software
+        self._reached = reached
+        self._there = there
         self._problems = problems
         self._unexplained = unexplained
         self._steady = steady
@@ -131,17 +151,22 @@ class Gate:
         # How many stops there were for everybody, and for each agent.
         self._stops = {None: 0}
 
-    async def stop(self, agent=None):
+    async def stop(self, agent=None, *, oracle, state):
         """Let no action be done with facts that this program has or waits for.
 
-        An action that is being done now is finished before this returns.
+        An action that is being done now is finished before this returns. ``state`` says
+        how far the ``oracle`` is that sends the stop. Return the name of its run about
+        which it has to say more, or None.
         """
-        await asyncio.to_thread(self._count_stop, agent)
+        return await asyncio.to_thread(self._count_stop, agent, oracle, state)
 
-    def _count_stop(self, agent):
-        # Actions are done under the same lock.
-        with self._store.write():
+    def _count_stop(self, agent, oracle, state):
+        # Actions are done under the same lock. The Oracle relies on this from now on, so
+        # the disk has to have it: an old copy of the Oracle must not get through after a
+        # loss of power.
+        with self._store.write() as db:
             self.count_stop(agent)
+            return self._reached.stop(db, oracle, state)
 
     def count_stop(self, agent=None):
         """Do what ``stop`` does, in a transaction that somebody else began."""
@@ -154,7 +179,12 @@ class Gate:
         """Answer a request for an action. Do the action only if it is permitted."""
         attempt = read_attempt(self._rules, request)
         name = new_name(_DECISION)
-        case = Case(self._rules, attempt, decision_id=name, questions=self._questions)
+        case = Case(
+            *(self._rules, attempt),
+            decision_id=name,
+            questions=self._questions,
+            software=self._software,
+        )
         async with self._turns.take(attempt.agent):
             if await asyncio.to_thread(self._problems):
                 raise Refusal(503, "UNAVAILABLE", "No action can be decided now")
@@ -195,18 +225,18 @@ class Gate:
             if refused is not None:
                 return await self._refuse(case, refused)
             for _ in range(_TRIES):
+                # Whoever takes over in between lets a stop count.
                 stops = self._stops_for(case.attempt.agent)
-                asked_at = self._steady()
-                facts = await self._ask_facts(case.attempt)
+                reached, asked_at = self._reached.known(), self._steady()
+                facts = await self._ask_facts(case, *reached)
                 waited = self._steady() - asked_at
+                question = _Question(stops, reached, asked_at, waited)
                 if facts is None:
                     refused = case.refuse("PROOF_UNKNOWN", proof_is_invalid=True)
                     return await self._refuse(case, refused)
                 try:
-                    return await _to_its_end(
-                        *(self._settle, case, facts, stops, asked_at, waited)
-                    )
-                except _TooOld:
+                    return await _to_its_end(self._settle, case, facts, question)
+                except TooOld:
                     continue
         except _NoAnswer as error:
             _LOG.warning("the Oracle does not answer: %s", error)
@@ -238,16 +268,25 @@ class Gate:
             await self._ask("GET", f"/v1/trust-proofs/{proof_id}/evidence")
         )
 
-    async def _ask_facts(self, attempt):
-        """Return the facts for one request, or None if its proof does not count."""
+    async def _ask_facts(self, case, oracle, known):
+        """Return the facts for one request, or None if its proof does not count.
+
+        ``known`` is how far this ``oracle`` was before. If another one is in charge since
+        then, its numbers would be compared with the wrong ones.
+        """
+        if oracle is None:
+            raise _NoAnswer("no Oracle is in charge")
+        attempt = case.attempt
         question = {
             "agent_id": attempt.agent,
             "operation": attempt.action.operation,
             "request_id": attempt.request_id,
             "proof_id": attempt.proof_id,
+            "execution": case.ask(self._there()),
+            "known_run": known and known.run,
         }
         # To ask twice after a lost connection changes nothing.
-        reply = await self._ask("POST", "/v1/facts", question, again=True)
+        reply = await self._ask("POST", "/v1/facts", question, again=True, of=oracle)
         return None if reply.status == 404 else self._read(reply)
 
     def _prepare(self, case, behind):
@@ -258,6 +297,7 @@ class Gate:
             self._behind[case.attempt.proof_id] = behind
             # If this fails, the signature is made later, and that says why.
             with suppress(Exception), self._store.read() as db:
+                case.look_for_question(db)
                 case.sign_ahead(
                     KeyInside(self._keys, db, GEOMETRY),
                     now=reading.time,
@@ -265,15 +305,18 @@ class Gate:
                 )
         return refused
 
-    def _settle(self, case, facts, stops, asked_at, waited):
+    def _settle(self, case, facts, asked):
         """Decide, do the action if that is permitted, and record it, all at once.
 
         A refusal counts even if the facts for it are older. It permits nothing.
         """
         attempt, written = case.attempt, None
         with self._store.write() as db:
-            if stops != self._stops_for(attempt.agent):
-                raise _TooOld
+            if asked.stops != self._stops_for(attempt.agent):
+                raise TooOld
+            if (refused := self._look_at_state(db, case, facts, asked)) is not None:
+                self._record(db, case, refused)
+                return refused
             reading = self._clock.read()
             decision = self._evaluate(db, case, facts, reading)
             decision, reading = self._look_again(case, decision)
@@ -290,15 +333,15 @@ class Gate:
             # To sign took time as well.
             decision, reading = self._look_again(case, decision)
             if decision.reason == VALID:
-                age = self._steady() - asked_at
+                age = self._steady() - asked.at
                 if age > _FRESH_SECONDS:
                     # If it is always so slow, nothing can be permitted.
                     _LOG.warning(
                         "the facts for a decision were %.1f ms old, and may be %d. "
                         "The Oracle took %.1f of them",
-                        *(each * 1000 for each in (age, _FRESH_SECONDS, waited)),
+                        *(each * 1000 for each in (age, _FRESH_SECONDS, asked.waited)),
                     )
-                    raise _TooOld
+                    raise TooOld
                 written = write_report(
                     db,
                     attempt,
@@ -310,6 +353,17 @@ class Gate:
             case.supervise(db, decision)
             self._record(db, case, decision, carrier, written)
         return decision
+
+    def _look_at_state(self, db, case, facts, asked):
+        """Refuse the action if the Oracle has less than it had before."""
+        try:
+            state = facts["execution"]["state"]
+            check_state(state, "state")
+        except Exception as error:
+            return case.fail(error)
+        if self._reached.take(db, asked.reached, state):
+            return None
+        return case.refuse("ORACLE_SET_BACK")
 
     def _evaluate(self, db, case, facts, reading):
         """Let Library decide, unless somebody has to answer first. The name of the
@@ -345,6 +399,8 @@ class Gate:
             over = reading.time >= case.proof_ends
             reason = "NATIVE_EVALUATION_EXPIRED"
             return decision.refuse(reason, proof_is_invalid=over), reading
+        if reading.time >= case.software_ends:
+            raise TooOld
         try:
             case.attempt.admit()
         except Refusal as refusal:
@@ -440,6 +496,7 @@ class Gate:
             "facts_taken_at": facts and facts["taken_at"],
             "evidence": evidence,
             "readiness": facts and facts["readiness"],
+            "execution": facts and {**case.answered, **facts["execution"]},
             "question": case.asked,
             "agreement": case.agreement,
         }

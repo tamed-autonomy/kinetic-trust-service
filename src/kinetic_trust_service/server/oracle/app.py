@@ -31,7 +31,8 @@ from ..common.program import (
     ProgramRefused,
     after_in,
 )
-from ..common.proof_check import DECISION, PROOF
+from ..common.execution import SoftwareProfile
+from ..common.proof_check import DECISION, EXECUTION, PROOF
 from ..common.records import write_time
 from ..common.restored import RESTORED_TABLES
 from ..common.start import start
@@ -53,7 +54,8 @@ from .evidence import (
 )
 from .facts import Facts
 from .measuring import MEASURING_TABLES, Measuring
-from .proofs import LONGEST_PROOF, PROOF_TABLES, Proofs
+from .proofs import LONGEST_PROOF, PROOF_TABLES, TRUST_COLUMN, Proofs
+from .progress import RUN_TABLES, Progress
 from .publishing import Publishing
 from .repairs import REPAIR_TABLES
 from .silence import SILENCE_TABLES
@@ -85,9 +87,11 @@ UPGRADES = (
     RESTORED_TABLES,
     (*SILENCE_TABLES, *CONTEST_TABLES),
     MIRROR_TABLES,
+    TRUST_COLUMN,
+    RUN_TABLES,
 )
 
-_PURPOSES = (PROOF, DECISION, ACT)
+_PURPOSES = (PROOF, DECISION, EXECUTION, ACT)
 # So often the Oracle in charge looks whether it still is, in seconds.
 _PAUSE = 1
 
@@ -202,6 +206,9 @@ class Oracle:
         )
         self._after = after
         try:
+            # Nobody has stored anything in this run yet.
+            self._progress = Progress(self.program.store)
+            self.program.ends.append(self._progress.leave)
             # What follows already writes, so the standby has to hear of it.
             self.leading = self._lead(reply)
             self._make(directory, zone_directory)
@@ -292,15 +299,29 @@ class Oracle:
             daily=daily,
             **tools,
         )
-        self.facts = Facts(rules, measuring, self.proofs, keys=program.keys)
         self.pep = Link(partial(program.client, "pep"))
-        self.stops = Stops(self.pep, program.store, **tools)
+        self.stops = Stops(
+            *(self.pep, program.store),
+            progress=self._progress,
+            longest=rules.execution.longest_stop_ms,
+            # One that fails is tried again in time.
+            every=rules.execution.stop_max_age / 3,
+            **tools,
+        )
+        self.facts = Facts(
+            *(rules, measuring, self.proofs),
+            keys=program.keys,
+            profile=SoftwareProfile(rules, program.declaration.supervisors),
+            progress=self._progress,
+            stop=lambda: self.stops.last,
+        )
         self._turns = Turns(
             2 * len(rules.actions) + _MORE_PROOFS, seconds=_LONGEST_WISH
         )
         self._filings = Turns(_FILINGS, seconds=_LONGEST_WISH, at_once=_AT_ONCE)
-        program.tasks.append(self.pep.hold)
+        program.tasks += [self.pep.hold, self.stops.watch]
         program.advice += [self.knowledge.warnings, daily.warnings]
+        program.advice.append(self.stops.warnings)
         program.jobs += [self.proofs.forget, daily.close, *self.knowledge.jobs]
         program.tell_revocation = partial(self.stops.tell, "key_revoked")
         if program.declaration.published is not None:

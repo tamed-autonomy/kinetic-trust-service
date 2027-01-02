@@ -35,7 +35,7 @@ def ranged(level):
 
 
 class SupervisedCase(EnforcingCase):
-    """``level`` is the one that the action needs."""
+    """``level`` is the one that the action needs. Everybody can be reached."""
 
     level = ASSISTED
     declared = supervision()
@@ -59,6 +59,9 @@ class SupervisedCase(EnforcingCase):
     def certify(self, kind, name, **more):
         now = datetime.fromtimestamp(1_800_000_000 - 30, UTC)
         return self.zone.issue(kind, name, now=now, **more)
+
+    def there(self):
+        return {"assisted": self.now, "regulated": self.now}
 
     def make_questions(self, **shared):
         return Questions(

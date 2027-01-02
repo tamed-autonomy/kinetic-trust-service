@@ -78,6 +78,7 @@ together. Nobody has tested whether they fit your zone.
 | `boundary` | The resources, which classes of agents may act, and who outside can be affected |
 | `mass_ceiling` | The most trust that anybody can have here |
 | `margins` | How much room an action needs to be allowed, and what happens with less |
+| `execution` | What the store and the zone have to be able to take before an action is done |
 | `repair` | What a breach costs, how fast it is repaired, and how many the zone can bear |
 | `assessors` | The public keys of those who test agents |
 | `actions` | Everything that an agent can ask for |
@@ -104,6 +105,36 @@ These notes belong to this package, and do not count. The other two limits say h
 objects an action can change, and how many receivers it can reach. KTP wants all three.
 An action here writes one report into one store, so write 1 for both. A higher number
 permits nothing more.
+
+Two more members say what happens if an action was wrong:
+
+- `irreversibility` is a number from 0, easy to undo, to 1, which nobody can undo. It is
+  part of the readiness test, so the assessor signs it.
+- `consequence` is the kind of consequence in the words of KTP's hand-back
+  specification. `Logistics` is for example a draft or a schedule, and `Coordination` an
+  agreement between agents. The third kind, `Relational`, needs somebody who hands the
+  action back. Nobody can do that here, so the rules refuse it.
+
+The `checks` of each action need `rollback`: somebody has tried to undo it. Without a
+way back that was tried, nobody can do the action.
+
+**Before an action is done.** More trust does not help if the store is full or a stop
+would come too late. KTP's software profile names six such conditions, and `execution`
+says how this zone judges them:
+
+| Member | Content |
+|---|---|
+| `load` | The signal that says how busy the store is. It needs a sensor in `sensors`, and can be one that a Risk Factor uses as well. Its feeds have an `interval_ms` of 1000 at least. |
+| `longest_stop_ms` | How long a stop may take until the enforcement point has confirmed it, in milliseconds. 2000 at most. If it takes longer, nobody can do anything. |
+| `max_age_seconds` | For how many seconds counts what was seen: `stop` is for the time that a stop has taken, and `supervision` for a supervisor who was there. At least 5 each. |
+| `shares` | How much of the trust value each condition takes away if it is as bad as can be, from 0 to 1 |
+
+The trust value for an action is multiplied with 1 − share × condition for each of the
+four `shares`. With a share of 0.2 for `load`, a store that is half full leaves 90 percent.
+The other two conditions have no share: an action that is new, or that nobody has tried to
+undo, is refused. What is left can need [more supervision](#who-has-to-agree) than the trust
+itself, or be too little for the action. [Below](#the-state-of-the-system) is how both
+programs find that out.
 
 **Free text.** One content means that every other text is another action with another
 readiness test. With `parameter_range`, an action takes any content inside of the
@@ -1629,6 +1660,9 @@ of the request and the proof. The Oracle measures again and answers with the evi
 the state of the agent, whether the proof is revoked, the keys, and a signed decision
 about the readiness test. These facts count for that moment only.
 
+They also have what the Oracle signs about [the state of the system](#the-state-of-the-system),
+how long the last stop took, and how far its own memory has come.
+
 In the evidence, `agent` is null if it is still the same as for the proof. The
 enforcement point has it from there already, with the whole history.
 
@@ -1641,10 +1675,25 @@ Then it tells the enforcement point at once, and waits 2 seconds at most. The an
 the header `X-KTP-Stop`:
 
 - `complete`: the enforcement point has dropped the facts that it had. No request that
-  it lets through from now on rests on what was true before.
+  it lets through from now on rests on what was true before. It also has on its disk how far
+  the Oracle is, so [an old copy of the Oracle](#the-state-of-the-system) cannot bring back
+  what was taken away, not even after a power cut.
 - `unconfirmed`: it has not answered. The change counts all the same, but a request
   that was checked just before can still go through. The Flight Recorder has the
   reason, and `ktp-admin` prints a warning.
+
+**How long a stop takes is part of every decision.** The Oracle measures it from the moment
+when it sends the stop until the enforcement point has confirmed it. So that there is always
+a new measurement, it also sends stops that change nothing, three times in
+`rules.execution.max_age_seconds.stop`. The one counts that began last. If that took longer
+than `longest_stop_ms`, or if nobody confirmed it, no action can be done. That also counts
+for a stop that is still on its way and has taken longer already. The status page of the
+Oracle says so, and the next try comes a second later.
+
+The Oracle uses one clock for both ends, which nobody can set, and rounds up to a whole
+millisecond. The way of the answer is in it as well, so the facts are gone a little earlier
+than it says. What is not in it is the time before: until somebody has noticed what is wrong,
+and until the Oracle has stored it.
 
 Neither stops work that has already begun. Changing or removing an agent also revokes
 its proofs. If an agent revokes its own proof again, nothing changes, so there is no
@@ -1808,14 +1857,17 @@ nothing, never overwrites the other one, and does not take over.
 - If the other one is away, or misses something, too, nobody works. `oracle show` says what is
   wrong. Start the right one, or put the right database back. If there is none, use `oracle
   give` with `--lose-changes` for the one that has more. The other one gets what that one has,
-  and what it alone had is gone.
+  and what it alone had is gone. From then on, the enforcement point also takes that one as it
+  is, and [asks no longer](#the-state-of-the-system) for what it had before.
 - One whose database was set back never sends a record again, because the Flight Recorder has
   newer ones with this name, and refuses it with `SENDER_IS_BEHIND`. Replace it by a new empty
   one, as below, also if it follows the other one by now.
 
 A copy that misses only the very last change looks like an Oracle that has just failed. If the
 standby is not there, misses something or cannot work, the one in charge goes on after ten
-seconds, and nobody notices that this change is gone.
+seconds. If the enforcement point has heard of that change, which it always does if somebody
+has confirmed a stop, [it permits nothing](#the-state-of-the-system) even so. Otherwise nobody
+notices that the change is gone.
 
 **Replace one that is lost for good.** Make a new empty one with a name that was never used,
 declare it in the place of the lost one, revoke the certificate of the former one, and restart
@@ -1940,7 +1992,8 @@ It decides one request after the other, and takes 200 in 10 seconds from one age
    the proof said has to hold again, with the readings of now.
 4. The limits: none of the three sizes is larger than permitted. Nobody has to agree to
    an action that is too large.
-5. The last moment: the clock, the end of the proof and the certificate of the agent
+5. [The state of the system](#the-state-of-the-system): it can take the action now.
+6. The last moment: the clock, the end of the proof and the certificate of the agent
    are looked at again, right before the action is done.
 
 The facts count for a tenth of a second from the moment of the question, and the action
@@ -1954,6 +2007,67 @@ A [stop](#when-something-is-taken-away) ends all facts at once. If the Oracle co
 
 The report, the end of the request ID and the record of the decision are one
 transaction. If the program is killed, all three are there, or none.
+
+### The state of the system
+
+Trust in an agent does not say whether the system can take an action just now. KTP's software
+profile asks that, with six pieces of evidence:
+
+| Piece | What it is here |
+|---|---|
+| Load | The newest reading of the signal that `rules.execution.load` names |
+| Time of a stop | [The last one](#when-something-is-taken-away), and when that was |
+| Irreversibility | What the rules declare for the action |
+| Way back | The check `rollback` of the readiness test |
+| Novelty | None, because an action that no readiness test is for is refused anyway |
+| Supervision | Since when those can be reached who would have to agree |
+
+Each one counts for a time, and [the rules](#the-rules) say how much trust it takes away. A
+reading of the load counts until its feed would be silent, which is after five intervals.
+What is from the future does not count at all. The Oracle signs the result as a
+`ktp-software-substrate-decision-v1`: the risk, the trust that is left, the supervision that
+this needs, and the three limits. This counts in the second in which it was made, and in the
+next one. The enforcement point makes the same six pieces again from the facts, and Library
+compares everything right before the action is done. What the Oracle signed has to be at
+least as strict as what the enforcement point finds out. Such a decision alone permits
+nothing. All that is described above has to be right as well.
+
+The record of each decision has all of it in `execution`, so that somebody else can check it:
+what the enforcement point has asked (`parameters_digest`, `session_digest`, `sizes`, `least`
+and `there`), and what the Oracle has answered (`state`, `stop` and `decision`).
+
+**If too little trust is left**, the agent hears that the system cannot take an action of this
+risk now. The reason in the record is `KINETIC_CAPACITY_EXCEEDED`. It can be enough again as
+soon as the system has less to do.
+
+**An old copy of the Oracle.** The Oracle numbers its records, and says with each answer and
+each stop how far it is. The numbers of an old copy grow again as soon as it works, so they
+alone prove nothing. So each start of the Oracle has a name, and its database keeps how far
+each one has come. The enforcement point remembers the newest start that it has heard of, and
+the highest number of that one. If it meets another start, it asks what became of the one that
+it knows. An old copy does not know that one, or says less of it, however often somebody has
+started it meanwhile. Then it may have forgotten that something was taken away, and no action
+can be done any more. The status page says so, and the Flight Recorder gets a `system_event`
+with the `event` `oracle_set_back`, what the Oracle `had` before, and what it `has`.
+
+- **Put the right database back**, if you still have it, and start the Oracle. It can prove
+  that it has everything, and the Flight Recorder gets `oracle_has_all_again`. If the right
+  Oracle has run the whole time, because somebody has started the copy somewhere else, start it
+  once more.
+- If the Flight Recorder has taken records of the copy meanwhile, it refuses the right one from
+  then on, with `SENDER_IS_BEHIND`. Then make a [copy](#copies-and-the-way-back) of the right
+  database, and restore that under a new name. The guide for [a loss](#after-a-loss) says how.
+- If you do not have the right one any more, restore the newest copy under a new name. It asks
+  for what is missing.
+- If an Oracle has less than before without a new start, somebody has written into its
+  database while it ran. Then it can never prove that again. Restore a copy.
+
+The newest records do not count as long as they are not on the disk for certain. So a loss of
+power looks like no old copy. The Oracle keeps its newest 10,000 starts. Of several in a row
+that ended before they told anybody their name, it keeps only the first one. So an Oracle that
+cannot start, and tries it again and again, forgets nothing. But a start counts if somebody
+has killed it, or if it has tried to reach the enforcement point, also in vain. If the
+enforcement point knows none of those that are kept, it takes the database for an old copy.
 
 ### Who has to agree
 
@@ -1988,6 +2102,23 @@ is refused, and without `supervision` everything above `stable` is. A supervisor
 program here, or a command that somebody runs. People with a role of their own, as KTP-HUMAN
 describes them, come later. A change of `supervision` ends no readiness test, but it ends
 every open question.
+
+**Nobody is asked who cannot be reached.** KTP's software profile wants to know that somebody
+can be reached in the same time as [a stop takes](#when-something-is-taken-away), which is a
+second at most in the draft. **This package does not do that.** Nothing here calls a supervisor,
+who looks for questions. So whoever has looked in the last
+`rules.execution.max_age_seconds.supervision` seconds, which is 300 in the draft, counts as
+somebody who can be reached. Each of them still has to agree before the action is done, and
+in time. So somebody who has just left can only make the agent wait, and permits nothing. Let
+each supervisor look again and again, every minute for example. A level counts
+only if all of them are there. If not, an action that needs this level is refused at once, and
+the reason in the record is `SOFTWARE_RESTRICTED`. The status page says who is missing.
+
+- This also counts when the agent comes again after everybody has agreed.
+- The enforcement point forgets it when it restarts. After that, the supervisors first have to
+  look again.
+- As long as neither `assisted` nor `regulated` can be reached, every action has less trust
+  left, by the share of `supervision`. So it is in a zone without supervisors.
 
 **The way of a question:**
 
@@ -2033,7 +2164,8 @@ declaration names. **The rest they only repeat:**
 - In what is signed: the thumbprint of the agent's key, and the digest of the limits.
   `show` prints both.
 - Beside it: the trust in the agent, the name that the request had before, and what others
-  have answered.
+  have answered. The trust is missing if it cannot be measured now, because a sensor is
+  silent.
 
 **What an answer is worth.** It is about one request, with its content, its new
 `request_id`, the agent, the key of its certificate, the limits of the action and the level.
@@ -2223,8 +2355,8 @@ sovereignty constraint there is also `X-KTP-Veto-Type`.
 | 403 `SOVEREIGNTY_CONSTRAINT` | A framework forbids the action or has not answered |
 | 403 `TRUST_INSUFFICIENT` | The trust of now is too low for this risk |
 | 403 `TIER_RESTRICTION` | The agent hibernates, or its tier does not permit this |
-| 403 `POLICY_VIOLATION` | Anything else, such as an action that nobody declared, a breach, no readiness test, a request ID that was used, [somebody who has not agreed](#who-has-to-agree), or [something in the data that nobody permitted](#what-was-really-done) |
-| 503 `ORACLE_UNAVAILABLE` | The Oracle does not answer, or its facts got too old three times before the action could begin |
+| 403 `POLICY_VIOLATION` | Anything else, such as an action that nobody declared, a breach, no readiness test, a request ID that was used, [a system that is too busy, or nobody there who could agree](#the-state-of-the-system), [somebody who has not agreed](#who-has-to-agree), or [something in the data that nobody permitted](#what-was-really-done) |
+| 503 `ORACLE_UNAVAILABLE` | The Oracle does not answer, its database is [an old copy](#the-state-of-the-system), or its facts got too old three times before the action could begin |
 
 Each answer that has a record names it in `X-KTP-Decision-ID`. With that name the agent can
 [contest the decision](#what-an-agent-can-contest). The RFC has no header for it, so this one
@@ -2253,9 +2385,10 @@ example without a trusted clock, it answers 503 and records nothing. Of too many
 ### What it cannot do yet
 
 - **Fast decisions.** KTP-ENFORCE names 15 milliseconds as a target. On one Mac, a
-  request takes about 40, of which the facts are 13. With five attestations of people
-  behind the agent it takes about 68. The measured agent has a history of 500 acts,
-  which is the longest that the Oracle takes, and it asks without a pause.
+  request takes about 31, of which the facts are 14. With five attestations of people
+  behind the agent it takes about 36, and 16 for the facts. The measured agent has a
+  history of 500 acts, which is the longest that the Oracle takes, and it asks 14 times in
+  a second.
 - **Stop work that has begun.** An action here is one short write.
 - **People who supervise.** Whoever agrees is a program with a certificate, or somebody
   who uses one. KTP-HUMAN asks more of people: their workload, their training, and that they
@@ -2269,7 +2402,7 @@ example without a trusted clock, it answers 503 and records nothing. Of too many
 
 What an agent asks for leaves records, and they stay as long as declared. The record of
 a request without a proof has about 1 KiB, that of a proof 7, and one of an action that
-was done about 25. A full disk stops the zone. So the Oracle and the enforcement point
+was done about 31. A full disk stops the zone. So the Oracle and the enforcement point
 each record only `limits.daily_requests` requests of one agent in a day: the Oracle
 those for a proof, and the enforcement point those for an action.
 
@@ -2287,7 +2420,7 @@ them does anything. The status page names each agent that has reached its limit.
 what it does, or declare a larger number. Such an agent does not stop the others.
 While a program does not trust its clock, no day ends.
 
-With 20,000, one agent can fill about 700 MB a day in the Flight Recorder. An agent that
+With 20,000, one agent can fill about 800 MB a day in the Flight Recorder. An agent that
 acts all day needs a new proof for each action every 8 seconds, which makes 10,800.
 Refusals count as well. So declare more for an agent that does many different things all
 day.
@@ -2473,6 +2606,13 @@ program stops, it takes no new request and gives the running ones ten seconds.
 
 ## Where this differs from the RFC
 
+- KTP's software profile lets an action wait for somebody's agreement only if they can be
+  reached, and does not say how anybody knows that. Here it means that they
+  [asked for questions](#who-has-to-agree) a short time ago.
+- The same profile wants to know how long a stop takes, and not where that begins. Here it is
+  from the moment when the Oracle [sends the stop](#when-something-is-taken-away) until the
+  enforcement point has confirmed it. The time before that, in which the Oracle stores the
+  change, and the work that has already begun do not count.
 - KTP-CRYPTO derives the key for files from hardware IDs and the boot time. Such a
   key would be lost at each restart. This package uses a random secret file, or one
   that a passphrase protects (Argon2id with the Level 1 values of KTP-CRYPTO).

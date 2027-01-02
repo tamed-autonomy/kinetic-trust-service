@@ -4,6 +4,7 @@ import asyncio
 import io
 import json
 import shutil
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -45,6 +46,8 @@ from kinetic_trust_service.server.sense import Sensor
 from .oracle import OTHER, registration
 from .test_agent import WRITE
 from .test_enforcement_program import ActingCase
+from .test_oracle import BREACHES
+from .test_oracle_issuing import STOP
 from .test_restored import RestoredCase
 from .zone import AGENT, PASSPHRASE, Zone, another_port
 
@@ -87,7 +90,7 @@ class Tables(unittest.TestCase):
         }
         one = {
             *("owner", "floors", "signing_keys", "receipts", "witness", "unnamed"),
-            "proofs",
+            *("proofs", "runs"),
         }
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "state.db"
@@ -1189,6 +1192,92 @@ class Opening(PairCase):
         again.program.close()
         self.assertIsInstance(again, Standby)
         self.assertIsNone(again.reply)
+
+
+class Failing(PairCase):
+    def test_the_next_one_can_open_the_database(self):
+        """Also in the same process, and while somebody still has the first error."""
+        full = sqlite3.OperationalError("database or disk is full")
+        with (
+            patch.object(standby, "Progress", side_effect=full),
+            self.assertRaises(sqlite3.OperationalError) as caught,
+        ):
+            open_oracle(self.homes[TWO], self.zone.directory, ask=self.fail)
+        self.assertIs(caught.exception, full)
+        found = open_oracle(self.homes[TWO], self.zone.directory, ask=self.fail)
+        self.assertIsInstance(found, Standby)
+        found.program.close()
+
+
+class OldCopy(PairCase):
+    """One that had a standby starts as one. It has records before it is in charge, and
+    they are not those that the copy has lost."""
+
+    async def begin_alone(self):
+        """Begin with two, and take the second one out of the declaration."""
+        await self.begin()
+        for name in (ONE, TWO):
+            await self.stop(name)
+        await self.end(self.pep)
+        await self.end(self.recorder)
+        del self.homes[TWO], self.made[TWO]
+        del self.body["programs"]["oracle"]["standby"]
+        self.declare(version=3)
+        self.clients.clear()
+        await self.start_recorder()
+        self.pep = await self.start_pep()
+        await self.begin_again()
+
+    async def begin_again(self):
+        self.clients.clear()
+        await self.begin_oracle()
+        await self.until(lambda: (self.oracle.stops.last or {}).get("took_ms"))
+        await self.until(lambda: not self.oracle.program.problems())
+
+    def test_a_program_that_cannot_start(self):
+        """Somebody tries it again and again. The next one must not forget the last one
+        that has worked."""
+        for name, kind in ((TWO, Standby), (ONE, Oracle)):
+            home = self.homes[name]
+            for _ in range(3):
+                made = open_oracle(home, self.zone.directory, ask=self.fail)
+                self.assertIsInstance(made, kind)
+                made.program.close()
+            with Store.look(home / "state.db") as db:
+                found = db.execute("SELECT silent FROM runs").fetchall()
+            self.assertEqual(found, [(1,)])
+            self.body["programs"]["oracle"].pop("standby", None)
+            self.declare(version=3)
+
+    async def test_it_has_forgotten_a_breach(self):
+        await self.begin_alone()
+        file, copy = self.home / "state.db", self.home / "copy"
+        with (
+            closing(sqlite3.connect(file)) as now,
+            closing(sqlite3.connect(copy)) as db,
+        ):
+            now.backup(db)
+        copy.chmod(0o600)
+        # If it got the record of that, it would notice the old copy as well.
+        await self.end(self.recorder)
+        breach = {
+            "agent_id": AGENT,
+            "entry_class": "misattestation",
+            "breached_at": self.at(),
+            "affected": ["zone:test"],
+            "reason": "It said that it had asked",
+        }
+        reply = await self.ask("POST", BREACHES, breach)
+        self.assertEqual(reply.headers[STOP], "complete")
+        await self.stop(ONE)
+        copy.replace(file)
+        await self.start_recorder()
+        for _ in range(2):
+            await self.begin_again()
+            self.assertIn("is an old copy", " ".join(self.enforcer.program.problems()))
+            reply = await self.act(await self.issue())
+            self.assertEqual(reply.status_code, 503, reply.text)
+            await self.stop(ONE)
 
 
 if __name__ == "__main__":

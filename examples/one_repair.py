@@ -8,9 +8,10 @@ so the verifier is independent of nobody. In a real zone that would be a lie.
 """
 
 import asyncio
+import re
 from datetime import UTC, datetime, timedelta
 
-from one_report import AGENT, PACKAGE, Example, Failed, now, say, show
+from one_report import ACT, AGENT, PACKAGE, Example, Failed, now, say, show
 
 REPAIR = f"{PACKAGE}.repair.command"
 OWNER, CUSTOMER, VERIFIER = "Team", "Customer", "Example Audit"
@@ -52,6 +53,17 @@ class Repair(Example):
             await asyncio.sleep(0.2)
         raise Failed(f"the breach stays open: {printed}")
 
+    async def confirm(self, printed):
+        """Let the agent look at what it was asked about. Return the name of that."""
+        if (found := re.search(r"ktp-agent show with (request-\S+),", printed)) is None:
+            raise Failed(f"there is no question: {printed}")
+        zone = self.zone, "--as", self.home / "agent"
+        shown = await self.do(ACT, "show", *zone, found[1])
+        print(shown, end="")
+        seen = re.search(r"exactly this: (sha256:\S+)", shown)
+        print(await self.do(ACT, "confirm", *zone, found[1], seen[1]), end="")
+        return found[1]
+
     async def work(self):
         say("An agent writes a report")
         await self.register_agent()
@@ -90,9 +102,12 @@ class Repair(Example):
         say("The readiness test from before the breach does not count any more")
         await self.act(fails=True)
 
-        say("After a new one, the agent writes again")
+        say("After a new one, the agent may write again, but it has less trust now")
         await self.assess("second-test")
-        await self.act()
+        printed = await self.act(fails=True)
+
+        say("So it looks at its own report again, and signs that it still wants that")
+        await self.act("--request-id", await self.confirm(printed))
 
 
 if __name__ == "__main__":
