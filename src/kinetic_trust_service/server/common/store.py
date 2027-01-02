@@ -4,7 +4,7 @@ import fcntl
 import logging
 import os
 import sqlite3
-from contextlib import closing, contextmanager, suppress
+from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Lock
 
@@ -38,10 +38,6 @@ _SETTINGS = (
     "PRAGMA synchronous = FULL",
     "PRAGMA fullfsync = ON",
 )
-
-
-# Stands for a file of SQLite that nobody finds any more. No file is this one.
-_LOST = 0, 0
 
 
 class StoreRefused(Exception):
@@ -147,15 +143,24 @@ def _is(path, known):
     return _file(path) == known
 
 
-def _open_files():
-    """Return every file that this process has open, by the number of its handle."""
-    found = {}
-    for name in os.listdir("/dev/fd"):
-        # One of them was the directory itself, and other threads close theirs.
-        with suppress(OSError):
-            file = os.fstat(int(name))
-            found[int(name)] = file.st_dev, file.st_ino
-    return found
+def _changed(path):
+    """Say when somebody has last changed this file, or return None if there is none."""
+    try:
+        return os.lstat(path).st_ctime_ns
+    except FileNotFoundError:
+        return None
+
+
+def _make(path):
+    """Make an empty file if there is none, and say which one is there then."""
+    if (known := _file(path)) is not None:
+        return known
+    handle = os.open(path, os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        found = os.fstat(handle)
+    finally:
+        os.close(handle)
+    return found.st_dev, found.st_ino
 
 
 def _files(path):
@@ -189,7 +194,8 @@ class Store:
         # How tables are made in a new file, by their names.
         self._forms = {}
         self._lock = Lock()
-        # Connections that nobody reads from now, and how many of them may be kept.
+        # Connections that nobody reads from now, each with the last change of the file
+        # when somebody began to read from it, and how many of them may be kept.
         self._spare, self._most, self._sparing = [], _MOST_SPARE, Lock()
         check_private(self._path)
         self._held = _hold(self._path)
@@ -198,20 +204,20 @@ class Store:
         # The last program may have ended before it could overwrite everything.
         self.untidy = True
         try:
-            # What this process has open for other reasons.
-            before = _open_files()
-            self._files = _files(self._path)
+            # SQLite takes an empty file for none, and uses it. If it made them itself,
+            # nobody would know later which ones it has open.
+            beside = [_make(f"{self._path}{end}") for end in _BESIDE]
+            self._files = [_file(self._path), *beside]
             self._db = _connect(self._path, "rw", look=self.check)
             self._check(owner, len(upgrades))
-            self._learn_files(before)
+            self.check()
             self._upgrade(upgrades)
             # Readers then never wait for a writer, nor a writer for them.
-            self._db.execute("PRAGMA journal_mode = WAL")
-            # Only a query makes the files for that. They stay until this is closed.
-            self._value("SELECT count(*) FROM owner")
-            self._learn_files(before)
-            if None in self._files:
+            if self._value("PRAGMA journal_mode = WAL") != "wal":
                 raise StoreRefused(f"{self._path}: SQLite keeps no log beside it")
+            # Only a query opens the files for that. They stay until this is closed.
+            self._value("SELECT count(*) FROM owner")
+            self.check()
         except BaseException as error:
             self.close()
             if isinstance(error, sqlite3.Error):
@@ -281,18 +287,6 @@ class Store:
             with _transaction(self._db, "BEGIN IMMEDIATE"):
                 _run(self._db, statements)
                 self._db.execute(f"PRAGMA user_version = {number}")
-
-    def _learn_files(self, before):
-        """Note the files that SQLite has made by now, and has open since ``before``.
-        Others can already be in their place, and those that were there at the start stay
-        the ones to look for."""
-        opened = {None, *dict(_open_files().items() - before.items()).values()}
-        found = _files(self._path)
-        self._files = [
-            known or (file if file in opened else _LOST)
-            for known, file in zip(self._files, found, strict=True)
-        ]
-        self.check()
 
     def check(self):
         """Refuse everything once another file has taken the place of the database.
@@ -371,7 +365,7 @@ class Store:
 
         It is kept for the next reader, because to open one takes longer than to read.
         """
-        db = self._reader()
+        db, changed = self._reader()
         try:
             with _transaction(db, "BEGIN"):
                 yield db
@@ -382,16 +376,20 @@ class Store:
         with self._sparing:
             kept = kept and len(self._spare) < self._most
             if kept:
-                self._spare.append(db)
+                self._spare.append((db, changed))
         if not kept:
             db.close()
 
     def _reader(self):
         # Before anything is opened, because SQLite makes a missing file beside it anew.
         self.check()
-        with self._sparing:
-            if self._spare:
-                return self._spare.pop()
+        changed = _changed(self._path)
+        while (spare := self._take_spare()) is not None:
+            if spare[1] == changed:
+                return spare
+            # It remembers how the tables were made. If that was not SQLite, but somebody
+            # who has written into the file, they can be others now.
+            spare[0].close()
         db = _connect(self._path, "ro")
         try:
             # It can already belong to another file.
@@ -399,7 +397,11 @@ class Store:
         except BaseException:
             db.close()
             raise
-        return db
+        return db, changed
+
+    def _take_spare(self):
+        with self._sparing:
+            return self._spare.pop() if self._spare else None
 
     @staticmethod
     @contextmanager
@@ -475,7 +477,7 @@ class Store:
         """Write no more, and let another program open the file."""
         with self._sparing:
             spare, self._spare, self._most = self._spare, [], 0
-        for db in spare:
+        for db, _ in spare:
             db.close()
         with self._lock:
             # Nobody looks for files any more that SQLite deletes now.
@@ -489,6 +491,7 @@ class Store:
                     if self._db is not None:
                         self._db.close()
                 if knows:
+                    self._remove_unused()
                     self._set_log_aside()
             finally:
                 if held is not None:
@@ -497,12 +500,10 @@ class Store:
     def _beside(self, *, ours):
         """Return the ends of the files beside the database, either those that this
         program has opened or the others."""
-        pairs = zip(_BESIDE, self._files[1:], strict=True)
-        known = [(f"{self._path}{end}", end, file) for end, file in pairs if file]
         return [
             end
-            for path, end, file in known
-            if os.path.lexists(path) and _is(path, file) is ours
+            for end, file in zip(_BESIDE, self._files[1:], strict=True)
+            if os.path.lexists(path := f"{self._path}{end}") and _is(path, file) is ours
         ]
 
     def _rename(self, ends, word):
@@ -528,6 +529,17 @@ class Store:
             "%s: this program did not write what was beside it at the end. It is in %s now",
             *(self._path, " and ".join(f"{name}{end}" for end in ends)),
         )
+
+    def _remove_unused(self):
+        """Take away what SQLite has never opened, because the program did not start.
+
+        It writes something into the second file as soon as it opens both.
+        """
+        ours = {end: f"{self._path}{end}" for end in self._beside(ours=True)}
+        empty = [end for end, path in ours.items() if not os.path.getsize(path)]
+        if _BESIDE[1] in empty:
+            for end in empty:
+                os.unlink(ours[end])
 
     def _set_log_aside(self):
         """Move the log away if it belongs to a database that is not here any more.

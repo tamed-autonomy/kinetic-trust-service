@@ -41,6 +41,12 @@ class StoreCase(unittest.TestCase):
         with store.read() as db:
             return db.execute(query).fetchall()
 
+    def change_later(self):
+        """Some disks give two changes the same time if one follows soon."""
+        before = stores._changed(self.path)
+        while stores._changed(self.path) == before:
+            self.path.touch()
+
     def raw(self, *statements):
         """Change the file without the program."""
         with closing(sqlite3.connect(self.path)) as db, db:
@@ -49,6 +55,27 @@ class StoreCase(unittest.TestCase):
 
 
 class Opening(StoreCase):
+    def test_nobody_else_can_read_what_is_beside_it(self):
+        self.create()
+        before = os.umask(0)
+        self.addCleanup(os.umask, before)
+        self.open()
+        for end in ("-wal", "-shm"):
+            with self.subTest(end):
+                found = os.stat(f"{self.path}{end}")
+                self.assertEqual(found.st_mode & 0o777, 0o600)
+
+    def test_a_disk_on_which_sqlite_keeps_no_log(self):
+        self.create()
+        value = Store._value
+
+        def without(store, query):
+            return "delete" if "journal_mode" in query else value(store, query)
+
+        with patch.object(Store, "_value", without):
+            with self.assertRaisesRegex(StoreRefused, "keeps no log"):
+                self.open()
+
     def test_a_new_file_has_its_tables(self):
         self.create()
         self.assertEqual(self.rows(self.open()), [("one",)])
@@ -436,13 +463,26 @@ class Readers(StoreCase):
         with open(self.path, "r+b") as stream:
             stream.seek(raw.index(b"before"))
             stream.write(b"behind")
-        # Not only the first time that somebody has it again.
-        for text in (b"behind", b"beyond", b"before"):
-            with open(self.path, "r+b") as stream:
-                stream.seek(raw.index(b"before"))
-                stream.write(text)
-            self.assertEqual(self.rows(self.store), [("one",), (text.decode(),)])
-        self.assertEqual(len(self.made), 1)
+        # Not only the first time that somebody has it again, and also if nothing says
+        # that the file has changed.
+        with patch.object(stores, "_changed", lambda path: 1):
+            for text in (b"behind", b"beyond", b"before"):
+                with open(self.path, "r+b") as stream:
+                    stream.seek(raw.index(b"before"))
+                    stream.write(text)
+                self.assertEqual(self.rows(self.store), [("one",), (text.decode(),)])
+        self.assertEqual(len(self.made), 2)
+
+    def test_a_connection_is_not_older_than_the_file(self):
+        """It knows how the tables were made."""
+        self.add("more")
+        for number in (1, 2, 3):
+            self.assertEqual(self.count(), 2)
+            self.assertEqual(self.count(), 2)
+            self.assertEqual(len(self.made), number)
+            closed = [self.is_closed(db) for db in self.made]
+            self.assertEqual(closed, [True] * (number - 1) + [False])
+            self.change_later()
 
     def test_a_store_that_is_being_closed_says_so(self):
         """Its two files go first, and nothing else has taken their place."""
@@ -539,6 +579,31 @@ class Replaced(StoreCase):
         # It has changed nothing there.
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_by_what_somebody_writes_into_it(self):
+        """That is not noticed, but everybody sees the same. Nobody finds a value under
+        the name of another one."""
+        other = self.path.with_name("other")
+        tables = [
+            f"CREATE TABLE pair ({c})" for c in ("a TEXT, b TEXT", "b TEXT, a TEXT")
+        ]
+        add = "INSERT INTO pair VALUES ('first', 'second')"
+        self.store.close()
+        self.raw(tables[0], add)
+        store = self.open()
+        query = "SELECT a FROM pair"
+        self.assertEqual(self.rows(store, query), [("first",)])
+        Store.create(other, owner=OWNER, upgrades=(FIRST,))
+        with closing(sqlite3.connect(other)) as db:
+            db.execute(tables[1])
+            db.execute(add)
+            db.commit()
+            versions = [db.execute("PRAGMA schema_version").fetchone()]
+        versions.append(self.rows(store, "PRAGMA schema_version")[0])
+        self.assertEqual(*versions)
+        self.path.write_bytes(other.read_bytes())
+        self.change_later()
+        self.assertEqual(self.rows(store, query), [("second",)])
+
     def test_while_a_connection_is_made(self):
         """It can already belong to the other file."""
         connect, other, made = stores._connect, self.path.with_name("other"), []
@@ -580,7 +645,7 @@ class Replaced(StoreCase):
         self.assertEqual(self.rows(self.open()), [])
 
     def test_what_a_refused_program_has_made_itself(self):
-        """SQLite takes that away again, and nobody has to look at it."""
+        """That is taken away again, and nobody has to look at it."""
         self.store.close()
         for owner, upgrades in (("pep:zone:test:pep-2", (FIRST,)), (OWNER, ())):
             with self.subTest(owner):
@@ -588,16 +653,22 @@ class Replaced(StoreCase):
                     with self.assertRaisesRegex(StoreRefused, "belongs|newer"):
                         self.open(upgrades=upgrades, owner=owner)
                 self.assertEqual(self.beside(), [])
+        with self.subTest("before SQLite has made anything"):
+            self.path.write_bytes(b"no database at all, but long enough" * 99)
+            with self.assertNoLogs("kinetic_trust_service.server"):
+                with self.assertRaisesRegex(StoreRefused, "not a database"):
+                    self.open()
+            self.assertEqual(self.beside(), [])
 
     def test_nobody_upgrades_the_other_file(self):
         """It could belong to an older program, which cannot read it any more then."""
         self.store.close()
         connect, other = sqlite3.connect, self.path.with_name("other")
-        log = self.path.with_name("state.db-wal")
+        log, its_log = (self.path.with_name(f"{n}-wal") for n in ("state.db", "other"))
 
         def replace():
             other.replace(self.path)
-            log.write_bytes(b"its log")
+            its_log.replace(log)
 
         def before(*arguments, **more):
             replace()
@@ -612,6 +683,7 @@ class Replaced(StoreCase):
             with self.subTest(late.__name__):
                 Store.create(other, owner=OWNER, upgrades=(FIRST,))
                 content = other.read_bytes()
+                its_log.write_bytes(b"its log")
                 with patch.object(sqlite3, "connect", late):
                     with self.assertRaisesRegex(StoreRefused, "its place"):
                         self.open(upgrades=(FIRST, SECOND))
@@ -643,23 +715,26 @@ class Replaced(StoreCase):
         former = self.path.with_name("state.db.former-1-wal")
         self.assertEqual(former.read_bytes(), log)
 
-    def test_a_log_that_sqlite_has_just_made(self):
-        """Nobody knows yet which file it was."""
+    def test_a_log_that_is_new(self):
         self.store.close()
         check, other = Store._check, self.path.with_name("other")
-        ways = itertools.product((False, True), ("-wal", "-shm"))
+        # This program can have that one open for another reason, since before or not.
+        ways = itertools.product((None, "before", "after"), ("-wal", "-shm"))
         for number, (is_read, end) in enumerate(ways, 1):
             with self.subTest(end, is_read=is_read):
                 other.write_bytes(b"of somebody else")
-                if is_read:
-                    # This program can have that one open for another reason.
-                    reader = other.open("rb")
-                    self.addCleanup(reader.close)
+
+                def read(when):
+                    if when == is_read:
+                        reader = other.open("rb")
+                        self.addCleanup(reader.close)
 
                 def late(*arguments):
                     check(*arguments)
+                    read("after")
                     other.replace(f"{self.path}{end}")
 
+                read("before")
                 with patch.object(Store, "_check", late):
                     with self.assertLogs("kinetic_trust_service.server", "ERROR"):
                         with self.assertRaisesRegex(StoreRefused, "its place"):
@@ -669,6 +744,26 @@ class Replaced(StoreCase):
                 store = self.open()
                 self.assertEqual(self.rows(store), [("one",)])
                 store.close()
+
+    def test_a_log_of_somebody_else_beside_what_is_refused(self):
+        """SQLite would delete that one, although this program does not even start."""
+        self.store.close()
+        value, other = Store._value, self.path.with_name("other")
+        for number, end in enumerate(("-wal", "-shm"), 1):
+            other.write_bytes(b"of somebody else")
+
+            def late(store, query):
+                found = value(store, query)
+                if "ktp_id" in query:
+                    other.replace(f"{self.path}{end}")
+                return found
+
+            with self.subTest(end), patch.object(Store, "_value", late):
+                with self.assertLogs("kinetic_trust_service.server", "ERROR"):
+                    with self.assertRaisesRegex(StoreRefused, "belongs to"):
+                        self.open(owner="pep:zone:test:pep-2")
+            kept = self.path.with_name(f"state.db.other-{number}{end}")
+            self.assertEqual(kept.read_bytes(), b"of somebody else")
 
     def test_a_log_that_is_gone_while_the_program_starts(self):
         """Without one, nobody would notice later that it is missing."""
