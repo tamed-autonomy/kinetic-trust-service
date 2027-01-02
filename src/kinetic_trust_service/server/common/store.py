@@ -181,6 +181,7 @@ class Store:
         # The last program may have ended before it could overwrite everything.
         self.untidy = True
         try:
+            opened = _file(self._path)
             self._db = _connect(self._path, "rw")
             self._check(owner, len(upgrades))
             self._upgrade(upgrades)
@@ -188,7 +189,9 @@ class Store:
             self._db.execute("PRAGMA journal_mode = WAL")
             # Only a query makes the files for that. They stay until this is closed.
             self._value("SELECT count(*) FROM owner")
-            self._files = _files(self._path)
+            # Another file can have taken its place since it was opened.
+            self._files = [opened, *_files(self._path)[1:]]
+            self.check()
         except BaseException as error:
             self.close()
             if isinstance(error, sqlite3.Error):

@@ -7,8 +7,9 @@ import socket
 import ssl
 import time
 import unittest
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import httpx
 
@@ -16,6 +17,7 @@ from kinetic_trust_service.server.common.certificates import (
     CertificateRefused,
     Revocations,
 )
+from kinetic_trust_service.server.common import turns
 from kinetic_trust_service.server.common.http2 import Body, _Upload
 from kinetic_trust_service.server.common.web import (
     Limits,
@@ -771,9 +773,7 @@ class Limited(WebCase):
         """A standby takes every change of the other one, and hardly anything else."""
         great = Limits(requests=200, data=2**22, body=2**21)
         own = Route("PUT", "/changes", echo, callers=frozenset({"oracle"}), body=2**21)
-        # So few that the agent reaches its limit on a slow computer too.
-        small = replace(self.limits, requests=5)
-        await self.serve([own], limits=small, limits_for={"oracle": great})
+        await self.serve([own], limits_for={"oracle": great})
         for identity, size, status in (
             (self.agent, 1001, 413),
             (self.oracle, 1001, 200),
@@ -785,13 +785,17 @@ class Limited(WebCase):
         reply = await self.put(await self.client(self.oracle), 2**21 + 1)
         self.assertError(reply, 413, "PAYLOAD_TOO_LARGE")
         self.assertEqual(reply.json()["error"]["details"], {"limit": 2**21})
+        # Nothing of a limit comes back, however slow the computer is.
+        now = time.monotonic()
+        stopped = SimpleNamespace(monotonic=lambda: now)
         for identity, refused in ((self.agent, True), (self.oracle, False)):
             with self.subTest(kind=identity.caller().kind):
                 client = await self.client(identity)
                 status, asked = 200, 0
-                while status == 200 and asked < 70:
-                    status = (await client.get(self.url + "/who")).status_code
-                    asked += 1
+                with patch.object(turns, "time", stopped):
+                    while status == 200 and asked < 70:
+                        status = (await client.get(self.url + "/who")).status_code
+                        asked += 1
                 self.assertEqual(status, 429 if refused else 200)
 
     async def test_one_route_can_have_a_limit_of_its_own(self):

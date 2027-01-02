@@ -537,6 +537,26 @@ class Replaced(StoreCase):
         with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed"):
             made[0].execute("SELECT 1")
 
+    def test_while_the_program_starts(self):
+        """It must not take the other file for the one that it has opened."""
+        self.store.close()
+        connect, other = stores._connect, self.path.with_name("other")
+        Store.create(other, owner=OWNER, upgrades=(("CREATE TABLE note (text)",),))
+
+        def early(path, mode):
+            db = connect(path, mode)
+            other.replace(self.path)
+            return db
+
+        with patch.object(stores, "_connect", early):
+            with self.assertLogs("kinetic_trust_service.server", "ERROR"):
+                with self.assertRaisesRegex(StoreRefused, "its place"):
+                    self.open()
+        self.assertEqual(
+            self.beside(), ["state.db.former-1-shm", "state.db.former-1-wal"]
+        )
+        self.assertEqual(self.rows(self.open()), [])
+
     def test_the_end_does_not_touch_the_other_file(self):
         """It can have a log of its own, with changes that are nowhere else."""
         with self.store.write() as db:

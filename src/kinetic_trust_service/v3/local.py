@@ -18,7 +18,6 @@ from typing import Callable, ContextManager, Mapping
 from kinetic_trust_library import (
     InstalledNativeEvaluationVerifier,
     InstalledZoneMassCeiling,
-    NativeEvaluationResult,
     ValidationError,
     wire_number,
 )
@@ -63,13 +62,6 @@ from .readiness import install_readiness
 from .sensors import unobserved_factors
 from .storage import ReplayLedger, ReportTarget, unmet_condition
 from .transport import exercise_authenticated_transport, unsent_fields
-
-# Library builds share one prerelease version, so the dependency accepts older ones.
-if "supervision_evidence" not in NativeEvaluationResult.__dataclass_fields__:
-    raise ImportError(
-        "this Service needs a newer build of kinetic-trust-library 3.0.0.dev0: "
-        "install the commit that its CI workflow names"
-    )
 
 __all__ = [
     "LocalOracle",
