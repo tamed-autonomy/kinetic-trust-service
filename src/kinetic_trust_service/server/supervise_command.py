@@ -33,9 +33,12 @@ def _show(question):
     # With \u escapes, because letters of two scripts can look the same.
     print(json.dumps(question.operation["parameters"], indent=2))
     print(f"This is the request {plain(question.request_id)}{before}.")
+    trust = f"the trust in the agent is {question.e_trust}"
+    if question.e_trust is None:
+        trust = "nobody knows how far the agent can be trusted now"
     print(
-        f"The risk of the action is {question.action_risk}, and the trust in the agent "
-        f"is {question.e_trust}. So it needs supervision: {plain(question.level)}."
+        f"The risk of the action is {question.action_risk}, and {trust}. So it needs "
+        f"supervision: {plain(question.level)}."
     )
     # Only the enforcement point can check these two. Whoever agrees signs them.
     print(f"  The agent has the key {plain(question.terms['cnf_jkt'])}")

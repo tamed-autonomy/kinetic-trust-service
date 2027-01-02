@@ -2159,7 +2159,8 @@ declaration names. **The rest they only repeat:**
 - In what is signed: the thumbprint of the agent's key, and the digest of the limits.
   `show` prints both.
 - Beside it: the trust in the agent, the name that the request had before, and what others
-  have answered.
+  have answered. The trust is missing if it cannot be measured now, because a sensor is
+  silent.
 
 **What an answer is worth.** It is about one request, with its content, its new
 `request_id`, the agent, the key of its certificate, the limits of the action and the level.

@@ -29,10 +29,11 @@ from kinetic_trust_service.server.supervise_command import main
 from kinetic_trust_library.v3.demand_operation import digest_demand_operation
 
 from .enforcing import TEXT
-from .oracle import OTHER
+from .oracle import CALM, OTHER
 from .supervising import ASSISTED, METACOGNITIVE, REGULATED, demanding
 from .test_admin import Commands
 from .test_agent import WRITE, AgentCase
+from .test_rules import changed
 from .test_supervisors import CHECKER, supervision
 from .zone import AGENT, REPORT, SECRET
 
@@ -644,12 +645,13 @@ class AgentTerminal(Commands, unittest.TestCase):
     main = staticmethod(agent_main)
 
 
-class Commanding(SupervisingCase):
+class CommandingCase(SupervisingCase):
     async def begin(self):
         await super().begin()
         self.homes = {}
         for kind, name in (
             *(("supervisor", f"checker-{number}") for number in (1, 2)),
+            ("supervisor", "approver"),
             ("agent", "writer"),
         ):
             home = self.zone.issue(kind, name).certificate.parent
@@ -672,6 +674,8 @@ class Commanding(SupervisingCase):
         self.assertRegex(printed, text)
         return printed
 
+
+class Commanding(CommandingCase):
     async def test_two_supervisors(self):
         await self.begin()
         await self.assertSays(0, "Nothing waits for you", "checker-1", "list")
@@ -848,6 +852,55 @@ class CommandingAlone(Commanding):
         await self.assertSays(
             0, "was done", "writer", *self.write, "--request-id", "report-1"
         )
+
+
+class Silent(CommandingCase):
+    """A sensor says nothing any more, right after the agent has got its proof."""
+
+    # This leaves enough trust for the action when everything speaks against it.
+    declared = {
+        "rules": changed(f"actions/{REPORT}/demand", 29),
+        "supervision": supervision(),
+    }
+
+    async def keep_reporting(self, *but):
+        while True:
+            for feed in set(CALM) - set(but):
+                body = {"timestamp": self.at(), "value": CALM[feed]}
+                path = f"/v1/sensors/{feed}/readings"
+                await self.do("POST", path, body, kind="sensor", status=202)
+            await asyncio.sleep(1)
+
+    async def test_what_nobody_knows_counts_as_the_worst(self):
+        await self.begin()
+        known = await self.asked(request_id="report-1")
+        reporting = asyncio.create_task(self.keep_reporting("drift"))
+        self.addCleanup(reporting.cancel)
+        proof = await self.issue()
+        # The Oracle gives no new one from then on, and this one lasts a little longer.
+        await asyncio.sleep(6)
+        approver = self.supervisor("approver")
+        self.assertEqual(await approver.waiting(), [])
+        reply = await self.act(proof, "report-2")
+        self.assertEqual(reply.status_code, 403, reply.text)
+        asked = reply.json()["details"]["supervision"]
+        levels = known["level"], asked["level"]
+        self.assertEqual(levels, (METACOGNITIVE, REGULATED))
+        name = asked["request_id"]
+        self.assertIsNone((await approver.look(name)).e_trust)
+        printed = await self.assertSays(0, REPORT, "approver", "show", name)
+        self.assertIn("and nobody knows how far the agent can be trusted now", printed)
+        await approver.answer(await approver.look(name), favorable=True)
+        reply = await self.act(proof, name)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        *_, record = await self.recorded(3)
+        content = record["content"]
+        self.assertIsNone(content["live_e_trust"])
+        self.assertIs(
+            content["execution"]["decision"]["result"]["capacityKnown"], False
+        )
+        refused = await self.refused(*WRITE, request_id="report-3")
+        self.assertEqual(refused.code, "UNAVAILABLE")
 
 
 if __name__ == "__main__":
