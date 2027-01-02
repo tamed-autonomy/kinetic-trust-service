@@ -119,8 +119,13 @@ def is_taken(db, request_id, replay_domain):
 
 
 def size_of(parameters):
-    """Return how much an action writes, by each limit that this store knows."""
-    return {"max_bytes": len(parameters)}
+    """Return how much an action does here: it writes one report, with this content, into
+    one store."""
+    return {
+        "effectBytes": len(parameters),
+        "affectedObjects": 1,
+        "fanoutTargets": 1,
+    }
 
 
 def write_report(db, attempt, *, replay_domain, at, decision_id):

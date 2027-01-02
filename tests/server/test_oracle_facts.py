@@ -14,6 +14,7 @@ from kinetic_trust_library.v3.api import (
 )
 
 from kinetic_trust_service.server.common.records import write_time
+from kinetic_trust_service.server.common.rules import SIZES
 from kinetic_trust_service.server.common.sources import Evidence, Roots, claims_again
 from kinetic_trust_service.server.common.web import Refusal
 
@@ -271,7 +272,7 @@ class Grant:
                         "supervision": "stable",
                         "ceilings": {},
                     },
-                    "grant": {"state": "observed", "ceilings": {"max_bytes": 1}},
+                    "grant": {"state": "observed", "ceilings": dict.fromkeys(SIZES, 1)},
                 }
             ),
             b"test",

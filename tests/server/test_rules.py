@@ -367,8 +367,13 @@ class Checked(unittest.TestCase):
             (f"{action}/demand", "20"),
             (f"{action}/demand", True),
             (f"{action}/limits", {}),
-            (f"{action}/limits/max_bytes", 0),
-            (f"{action}/limits/max_calls", 1),
+            (f"{action}/limits", {"max_bytes": 1000}),
+            *(
+                (f"{action}/limits/{name}", value)
+                for name in ("effectBytes", "affectedObjects", "fanoutTargets")
+                for value in (0, -1, 1.5, True, "1", None, 2**53)
+            ),
+            (f"{action}/limits/max_bytes", 1000),
             (f"{action}/affected_outside", ["neighbour"]),
             (f"{action}/affected_outside", ["customer", "customer"]),
             (f"{action}/assessment/checks", []),

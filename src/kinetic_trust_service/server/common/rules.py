@@ -32,6 +32,7 @@ __all__ = [
     "ALGORITHM",
     "LEVEL",
     "RULES",
+    "SIZES",
     "DeclaredAction",
     "Feed",
     "Rules",
@@ -44,6 +45,12 @@ __all__ = [
 # KTP-CONFORMANCE. Library knows higher levels, but these programs do not.
 LEVEL = 1
 ALGORITHM = "sha256"
+# How large an action can be, by the names and units of KTP's software profile.
+SIZES = {
+    "effectBytes": "bytes",
+    "affectedObjects": "objects",
+    "fanoutTargets": "targets",
+}
 
 _FACTORS = (
     "evidence_density",
@@ -138,7 +145,7 @@ RULES = {
             "parameters": {"text": "All programs are running."},
             "class": "Write (logs)",
             "demand": 20,
-            "limits": {"max_bytes": 1000},
+            "limits": {"effectBytes": 1000, "affectedObjects": 1, "fanoutTargets": 1},
             "affected_outside": None,
             "assessment": {
                 "specification": "",
@@ -538,8 +545,9 @@ def _read_action(name, body, where, *, zone, software, boundary, assessors):
     check_amount(body["demand"], 100, f"{where}.demand")
     if not body["demand"]:
         raise DeclarationRefused(f"{where}.demand: has to be above 0")
-    check_object(body["limits"], f"{where}.limits", "max_bytes")
-    check_number(body["limits"]["max_bytes"], _LARGEST, f"{where}.limits.max_bytes")
+    check_object(body["limits"], f"{where}.limits", *SIZES)
+    for size, most in body["limits"].items():
+        check_number(most, _LARGEST, f"{where}.limits.{size}")
     outside = {party["class"] for party in boundary["affected_outside"]}
     _check_list(
         body["affected_outside"],

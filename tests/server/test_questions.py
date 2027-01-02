@@ -1137,7 +1137,7 @@ class LaterOn(SupervisedCase):
     def test_the_operator_grants_something_else(self):
         """What was signed is about the limits that counted then."""
         rules = demanding(ASSISTED)
-        rules["actions"][REPORT]["limits"]["max_bytes"] -= 1
+        rules["actions"][REPORT]["limits"]["effectBytes"] -= 1
         self.renew(rules)
         self.asked_again()
 

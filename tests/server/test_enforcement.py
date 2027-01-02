@@ -68,6 +68,14 @@ def ending_sooner(seconds):
     return unittest.mock.patch.object(Case, "decide", decide)
 
 
+# What the operator permits, as decisions have it.
+CEILINGS = [
+    {"magnitude": "affectedObjects", "max": 1},
+    {"magnitude": "effectBytes", "max": 1000},
+    {"magnitude": "fanoutTargets", "max": 1},
+]
+
+
 class Permitting(EnforcingCase):
     def test_it_writes_once_and_says_so(self):
         answer = self.send()
@@ -130,8 +138,7 @@ class Permitting(EnforcingCase):
         geometry = geometry_of(record)
         self.assertEqual(geometry["decision_id"], record["record_id"])
         self.assertEqual(geometry["result"]["supervision"], "stable")
-        ceilings = [{"magnitude": "max_bytes", "max": 1000}]
-        self.assertEqual(content["constraints"]["ceilings"], ceilings)
+        self.assertEqual(content["constraints"]["ceilings"], CEILINGS)
         # KTP-AUDIT wants the whole decision about readiness, and what it rests on.
         self.assertEqual(
             set(content["readiness"]), {"request", "state", "attestation", "decision"}
@@ -914,7 +921,7 @@ class Declaring(EnforcingCase):
 
     def test_a_text_that_is_longer_than_permitted(self):
         size = len(rfc8785.dumps(TEXT))
-        limit = f"actions/{REPORT}/limits/max_bytes"
+        limit = f"actions/{REPORT}/limits/effectBytes"
         self.declare(changed(limit, size))
         self.assertEqual(self.send().status, 200)
         self.declare(changed(limit, size - 1))
@@ -961,7 +968,7 @@ class Declaring(EnforcingCase):
 
     def test_the_limit_is_about_the_text_that_was_sent(self):
         rules = ranged_rules()
-        rules["actions"][REPORT]["limits"]["max_bytes"] = len(rfc8785.dumps(TEXT))
+        rules["actions"][REPORT]["limits"]["effectBytes"] = len(rfc8785.dumps(TEXT))
         self.declare(rules)
         for number, (text, permitted) in enumerate(
             (("a" * 25, True), ("a" * 26, False), ("é" * 12, True), ("é" * 13, False))
@@ -992,24 +999,35 @@ class Declaring(EnforcingCase):
             decision_id="",
             questions=self.questions,
         )
-        known = {"magnitude": "max_bytes", "max": 1000}
         unsupervised = "SUPERVISION_UNAVAILABLE"
 
         def agreed(level, satisfied=True):
             return SimpleNamespace(level=level, satisfied=satisfied)
 
         for supervision, evidence, ceilings, reason in (
-            ("stable", None, [known], None),
-            ("assisted", agreed("assisted"), [known], None),
-            ("assisted", None, [known], unsupervised),
-            ("assisted", agreed("assisted", False), [known], unsupervised),
-            ("regulated", agreed("assisted"), [known], unsupervised),
+            ("stable", None, CEILINGS, None),
+            ("assisted", agreed("assisted"), CEILINGS, None),
+            ("assisted", None, CEILINGS, unsupervised),
+            ("assisted", agreed("assisted", False), CEILINGS, unsupervised),
+            ("regulated", agreed("assisted"), CEILINGS, unsupervised),
             ("stable", None, [], "CONSTRAINTS_UNSUPPORTED"),
+            ("stable", None, CEILINGS[1:], "CONSTRAINTS_UNSUPPORTED"),
             (
-                *("stable", None, [known, {"magnitude": "rate", "max": 1}]),
+                *("stable", None, [*CEILINGS, {"magnitude": "rate", "max": 1}]),
                 "CONSTRAINTS_UNSUPPORTED",
             ),
-            ("stable", None, [{**known, "max": 1}], "CONSTRAINTS_EXCEEDED"),
+            *(
+                (
+                    "stable",
+                    None,
+                    [
+                        {**each, "max": 0} if each is lowered else each
+                        for each in CEILINGS
+                    ],
+                    "CONSTRAINTS_EXCEEDED",
+                )
+                for lowered in CEILINGS
+            ),
         ):
             with self.subTest(supervision=supervision, ceilings=ceilings):
                 decision = SimpleNamespace(
