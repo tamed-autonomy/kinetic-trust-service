@@ -163,6 +163,18 @@ def _make(path):
     return found.st_dev, found.st_ino
 
 
+def _check_beside(path):
+    """Refuse what is beside the database if that is not this user's alone.
+
+    SQLite would follow a link there. What a killed program has left is part of its
+    database, and SQLite takes it in. Nothing in these files says to which database they
+    belong, so whoever exchanges that has to move them away.
+    """
+    for end in _BESIDE:
+        if os.path.lexists(beside := f"{path}{end}"):
+            check_private(beside)
+
+
 def _files(path):
     """Say which files these are: the database, and what SQLite writes beside it."""
     return [_file(f"{path}{end}") for end in ("", *_BESIDE)]
@@ -204,6 +216,7 @@ class Store:
         # The last program may have ended before it could overwrite everything.
         self.untidy = True
         try:
+            _check_beside(self._path)
             # SQLite takes an empty file for none, and uses it. If it made them itself,
             # nobody would know later which ones it has open.
             beside = [_make(f"{self._path}{end}") for end in _BESIDE]
@@ -246,6 +259,7 @@ class Store:
         check_private(path)
         held = _hold(path)
         try:
+            _check_beside(path)
             with closing(_connect(path, "rw")) as db:
                 with _transaction(db, "BEGIN IMMEDIATE"):
                     yield db
@@ -342,6 +356,8 @@ class Store:
                     if self._follower is not None:
                         self._follower.begin()
                     yield db
+                    # Before anybody hears that it is done.
+                    self.check()
                     if self._follower is not None:
                         self._follower.end(db, wait=wait)
             finally:

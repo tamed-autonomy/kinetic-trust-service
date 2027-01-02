@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from kinetic_trust_service.server.common import store as stores
-from kinetic_trust_service.server.common.files import FileRefused
+from kinetic_trust_service.server.common.files import FileRefused, write_private
 from kinetic_trust_service.server.common.store import Store, StoreClosed, StoreRefused
 
 OWNER = "oracle:zone:test:oracle-1"
@@ -107,6 +107,32 @@ class Opening(StoreCase):
         self.path.symlink_to(moved)
         with self.assertRaises(FileRefused):
             self.open()
+
+    def test_only_its_own_user_can_open_what_is_beside_it(self):
+        """SQLite would follow a link, and mix what is there into the database."""
+        self.create()
+        elsewhere = self.path.with_name("elsewhere")
+        for end, word in (("-wal", "-shm"), ("-shm", "-wal")):
+            beside, second = (Path(f"{self.path}{each}") for each in (end, word))
+            for change, why in (
+                (lambda: beside.symlink_to(elsewhere), "symbolic"),
+                (lambda: os.mkfifo(beside, 0o600), "not a plain file"),
+                (lambda: (beside.touch(), beside.chmod(0o644)), "access"),
+            ):
+                elsewhere.write_bytes(b"of somebody else")
+                elsewhere.chmod(0o600)
+                change()
+                with self.subTest(end, why=why):
+                    with self.assertRaisesRegex(FileRefused, why):
+                        self.open()
+                    with self.assertRaisesRegex(FileRefused, why):
+                        with Store.alone(self.path):
+                            self.fail("it was lent")
+                    self.assertEqual(elsewhere.read_bytes(), b"of somebody else")
+                    # Nothing new is beside it.
+                    self.assertFalse(second.exists())
+                beside.unlink()
+        self.assertEqual(self.rows(self.open()), [("one",)])
 
     def test_a_directory_that_others_can_write_is_refused(self):
         self.create()
@@ -604,6 +630,30 @@ class Replaced(StoreCase):
         self.change_later()
         self.assertEqual(self.rows(store, query), [("second",)])
 
+    def test_while_somebody_writes(self):
+        """Nobody would find that, so nobody hears that it is done."""
+        told = []
+        follower = SimpleNamespace(
+            attach=lambda db: None,
+            begin=lambda: None,
+            end=lambda db, wait: told.append(wait),
+        )
+        self.store.share(follower)
+        kept, copy = self.path.with_name("kept"), self.path.with_name("copy")
+        copy.write_bytes(self.path.read_bytes())
+        copy.chmod(0o600)
+        os.link(self.path, kept)
+        with self.assertRaisesRegex(StoreRefused, "its place"):
+            with self.store.write() as db:
+                db.execute("INSERT INTO note VALUES ('two')")
+                copy.replace(self.path)
+        self.assertEqual(told, [])
+        kept.replace(self.path)
+        self.assertEqual(self.rows(self.store), [("one",)])
+        with self.store.write() as db:
+            db.execute("INSERT INTO note VALUES ('three')")
+        self.assertEqual(told, [True])
+
     def test_while_a_connection_is_made(self):
         """It can already belong to the other file."""
         connect, other, made = stores._connect, self.path.with_name("other"), []
@@ -698,7 +748,7 @@ class Replaced(StoreCase):
             db.execute("INSERT INTO note VALUES ('two')")
             db.commit()
             log = Path(f"{self.path}-wal").read_bytes()
-        Path(f"{self.path}-wal").write_bytes(log)
+        write_private(f"{self.path}-wal", log)
         connect, other = sqlite3.connect, self.path.with_name("other")
         Store.create(other, owner=OWNER, upgrades=(FIRST,))
         content = other.read_bytes()
@@ -796,7 +846,7 @@ class Replaced(StoreCase):
         for end, content in kept.items():
             with self.subTest(end):
                 for each, raw in kept.items():
-                    Path(f"{self.path}{each}").write_bytes(raw)
+                    write_private(f"{self.path}{each}", raw, replace=True)
                 other = self.path.with_name("other")
                 other.write_bytes(content)
                 connect = stores._connect

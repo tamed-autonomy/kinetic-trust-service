@@ -201,11 +201,13 @@ rules, of the list of revoked certificates and of the clock that the program has
   with the old file otherwise, which nobody finds any more. It gives SQLite's two files
   another name then, such as `state.db.former-1-wal`, because SQLite would mix them into
   the new database. If only these two are replaced, the other ones get a name such as
-  `state.db.other-1-wal`, because SQLite would delete them. If you write into the old file instead of replacing it, as `cp` does,
-  the program may not notice.
+  `state.db.other-1-wal`, because SQLite would delete them. If you write into the old
+  file instead of replacing it, as `cp` does, the program may not notice.
 - SQLite's two files are `state.db-wal` and `state.db-shm`. A program that somebody has
   killed leaves them there, and they can have its newest changes. They belong to that one
-  database. So move them away before you put another `state.db` beside them.
+  database, but nothing in them says so, and no program can notice it. So move them away
+  before you put another `state.db` beside them. If you copy them, only the program's own
+  user may have access to the copies, as with the database.
 - A program refuses a zone whose operator's key has changed. There is no way yet to
   change that key.
 - A program does not start with a certificate that is revoked or has ended. If that
