@@ -524,7 +524,7 @@ What is different in a program that came back:
 
 | Program | After the restore |
 |---|---|
-| Oracle | It has new signing keys, and no proof of the former one counts. Each framework has to answer again, and each agent needs a new readiness test. Every agent sleeps, because nobody knows whether it had to since the copy. It wakes up once it has asked for proofs for a good minute, at least every ten seconds, and was well each time. |
+| Oracle | It has new signing keys, and no proof of the former one counts. What the operator had stopped or limited in the copy still is. Each framework has to answer again, and each agent needs a new readiness test. Every agent sleeps, because nobody knows whether it had to since the copy. It wakes up once it has asked for proofs for a good minute, at least every ten seconds, and was well each time. |
 | Enforcement point | It has new signing keys. All open questions to supervisors are gone. |
 | Flight Recorder | It goes on with the old chain. Its next record is a `chain_gap` as in KTP-RECOVERY, and the other programs go on after that. How many records it lost is known only with a witness, and is a little too high if the former program had not told it of the newest ones in the copy. |
 
@@ -706,7 +706,8 @@ system:
 - It must have counted at the moment that the record names, and no longer than an Oracle
   lets one count. The record must be from about that moment, to a minute.
 - It must permit what was done: the supervision, the sizes, and no more trust than the
-  record has.
+  record has. What the record says of [the operator's restrictions](#stop-or-limit-something)
+  must permit it as well.
 - It counts for one record. And no action may be more than a minute older than an earlier one
   of the same program in the chain. `verify` notices both only if the two records are in the
   part that you ask for. It does not notice the second if it could not check the earlier
@@ -925,6 +926,7 @@ ktp-oracle run /srv/ktp/oracle --zone /srv/ktp/zone
 | `POST /v1/attestations/statement` | Operators, attestors | Takes a signed withdrawal, or what the judge has decided |
 | `POST /v1/breaches/key`, `…/order`, `…/statement`, `…/review` | Operators | Takes the key of somebody who was affected, orders a repair, takes what people signed about it, and gives the verifier all of that |
 | `GET` and `POST /v1/assessments`, `POST /v1/assessments/enter`, `…/suspend` | Operators, `GET` also auditors | Shows and orders readiness tests, takes signed ones, and stops trusting one |
+| `GET` and `POST /v1/restrictions`, `POST /v1/restrictions/lift` | Operators, `GET` also auditors | Shows, enters and ends [what you have stopped or limited](#stop-or-limit-something) |
 | `POST /v1/contests`, `GET /v1/agents/{agent_id}/contests` | Agents, for themselves, `GET` also operators and auditors | Takes [what an agent says](#what-an-agent-can-contest) against a breach or a decision, and shows it with the answers |
 | `GET /v1/contests`, `POST /v1/contests/answer` | Operators, `GET` also auditors | Shows all of them, 100 at a time, and answers one |
 | `POST /v1/date` | Operators | Says what date it is, so that the Oracle forgets again what is due after a long pause |
@@ -1715,7 +1717,8 @@ the state of the agent, whether the proof is revoked, the keys, and a signed dec
 about the readiness test. These facts count for that moment only.
 
 They also have what the Oracle signs about [the state of the system](#the-state-of-the-system),
-how long the last stop took, and how far its own memory has come.
+how long the last stop took, how far its own memory has come, and [what the
+operator](#stop-or-limit-something) has stopped or limited for this agent and this action.
 
 In the evidence, `agent` is null if it is still the same as for the proof. The
 enforcement point has it from there already, with the whole history.
@@ -1724,7 +1727,8 @@ enforcement point has it from there already, with the whole history.
 
 Some changes restrict an agent: it is changed or removed, a framework no longer clears
 an action, a breach is entered, a readiness test is suspended, somebody behind it
-withdraws or is judged, a proof or a key is revoked. The Oracle stores the change first.
+withdraws or is judged, a proof or a key is revoked, or you [stop or limit
+something](#stop-or-limit-something). The Oracle stores the change first.
 Then it tells the enforcement point at once, and waits 2 seconds at most. The answer has
 the header `X-KTP-Stop`:
 
@@ -1752,6 +1756,50 @@ and until the Oracle has stored it.
 Neither stops work that has already begun. Changing or removing an agent also revokes
 its proofs. If an agent revokes its own proof again, nothing changes, so there is no
 stop and no header.
+
+### Stop or limit something
+
+Sometimes an agent has done nothing wrong, and you want less of it all the same: during an
+incident, over a weekend, or while somebody looks at its work. The declaration stays as it is,
+and so does its trust.
+
+```bash
+ktp-admin restriction set /srv/ktp/zone --as ~/ktp-operator --stop \
+    --agent agent:guarantor:7gen:optimized:a1b2c3d4 --reason 'Incident 12'
+ktp-admin restriction set /srv/ktp/zone --as ~/ktp-operator --supervision regulated \
+    --limit effectBytes 100 --operation urn:ktp:operation:write-report --reason 'Audit week'
+ktp-admin restriction list /srv/ktp/zone --as ~/ktp-operator
+ktp-admin restriction lift /srv/ktp/zone --as ~/ktp-operator 1 --reason 'Incident 12 is over'
+```
+
+- `--stop` means that the action cannot be done, whoever agrees to it.
+- `--supervision` names who has to agree [at least](#who-has-to-agree), and is `assisted` or
+  `regulated`. If trust or the system asks for more, that counts. In a zone without these
+  supervisors nobody can agree, so nothing can be done.
+- `--limit` makes one of the sizes in `limits` smaller. It can be there several times, also
+  together with `--supervision`. An action that is too large is refused. One of exactly this
+  size is not, and a limit of 0 is possible.
+- **Without `--agent` it is about every agent, and without `--operation` about every action.**
+  With neither, `--stop` stops the whole zone. An agent has to be registered before you can
+  name it.
+
+It counts from the next request on, as [described above](#when-something-is-taken-away). This
+also holds for every agent that you register later, and for a request that waits for somebody
+to agree. If the answers cannot be enough any more, the agent hears that when it asks the next
+time, and its supervisors do not see the question any more. That uses up the request ID.
+
+A restriction can only make things stricter. All of them count together: the strictest level,
+and the smallest of each size. If you lift one, the others still count. `lift` prints what it
+has lifted. No number is used twice, also not after a [restore](#copies-and-the-way-back): then
+the numbers go on far beyond the last one in the copy.
+
+**It has no end of its own.** No time, no fresh proof, no restart and no new registration of
+the agent ends it, only `restriction lift`. The Flight Recorder gets a `system_event` for
+both, with the `event` `restricted` or `restriction_lifted`, who did it and why. The record of
+a decision names those that counted for it, in `execution`, if the request got so far that the
+enforcement point asked for the facts. The status page of the Oracle names what is stopped, as
+long as it is. An agent whose action is stopped hears that the operator has stopped it, but
+not why.
 
 ### What people outside can read
 
@@ -2043,9 +2091,11 @@ It decides one request after the other, and takes 200 in 10 seconds from one age
    revoked. Only then comes the action: declared, and the one that the proof is for.
 3. The present: it asks the Oracle for [facts](#facts-for-the-enforcement-point), and
    Library decides with them. Sovereignty comes first. After that, everything that
-   the proof said has to hold again, with the readings of now.
-4. The limits: none of the three sizes is larger than permitted. Nobody has to agree to
-   an action that is too large.
+   the proof said has to hold again, with the readings of now. Then comes what [the
+   operator has stopped](#stop-or-limit-something).
+4. The limits: none of the three sizes is larger than permitted by the declaration and the
+   operator. Nobody has to agree to an action that is too large. Then comes what [the
+   supervisors](#who-has-to-agree) have said.
 5. [The state of the system](#the-state-of-the-system): it can take the action now.
 6. The last moment: the clock, the end of the proof and the certificate of the agent
    are looked at again, right before the action is done.
@@ -2088,7 +2138,8 @@ nothing. All that is described above has to be right as well.
 
 The record of each decision has all of it in `execution`, so that somebody else can check it:
 what the enforcement point has asked (`parameters_digest`, `session_digest`, `sizes`, `least`
-and `there`), and what the Oracle has answered (`state`, `stop` and `decision`).
+and `there`), and what the Oracle has answered (`state`, `stop`, `restrictions` and
+`decision`).
 
 **If too little trust is left**, the agent hears that the system cannot take an action of this
 risk now. The reason in the record is `KINETIC_CAPACITY_EXCEEDED`. It can be enough again as
@@ -2232,9 +2283,10 @@ A no counts longer than a yes. If somebody does not agree, and the action needs 
 level by now, it is refused, and nobody else is asked. After that refusal the agent can ask
 for the same action again, and that is a new question.
 
-As long as an answer is missing, the program looks at nothing else, and only says who is
-asked. So it can be that everybody agrees, and that the next try is refused all the same, for
-example because a framework has stopped the action in the meantime.
+As long as an answer is missing, the program only says who is asked. It looks at what [the
+operator](#stop-or-limit-something) has stopped or limited, and at nothing else. So it can be
+that everybody agrees, and that the next try is refused all the same, for example because a
+framework has stopped the action in the meantime.
 
 **Give each supervisor a key of its own.** The program takes no answer that is signed with
 the key which the agent uses at that moment, or with the key of another answer. It cannot
@@ -2413,7 +2465,7 @@ sovereignty constraint there is also `X-KTP-Veto-Type`.
 | 403 `SOVEREIGNTY_CONSTRAINT` | A framework forbids the action or has not answered |
 | 403 `TRUST_INSUFFICIENT` | The trust of now is too low for this risk |
 | 403 `TIER_RESTRICTION` | The agent hibernates, or its tier does not permit this |
-| 403 `POLICY_VIOLATION` | Anything else, such as an action that nobody declared, a breach, no readiness test, a request ID that was used, [a system that is too busy, or nobody there who could agree](#the-state-of-the-system), [somebody who has not agreed](#who-has-to-agree), or [something in the data that nobody permitted](#what-was-really-done) |
+| 403 `POLICY_VIOLATION` | Anything else, such as an action that nobody declared, a breach, no readiness test, a request ID that was used, [a system that is too busy, or nobody there who could agree](#the-state-of-the-system), [what the operator has stopped or limited](#stop-or-limit-something), [somebody who has not agreed](#who-has-to-agree), or [something in the data that nobody permitted](#what-was-really-done) |
 | 503 `ORACLE_UNAVAILABLE` | The Oracle does not answer, its database is [an old copy](#the-state-of-the-system), or its facts got too old three times before the action could begin |
 
 Each answer that has a record names it in `X-KTP-Decision-ID`. With that name the agent can

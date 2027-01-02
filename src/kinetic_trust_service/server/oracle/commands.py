@@ -16,6 +16,7 @@ from .agents import draft
 from .assessor import check_order, sign_order
 from .attestation_commands import add_attestation_commands
 from .contest_commands import add_contest_commands
+from .restriction_commands import add_restriction_commands
 from .soul import CONSTRAINTS
 
 __all__ = ["add_commands"]
@@ -560,3 +561,4 @@ def add_commands(subject, command, asking):
     _add_assessments(subject, command, asking)
     add_attestation_commands(subject, asking)
     add_contest_commands(subject, asking)
+    add_restriction_commands(subject, asking)

@@ -466,6 +466,7 @@ class Signing(SigningCase):
             attestation=found["readiness"]["attestation"],
             there=wish["there"],
             state=found["execution"]["state"],
+            restrictions=found["execution"]["restrictions"],
             active=True,
         )
         self.assertEqual(decision["request_binding"], self.software.binding(asked))

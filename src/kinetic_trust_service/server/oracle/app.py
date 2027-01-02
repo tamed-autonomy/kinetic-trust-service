@@ -58,6 +58,7 @@ from .proofs import LONGEST_PROOF, PROOF_TABLES, TRUST_COLUMN, Proofs
 from .progress import RUN_TABLES, Progress
 from .publishing import Publishing
 from .repairs import REPAIR_TABLES
+from .restrictions import RESTRICTION_TABLES
 from .silence import SILENCE_TABLES
 from .standby import OWN, Other, Standby, referee
 from .stops import Stops
@@ -89,6 +90,7 @@ UPGRADES = (
     MIRROR_TABLES,
     TRUST_COLUMN,
     RUN_TABLES,
+    RESTRICTION_TABLES,
 )
 
 _PURPOSES = (PROOF, DECISION, EXECUTION, ACT)
@@ -98,7 +100,7 @@ _PAUSE = 1
 # What must not count in a restored Oracle without being entered again. Every agent
 # sleeps, because nobody knows whether it had to since the copy. No framework has answered,
 # and nobody has a proof. The tests of the agents end, but their numbers go on, far beyond
-# those that the former Oracle can have used.
+# those that the former Oracle can have used. So do those of the operator's restrictions.
 FORGET = (
     *SIGNING_FORGET,
     "UPDATE agent_dormancy SET hibernating = 1, recovering_since = NULL",
@@ -110,6 +112,10 @@ FORGET = (
     "DELETE FROM proofs",
     """UPDATE assessments
        SET epoch = epoch + 1000000, ordered = NULL, attestation = NULL""",
+    # SQLite has no number for a table that never had a row.
+    """INSERT INTO sqlite_sequence (name, seq) SELECT 'restrictions', 0
+       WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'restrictions')""",
+    "UPDATE sqlite_sequence SET seq = seq + 1000000 WHERE name = 'restrictions'",
 )
 
 # What happens before that. It says whether another one could have been in
@@ -339,6 +345,7 @@ class Oracle:
             *self._agent_routes(),
             *self._sensor_routes(),
             *self._entry_routes(),
+            *self._restriction_routes(),
             *self._contest_routes(),
             *self._attestation_routes(),
         )
@@ -388,6 +395,14 @@ class Oracle:
             Route("GET", "/v1/sensors", self._list_feeds, callers=_READERS),
             Route("POST", readings, self._take_reading, callers=_SENSOR),
             Route("POST", f"{readings}/batch", self._take_batch, callers=_SENSOR),
+        )
+
+    def _restriction_routes(self):
+        page = "/v1/restrictions"
+        return (
+            Route("GET", page, self._list_restrictions, callers=_READERS),
+            Route("POST", page, self._restrict, callers=_OPERATOR),
+            Route("POST", f"{page}/lift", self._lift, callers=_OPERATOR),
         )
 
     def _contest_routes(self):
@@ -698,6 +713,23 @@ class Oracle:
         if body["state"] == "clear":
             return entered
         return await self._told(entered, "soul_vetoed")
+
+    async def _list_restrictions(self, request):
+        found = await asyncio.to_thread(self.knowledge.restrictions.listed)
+        return json_response({"restrictions": found})
+
+    async def _restrict(self, request):
+        """Also an action that is under way now has to be decided again."""
+        enter = self.knowledge.restrictions.enter
+        found = await self._enter(enter, request.json(), request=request)
+        return await self._told(
+            json_response(found, 201), "restricted", found["agent_id"]
+        )
+
+    async def _lift(self, request):
+        """Nobody has to hear of it. Each action is decided with what counts then."""
+        lift = self.knowledge.restrictions.lift
+        return json_response(await self._enter(lift, request.json(), request=request))
 
     async def _list_breaches(self, request):
         found = await asyncio.to_thread(self.knowledge.repairs.listed)

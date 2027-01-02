@@ -128,6 +128,16 @@ class WorkingCase(OracleCase):
             "constraint": veto if state == "veto" else None,
         }
 
+    @staticmethod
+    def restriction(supervision=None, **limits):
+        return {
+            "agent_id": None,
+            "operation": None,
+            "supervision": supervision,
+            "limits": limits,
+            "reason": "The store is being moved",
+        }
+
     async def answer(self, operation=REPORT):
         await self.do("POST", SOUL, self.soul(operation=operation), status=201)
 

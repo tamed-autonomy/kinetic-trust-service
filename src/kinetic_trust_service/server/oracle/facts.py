@@ -88,6 +88,7 @@ class Facts:
         proof = self._proofs.current(name)
         if (proof.agent, proof.operation) != (agent, operation):
             raise unknown("proof")
+        restrictions = self._measuring.knowledge.restrictions.about(agent, operation)
         measured = self._measuring.measure(agent, operation, request_id=request)
         if measured is None:
             raise unknown_agent()
@@ -102,6 +103,7 @@ class Facts:
                     *(measured, proof, readiness, body["execution"]),
                     state=progress,
                     stop=stop,
+                    restrictions=restrictions,
                 )
         except BaseException:
             # The proof has ended, or something failed. A low score counts even so.
@@ -133,7 +135,12 @@ class Facts:
                 EXECUTION: self._registry.execution_keys(),
             },
             "readiness": readiness,
-            "execution": {"state": progress, "stop": stop, "decision": decision},
+            "execution": {
+                "state": progress,
+                "stop": stop,
+                "restrictions": restrictions,
+                "decision": decision,
+            },
         }
 
     def _sign(self, body, purpose, kind, key):
@@ -147,7 +154,7 @@ class Facts:
         except KeyRefused:
             return None
 
-    def _decide(self, measured, proof, readiness, wish, *, state, stop):
+    def _decide(self, measured, proof, readiness, wish, **known):
         """Return KTP's software decision about this moment, or None if there is none that
         the enforcement point could use. It makes the same evidence for itself."""
         key = self._keys.current(EXECUTION)
@@ -162,11 +169,10 @@ class Facts:
         found = Found(
             at=measured.at,
             readings=measured.evidence.readings,
-            stop=stop,
             attestation=readiness["attestation"],
             there=wish["there"],
-            state=state,
             active=True,
+            **known,
         )
         ready = readiness["decision"]
         body = self._profile.decision(

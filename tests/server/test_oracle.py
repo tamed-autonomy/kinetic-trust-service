@@ -35,6 +35,7 @@ AGENTS = "/v1/agents"
 SOUL = "/v1/soul"
 BREACHES = "/v1/breaches"
 CONTESTS = "/v1/contests"
+RESTRICTIONS = "/v1/restrictions"
 ASSESSMENTS = "/v1/assessments"
 ATTESTATIONS = "/v1/attestations"
 FEED = "/v1/sensors/anomaly"
@@ -117,6 +118,9 @@ class Allowing(OracleCase):
             ("GET", "/v1/sensors"): readers,
             ("GET", CONTESTS): readers,
             ("GET", f"{AGENTS}/{AGENT}/contests"): (*readers, "agent"),
+            ("GET", RESTRICTIONS): readers,
+            ("POST", RESTRICTIONS): ("operator",),
+            ("POST", f"{RESTRICTIONS}/lift"): ("operator",),
             ("POST", CONTESTS): ("agent",),
             ("POST", f"{CONTESTS}/answer"): ("operator",),
             ("POST", AGENTS): ("operator",),

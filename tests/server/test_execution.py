@@ -111,6 +111,7 @@ class SoftwareCase(unittest.TestCase):
                 },
                 there={"assisted": ms(-20), "regulated": ms(-10)},
                 state={"run": "run-1", "epoch": 7, "revision": 9, "former": None},
+                restrictions=[],
                 active=True,
             ),
             **changes,

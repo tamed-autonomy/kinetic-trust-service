@@ -32,6 +32,7 @@ from .histories import told
 from .lifts import Lifts
 from .readings import Readings
 from .repairs import Repairs
+from .restrictions import Restrictions
 from .silence import Silence
 from .soul import SOUL_TABLES, Soul
 from .tiers import TIERS, required_tier
@@ -102,6 +103,11 @@ class Knowledge:
         self.readings = Readings(rules, now=now)
         self.silence = Silence(self.readings, store, put=put, clock=clock)
         self.soul = Soul(rules, store, **shared)
+        self.restrictions = Restrictions(
+            *(rules, store),
+            **shared,
+            is_known=lambda db, agent: self.agents.find(db, agent) is not None,
+        )
         self.breaches = Breaches(
             rules,
             store,
@@ -385,7 +391,7 @@ class Knowledge:
             found.append(f"no answer of {framework} about {operation}")
         found += self.warnings_of_breaches() + self.repairs.warnings()
         found += self.vouchers.warnings() + self.contests.warnings()
-        found += self.calendar.warnings()
+        found += self.restrictions.warnings() + self.calendar.warnings()
         with self._store.read() as db:
             agents = self.agents.raw(db)
             ceilings = self.breaches.ceilings(
