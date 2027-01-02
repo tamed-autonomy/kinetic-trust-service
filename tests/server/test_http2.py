@@ -163,6 +163,8 @@ class Hostile(FrameCase):
     async def test_a_caller_that_hangs_up_leaves_no_noise(self):
         """asyncio warns about each write to a connection that has ended."""
         server = await self.serve(limits=Limits())
+        # It also warns about a slow computer, which is not the point here.
+        asyncio.get_running_loop().slow_callback_duration = 60
         with self.assertNoLogs("asyncio", "WARNING"):
             for _ in range(20):
                 frames = await self.frames()
