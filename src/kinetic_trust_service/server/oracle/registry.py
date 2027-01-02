@@ -1,6 +1,7 @@
 """The Oracle's keys and proofs in the forms in which Library asks for them."""
 
-from ..common.proof_check import DECISION, PROOF, proof_check
+from ..common.execution import KIND
+from ..common.proof_check import DECISION, EXECUTION, PROOF, proof_check
 
 __all__ = ["Registry"]
 
@@ -36,12 +37,18 @@ class Registry:
         )
 
     def decision_keys(self):
+        return self._own(DECISION, "ktp-readiness-decision-v1")
+
+    def execution_keys(self):
+        return self._own(EXECUTION, KIND)
+
+    def _own(self, purpose, kind):
         return self._entries(
-            DECISION,
+            purpose,
             {
                 "subject": self._keys.owner,
                 "zone_id": self._rules.zone,
-                "purpose": "ktp-readiness-decision-v1",
+                "purpose": kind,
             },
         )
 

@@ -205,6 +205,9 @@ class Zone:
         if not (self.directory / "operator.pem").exists():
             create_operator_key(self.directory, PASSPHRASE)
         kinds = ("oracle", "pep", "recorder")
+        rules = zone_rules()
+        # As long as it can be, because the computer has much to do during the tests.
+        rules["execution"]["longest_stop_ms"] = 2000
         body = {
             "zone": self.zone,
             "version": version,
@@ -221,7 +224,7 @@ class Zone:
             "time_servers": [],
             "limits": {"connections": 8, "requests": 100},
             "replay_domain": 1,
-            "rules": zone_rules(),
+            "rules": rules,
             "records": {
                 **copy.deepcopy(RECORDS),
                 "owner": "Audit",

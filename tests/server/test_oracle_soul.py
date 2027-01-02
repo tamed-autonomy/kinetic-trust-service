@@ -132,6 +132,8 @@ class Answering(KnowledgeCase):
             (f"actions/{REPORT}/method", "POST"),
             (f"actions/{REPORT}/class", "Write (modify)"),
             (f"actions/{REPORT}/affected_outside", []),
+            (f"actions/{REPORT}/irreversibility", 0.2),
+            (f"actions/{REPORT}/consequence", "Coordination"),
             (f"actions/{REPORT}/demand", 19),
             (f"actions/{REPORT}/limits/effectBytes", 1_000_000),
             (f"actions/{REPORT}/limits/affectedObjects", 2),

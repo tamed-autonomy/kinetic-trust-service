@@ -261,13 +261,14 @@ class Reporting(OracleCase):
                 "counts_now": "anomaly",
             },
         )
-        self.assertEqual(len(feeds), 5)
+        self.assertEqual(len(feeds), 6)
         self.assertEqual(feeds["drift"]["observed_at"], None)
         self.assertEqual(feeds["drift"]["counts_now"], None)
         self.assertTrue(feeds["drift"]["silent"])
         warnings = (await self.do("GET", "/v1/status"))["warnings"]
         self.assertIn(
-            "no current reading: actions, controller, drift, stability", warnings
+            "no current reading: actions, controller, drift, stability, store",
+            warnings,
         )
 
 
@@ -353,7 +354,10 @@ class Entering(OracleCase):
         keys = (await self.do("GET", "/v1/keys"))["keys"]
         self.assertEqual(
             {key["key_id"].rsplit("-", 1)[0] for key in keys},
-            {"trust-proof", "readiness-decision", "act-attestation"},
+            {
+                *("trust-proof", "readiness-decision", "execution-decision"),
+                "act-attestation",
+            },
         )
 
 

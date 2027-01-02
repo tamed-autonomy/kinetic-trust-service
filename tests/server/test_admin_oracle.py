@@ -649,6 +649,7 @@ class TestingAnAgent(WithAnAssessor):
             registration()["software"]["model_digest"],
             "request: PUT /reports/2026",
             'parameters: {"text": "All programs are running."}',
+            "irreversibility: 0.1 (0 is easy to undo, 1 cannot be undone)",
         ):
             self.assertIn(text, printed)
         await self.command(self.do, "assessment", "enter", self.desk / "signed.json")

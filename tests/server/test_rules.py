@@ -36,6 +36,7 @@ NOW = 1_800_000_000
 CUSTOMER = {"class": "customer", "review_route": "https://example.com/review"}
 ANOMALY = "world.security.anomaly_score"
 CONTROLLER = "body.hardware.bmc_reachable"
+STORE = "world.digital.disk_utilization"
 
 
 def body(rules=None, **changes):
@@ -389,6 +390,41 @@ class Checked(unittest.TestCase):
             (f"{action}/assessment/max_age_seconds", 0),
             (f"{action}/assessment/specification", "sha256:0"),
             (f"{action}/reviewed", True),
+            (f"{action}/irreversibility", None),
+            (f"{action}/irreversibility", 1.1),
+            (f"{action}/irreversibility", True),
+            (f"{action}/consequence", None),
+            (f"{action}/consequence", "logistics"),
+            (
+                f"{action}/consequence",
+                "Relational",
+                "rules.actions.*.consequence: .* hands it back",
+            ),
+            (
+                f"{action}/assessment/checks",
+                ["permissions"],
+                "rules.actions.*.assessment.checks: .* rollback",
+            ),
+            ("execution", None),
+            ("execution/other", 1),
+            ("execution/load", None),
+            ("execution/load", 5),
+            ("execution/load", "any *"),
+            ("execution/longest_stop_ms", 0),
+            ("execution/longest_stop_ms", 2001),
+            ("execution/longest_stop_ms", 1.5),
+            ("execution/max_age_seconds", 5),
+            ("execution/max_age_seconds/other", 5),
+            ("execution/max_age_seconds/stop", 4),
+            ("execution/max_age_seconds/stop", 3601),
+            ("execution/max_age_seconds/supervision", 4),
+            ("execution/max_age_seconds/supervision", 86401),
+            ("execution/shares", None),
+            ("execution/shares/novelty", 0.1),
+            ("execution/shares/load", None),
+            ("execution/shares/stop", 1.1),
+            ("execution/shares/irreversibility", -0.1),
+            ("execution/shares/supervision", "0.1"),
         ):
             # Library would refuse most of this as well, but without naming the place.
             *parents, last = ["rules", *path.split("/")]
@@ -529,6 +565,59 @@ class Checked(unittest.TestCase):
         # The same one can renew it.
         second.update(assessor="assessor-1", not_after="2101-01-01T00:00:00Z")
         ZoneRules(body(rules))
+
+
+class Execution(unittest.TestCase):
+    """What KTP's software profile wants to know before a program acts."""
+
+    def test_the_load_is_one_more_signal_with_a_sensor(self):
+        rules = ZoneRules(body())
+        self.assertEqual(rules.execution.load, STORE)
+        self.assertEqual([feed.name for feed in rules.signals[STORE].feeds], ["store"])
+        # No Risk Factor counts it, so it changes nothing in the score.
+        factors = zone_rules()["risk_factors"].values()
+        self.assertNotIn(STORE, [s for factor in factors for s in factor["signals"]])
+        with_load = json.loads(rules.policy.deployment)
+        self.assertEqual(with_load["feeds"]["store"], {"populates": [STORE]})
+
+    def test_a_signal_can_be_the_load_and_count_for_the_score(self):
+        rules = zone_rules()
+        rules["execution"]["load"] = ANOMALY
+        del rules["sensors"][STORE]
+        found = ZoneRules(body(rules))
+        self.assertEqual(found.execution.load, ANOMALY)
+        self.assertNotIn(STORE, found.signals)
+
+    def test_what_a_reading_says_about_the_load(self):
+        signals = ZoneRules(body()).signals
+        for name, reading, expected in (
+            (STORE, {"raw": 0}, 0),
+            (STORE, {"raw": 25}, 0.25),
+            (STORE, {"raw": 100}, 1),
+            (STORE, {"raw": 250}, 1),
+            (STORE, {"raw": -5}, 0),
+            # Here the lower end means the highest stress.
+            ("soul.temporal.pattern_stability", {"raw": 0.75}, 0.25),
+            (CONTROLLER, {"normalized": 1}, 1),
+        ):
+            with self.subTest(name=name, reading=reading):
+                self.assertEqual(signals[name].stress(reading), expected)
+
+    def test_how_hard_an_action_is_to_undo_is_part_of_its_test(self):
+        """Somebody who tests it signs the number that the operator has declared."""
+        usual = ZoneRules(body()).actions[REPORT]
+        self.assertEqual(usual.irreversibility, 0.1)
+        self.assertEqual(usual.tested["irreversibility"], 0.1)
+        self.assertEqual(usual.consequence, "Logistics")
+        for name, value, same in (
+            ("irreversibility", 0.2, False),
+            ("consequence", "Coordination", True),
+        ):
+            with self.subTest(name=name):
+                other = ZoneRules(body(changed(f"actions/{REPORT}/{name}", value)))
+                found = other.actions[REPORT]
+                self.assertEqual(getattr(found, name), value)
+                self.assertIs(found.scope == usual.scope, same)
 
 
 class Signals(unittest.TestCase):

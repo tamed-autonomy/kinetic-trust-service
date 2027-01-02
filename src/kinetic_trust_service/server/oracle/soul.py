@@ -65,6 +65,8 @@ def _question(action):
         "demand": action.demand,
         "limits": action.limits,
         "affected_outside": list(action.affected_outside),
+        "irreversibility": action.irreversibility,
+        "consequence": action.consequence,
     }
     if action.parameter_range is not None:
         question["parameter_range"] = action.tested["parameter_range"]

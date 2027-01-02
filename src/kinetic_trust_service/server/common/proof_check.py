@@ -14,11 +14,19 @@ from kinetic_trust_library.v3.canonical_json import canonical_json
 from .rules import ALGORITHM
 from .sources import proof_verifier
 
-__all__ = ["DECISION", "FULLY_VERIFIED", "PROOF", "SIGNED_WITH", "proof_check"]
+__all__ = [
+    "DECISION",
+    "EXECUTION",
+    "FULLY_VERIFIED",
+    "PROOF",
+    "SIGNED_WITH",
+    "proof_check",
+]
 
 # What the Oracle signs, each with keys of its own.
 PROOF = "trust-proof"
 DECISION = "readiness-decision"
+EXECUTION = "execution-decision"
 SIGNED_WITH = "ES256"
 
 # Library's last stage of proof verification. A proof that reaches it passed every

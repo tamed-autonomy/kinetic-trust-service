@@ -1216,6 +1216,7 @@ class Killed(SupervisedCase, EndingCase):
                 self.end_after(
                     moment,
                     self.again(asked),
+                    least=self.level,
                     supervision=self.declared,
                     authority=str(self.zone.directory / "authority.pem"),
                 )

@@ -44,6 +44,7 @@ CALM = {
     "anomaly": 5,
     "drift": 0.02,
     "controller": "reachable",
+    "store": 10,
 }
 
 
@@ -349,8 +350,9 @@ class Example:
         words = ("act", *zone, "PUT", "/reports/2026", report, *others)
         for left in reversed(range(_TRIES)):
             try:
-                print(await self.do(ACT, *words, **more), end="")
-                return
+                printed = await self.do(ACT, *words, **more)
+                print(printed, end="")
+                return printed
             except Failed as error:
                 # The facts for an action count for a tenth of a second only. If
                 # the computer needs longer, nothing was done, and the agent may ask

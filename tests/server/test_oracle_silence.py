@@ -87,12 +87,12 @@ class Silence(Voices, KnowledgeCase):
         self.assertEqual(self.look(), [])
         self.now += 1
         found = self.look()
-        self.assertEqual(len(found), 6)
+        self.assertEqual(len(found), 7)
         self.assertEqual({each["last_reading"] for each in found}, {None})
 
     def test_a_start_does_not_say_it_again(self):
         self.now += 5001
-        self.assertEqual(len(self.look()), 6)
+        self.assertEqual(len(self.look()), 7)
         self.start()
         self.now += 5001
         self.assertEqual(self.look(), [])
@@ -117,7 +117,7 @@ class Silence(Voices, KnowledgeCase):
         self.look()
         self.open()
         self.report()
-        self.assertEqual(len(self.look()), 5)
+        self.assertEqual(len(self.look()), 6)
         with self.store.read() as db:
             self.assertEqual(db.execute("SELECT feed FROM silent_feeds").fetchall(), [])
 
@@ -130,7 +130,7 @@ class Silence(Voices, KnowledgeCase):
         self.clock.trust()
         self.assertEqual(self.look(), [])
         self.now += 5001
-        self.assertEqual(len(self.look()), 6)
+        self.assertEqual(len(self.look()), 7)
 
     def test_a_start_with_a_wrong_clock(self):
         """What it said before somebody trusts it means nothing."""
@@ -141,7 +141,7 @@ class Silence(Voices, KnowledgeCase):
         self.clock.trust()
         self.assertEqual(self.look(), [])
         self.now += 5001
-        self.assertEqual(len(self.look()), 6)
+        self.assertEqual(len(self.look()), 7)
 
     def test_the_oracle_looks_by_itself(self):
         self.now += 5001
@@ -153,7 +153,7 @@ class Silence(Voices, KnowledgeCase):
         broken.silence._began = 0
         with self.assertRaises(OSError):
             broken.silence.look()
-        self.assertEqual(len(self.look()), 6)
+        self.assertEqual(len(self.look()), 7)
 
     def test_the_operator_is_warned(self):
         def warned():

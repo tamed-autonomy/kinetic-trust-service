@@ -15,7 +15,7 @@ from kinetic_trust_library.v3.installed_standing import NativeStandingAssessment
 from ..common.documents import read_object
 from ..common.dormancy import DORMANCY_TABLES, Dormancy, Reading, is_behind
 from ..common.records import new_record
-from ..common.sources import Evidence, Sources, measure
+from ..common.sources import Evidence, Sources, estimate, measure
 from .tiers import TIERS
 
 __all__ = ["MEASURING_TABLES", "Measured", "Measuring"]
@@ -69,6 +69,8 @@ class Measured:
     failure: str | None = None
     # E, if every sensor and every source gave an answer.
     trust: int | float | None = None
+    # The same, or what Library assumes of it if something is silent.
+    estimate: int | float | None = None
     soul_clear: bool | None = None
 
     @property
@@ -119,6 +121,7 @@ class Measuring:
             context=context,
             standing=standing,
             trust=trust,
+            estimate=estimate(core, self._deployment),
             soul_clear=soul_clear,
         )
 

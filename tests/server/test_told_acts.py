@@ -11,6 +11,7 @@ from kinetic_trust_service.server.common.web import Limits
 from kinetic_trust_service.server.enforcement import acts
 
 from .test_observing import ObservingCase
+from .test_rules import changed
 from .zone import AGENT, REPORT
 
 OTHER_HASH = "sha256:" + "d" * 64
@@ -188,7 +189,13 @@ class Telling(TellingCase):
         self.assertEqual([len(told) for told in self.told], [2, 1])
 
     def test_the_oracle_takes_it(self):
+        # So much stress leaves less trust. A larger action would need supervision.
+        self.open(changed(f"actions/{REPORT}/demand", 18))
+        self.answer()
+        self.assess()
         self.pass_time(1, **STRESS)
+        self.proof = self.issue()
+        self.start()
         self.do("request-1")
         ((act,),), _ = self.tell()
         self.knowledge.acts.enter({"acts": [act]}, keys=self.keys)

@@ -15,6 +15,7 @@ from ..common.program import Program
 from ..common.refusal import Refusal
 from ..common.waiting import Waiting
 from ..common.web import Response, Route, json_response
+from .progress import Progress
 
 __all__ = ["OWN", "Other", "Standby", "has_data", "referee"]
 
@@ -24,7 +25,7 @@ __all__ = ["OWN", "Other", "Standby", "has_data", "referee"]
 OWN = frozenset(
     {
         *("owner", "floors", "signing_keys", "receipts", "witness", "unnamed"),
-        "proofs",
+        *("proofs", "runs"),
     }
 )
 # An Oracle with a row in one of these is not new.
@@ -130,9 +131,18 @@ class Standby:
             purposes=purposes,
             limits_for={"oracle": _LIMITS},
         )
+        try:
+            self._make(program, lead)
+        except BaseException:
+            program.close()
+            raise
+
+    def _make(self, program, lead):
         # What follows from a receipt is stored by the one in charge. As long as that can
         # be this one, its records wait. Otherwise, the other one sends them as well.
         program.outbox.holds = lambda db: position(db)["place"] != "second"
+        # Nobody has stored anything in this run yet.
+        program.ends.append(Progress(program.store).leave)
         self._lead = lead
         self.reply = None
         self._well = False

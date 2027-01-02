@@ -350,6 +350,10 @@ def _assessment_sign(options):
     for name, value in order["subject"].items():
         print(f"  {plain(name)}: {plain(value)}")
     _print_request(order["tested"])
+    print(
+        f"  irreversibility: {json.dumps(order['tested']['irreversibility'])} "
+        "(0 is easy to undo, 1 cannot be undone)"
+    )
     checks = {}
     for name, at, evidence in options.check:
         if name in checks:

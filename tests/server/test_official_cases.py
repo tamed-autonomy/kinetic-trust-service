@@ -53,6 +53,7 @@ QUIET = {
     "anomaly": 0,
     "drift": 0,
     "controller": "reachable",
+    "store": 0,
 }
 WHOLE_TRUST = 36.533090129384
 # An action that is not for an Observer.
@@ -64,6 +65,7 @@ ALARM = {
     "anomaly": 100,
     "drift": 1,
     "controller": "unreachable",
+    "store": 100,
 }
 INVALID = 401, "INVALID_TRUST_PROOF"
 POLICY = 403, "POLICY_VIOLATION"
@@ -699,7 +701,8 @@ class Failing(OfficialCase):
                 reading = content["live_reading"]
                 self.assertIs(reading["capacity"]["capacityKnown"], False)
                 lost = [e for e in reading["undefined_inputs"] if e["layer"] == "term"]
-                self.assertEqual(len(lost), len(silent))
+                # No factor counts how busy the store is.
+                self.assertEqual(len(lost), len({*silent} - {"store"}))
                 reply = await self.ask("POST", PROOFS, self.wish(), kind="agent")
                 self.assertNotEqual(reply.status_code, 201)
 

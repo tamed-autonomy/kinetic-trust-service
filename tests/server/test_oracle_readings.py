@@ -129,7 +129,7 @@ class Reading(KnowledgeCase):
         def silent():
             return [feed["feed"] for feed in self.readings.listed() if feed["silent"]]
 
-        others = ["actions", "controller", "drift", "stability"]
+        others = ["actions", "controller", "drift", "stability", "store"]
         self.assertIn("anomaly", silent())
         self.report()
         self.now += 5000

@@ -27,7 +27,7 @@ from ..common.sources import Roots, claims_of, digest_of, root_ends, root_outcom
 from .registry import Registry
 from .tiers import required_tier
 
-__all__ = ["LONGEST_PROOF", "PROOF_TABLES", "Proof", "Proofs"]
+__all__ = ["LONGEST_PROOF", "PROOF_TABLES", "TRUST_COLUMN", "Proof", "Proofs"]
 
 PROOF_TABLES = (
     # What a proof rests on is kept until the proof has ended.
@@ -42,6 +42,11 @@ PROOF_TABLES = (
         revoked INTEGER NOT NULL,
         basis TEXT NOT NULL
     ) WITHOUT ROWID""",
+)
+# The score in a proof. Nobody knows it of an older one, which ends in seconds anyway.
+TRUST_COLUMN = (
+    "DELETE FROM proofs",
+    "ALTER TABLE proofs ADD COLUMN e_trust REAL NOT NULL DEFAULT 0",
 )
 
 # KTP allows 10 seconds. The answers behind a proof end then, so it ends before.
@@ -94,6 +99,7 @@ class Proof:
     expires_at: int
     revoked: bool
     basis: str
+    e_trust: float
 
 
 class Proofs:
@@ -116,7 +122,7 @@ class Proofs:
         """Return a proof by its name, or None."""
         query = "SELECT * FROM proofs WHERE proof_id = ?"
         row = db.execute(query, (name,)).fetchone()
-        return row and Proof(*row[:7], bool(row[7]), row[8])
+        return row and Proof(*row[:7], bool(row[7]), *row[8:])
 
     def current(self, name):
         """Return a proof that has not ended. It can be revoked."""
@@ -325,7 +331,7 @@ class Proofs:
         found = digest_of(issued.compact.encode("ascii"), ALGORITHM)
         with self._store.write() as db:
             db.execute(
-                "INSERT INTO proofs VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
+                "INSERT INTO proofs VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
                 (
                     name,
                     measured.agent,
@@ -335,6 +341,7 @@ class Proofs:
                     claims["iat"],
                     until,
                     canonical_json(basis).decode(),
+                    claims["ktp"]["e_trust"],
                 ),
             )
             self._measuring.keep_score(

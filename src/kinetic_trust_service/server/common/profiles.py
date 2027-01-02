@@ -78,6 +78,8 @@ class ZoneRules:
             f"urn:ktp:replay:{self.zone}:{declaration['replay_domain']}"
         )
         self.signals = rules.signals
+        self.execution = rules.execution
+        self.execution_body = rules.body["execution"]
         self.assessors = rules.assessors
         self.actions = rules.actions
         self.frameworks = tuple(rules.body["soul_veto"]["frameworks"])

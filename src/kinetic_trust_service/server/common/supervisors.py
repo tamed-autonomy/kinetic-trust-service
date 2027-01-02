@@ -31,12 +31,15 @@ from .keys import is_es256, sign_es256
 from .rules import digest
 
 __all__ = [
+    "LEVELS",
     "LONGEST_OPEN",
     "SELF_CHECK",
     "Signed",
     "StatementRefused",
     "Supervisors",
     "fill_in",
+    "is_level",
+    "is_stricter",
     "read_statement",
     "read_supervisors",
     "sign_statement",
@@ -45,7 +48,9 @@ __all__ = [
 _TYPE = "ktp-supervision-statement-v1"
 # At this level the agent looks at its own action again. Others ask somebody else.
 SELF_CHECK = "metacognitive"
-_LEVELS = ("assisted", "regulated")
+LEVELS = ("assisted", "regulated")
+# What an action can need, the least first.
+_ORDER = ("stable", SELF_CHECK, *LEVELS)
 # Library takes no more.
 _MOST = 64
 # So many seconds a zone can let a question be open.
@@ -57,6 +62,15 @@ _ANSWERS = {
     "authority": "what they can do",
     "conflicts": "how it is made sure that they are independent of the agents",
 }
+
+
+def is_level(level):
+    """Say whether an action can need this. What nobody may do has no such level."""
+    return level in _ORDER
+
+
+def is_stricter(level, other):
+    return _ORDER.index(level) > _ORDER.index(other)
 
 
 class StatementRefused(ValueError):
@@ -72,7 +86,7 @@ class Supervisors:
         self.open_seconds = body["open_seconds"]
         self._names = {
             level: tuple(component_id("supervisor", zone, name) for name in body[level])
-            for level in _LEVELS
+            for level in LEVELS
         }
 
     def asked(self, level, agent):
@@ -114,9 +128,9 @@ class Supervisors:
 
 def read_supervisors(body, zone, where="supervision"):
     """Return what the operator declared, or raise DeclarationRefused."""
-    check_object(body, where, "open_seconds", *_ANSWERS, *_LEVELS)
+    check_object(body, where, "open_seconds", *_ANSWERS, *LEVELS)
     check_number(body["open_seconds"], LONGEST_OPEN, f"{where}.open_seconds", lowest=10)
-    for level in _LEVELS:
+    for level in LEVELS:
         names = body[level]
         if type(names) is not list or len(names) > _MOST:
             raise DeclarationRefused(f"{where}.{level}: list up to {_MOST} supervisors")
@@ -124,7 +138,7 @@ def read_supervisors(body, zone, where="supervision"):
             check_text(name, NAME, f"{where}.{level}")
         if len(set(names)) != len(names):
             raise DeclarationRefused(f"{where}.{level}: something is listed twice")
-    anybody = any(body[level] for level in _LEVELS)
+    anybody = any(body[level] for level in LEVELS)
     for name, what in _ANSWERS.items():
         text = body[name]
         # An agent that only checks itself leaves nothing to answer.

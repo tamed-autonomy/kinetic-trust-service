@@ -37,7 +37,12 @@ _EARLIER = 120_000
 # This much later than now is no copy whose clock was right.
 _LONGEST_LEAD = 60_000
 _KEYS = {
-    "oracle": ("trust-proof", "readiness-decision", "act-attestation"),
+    "oracle": (
+        "trust-proof",
+        "readiness-decision",
+        "execution-decision",
+        "act-attestation",
+    ),
     "pep": ("decision-geometry",),
 }
 

@@ -18,7 +18,7 @@ NAME = "report-1"
 class Agreement(Example):
     def change(self, rules):
         """Declare so much risk that the trust in the agent is only just enough."""
-        rules["actions"][WRITE]["demand"] = 32
+        rules["actions"][WRITE]["demand"] = 31
 
     def supervision(self):
         return {
@@ -41,6 +41,9 @@ class Agreement(Example):
         await self.register_agent()
         await self.answer("clear")
         await self.assess()
+
+        say("The supervisor is there. Nobody is asked who cannot be reached")
+        await self.supervise("list")
 
         say("The agent wants to write a report, and hears who has to agree")
         await self.act("--request-id", NAME, fails=True)

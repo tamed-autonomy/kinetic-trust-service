@@ -104,15 +104,27 @@ class Charge:
 
     ``put`` stores a record with a change, and ``now`` gives the milliseconds. ``stop``
     lets no action be done with facts from before. It is called in the transaction that
-    makes the change, and actions are done in such a transaction as well.
+    makes the change, and actions are done in such a transaction as well. ``accept`` is
+    called after that if the operator takes an Oracle whatever it has lost.
     """
 
-    def __init__(self, store, *, declared, put, now, stop, steady=steady):
+    def __init__(
+        self,
+        store,
+        *,
+        declared,
+        put,
+        now,
+        stop,
+        accept=lambda name: None,
+        steady=steady,
+    ):
         self._store = store
         self._declared = tuple(declared)
         self._put = put
         self._now = now
         self._stop = stop
+        self._accept = accept
         self._steady = steady
         self._lock = Lock()
         self._claims = {}
@@ -436,6 +448,8 @@ class Charge:
         self._heard = self._began = self._steady()
         self._why = self._starts = None
         self._refused, self._behind = 0, False
+        if more.get("loses"):
+            self._accept(name)
 
     def _keep(self, state, stop=False, **content):
         """Store it with its record. Only then does anybody hear of it."""

@@ -49,11 +49,15 @@ class Measuring(EvidenceCase):
 
     def test_without_one_sensor_there_is_no_score(self):
         self.answer()
-        for feed in CALM:
+        for feed in CALM.keys() - {"store"}:
             with self.subTest(feed=feed):
                 self.open()
                 self.report(**{feed: None})
                 self.assertEqual(self.measure(), (None, True))
+        # How busy the store is matters for an action, and not for an agent.
+        self.open()
+        self.report(store=None)
+        self.assertIsNotNone(self.measure()[0])
 
     def test_an_old_reading_is_no_reading(self):
         self.answer()

@@ -17,6 +17,7 @@ import rfc8785
 from kinetic_trust_service.server.common.certificates import read_authority
 from kinetic_trust_service.server.common.client import Reply
 from kinetic_trust_service.server.common.daily import Daily
+from kinetic_trust_service.server.common.execution import SoftwareProfile
 from kinetic_trust_service.server.common.geometry import GEOMETRY
 from kinetic_trust_service.server.common.keys import Keys
 from kinetic_trust_service.server.common.profiles import ZoneRules
@@ -29,6 +30,7 @@ from kinetic_trust_service.server.enforcement.acts import Acts
 from kinetic_trust_service.server.enforcement.app import UPGRADES
 from kinetic_trust_service.server.enforcement.observing import Observing
 from kinetic_trust_service.server.enforcement.questions import Questions
+from kinetic_trust_service.server.enforcement.reached import Reached
 
 from .zone import SECRET
 
@@ -94,6 +96,7 @@ def _main(file, wanted):
         record=put,
     )
     acts, declared = Acts(store), given["supervision"]
+    supervisors = declared and read_supervisors(declared, rules.zone)
     observing = Observing(
         rules, store, boundary=given["owner"], put=put, clock=clock, acts=acts
     )
@@ -107,7 +110,7 @@ def _main(file, wanted):
         questions=Questions(
             rules,
             store,
-            supervisors=declared and read_supervisors(declared, rules.zone),
+            supervisors=supervisors,
             put=put,
             clock=clock,
             authority=declared and read_authority(Path(given["authority"])),
@@ -115,6 +118,9 @@ def _main(file, wanted):
         ),
         observing=observing,
         daily=Daily(store, 1000, put=put, clock=clock),
+        software=SoftwareProfile(rules, supervisors),
+        reached=Reached(store, leader=lambda: given["oracle"], put=put, now=lambda: 0),
+        there=lambda: given["there"],
     )
     found._settle = _end_after("commit", wanted, found._settle)
     asked = given["request"]

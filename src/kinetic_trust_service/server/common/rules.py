@@ -34,6 +34,7 @@ __all__ = [
     "RULES",
     "SIZES",
     "DeclaredAction",
+    "Execution",
     "Feed",
     "Rules",
     "Signal",
@@ -52,6 +53,17 @@ SIZES = {
     "affectedObjects": "objects",
     "fanoutTargets": "targets",
 }
+
+# What KTP's hand-back specification calls the kinds of consequences. The third one,
+# Relational, needs somebody who can hand the action back, and nobody can here.
+_CONSEQUENCES = ("Logistics", "Coordination")
+# The check that shows that a way to undo an action has been tried.
+ROLLBACK = "rollback"
+# Nobody waits longer than this for an answer to a stop.
+LONGEST_STOP_MS = 2000
+# What lowers the trust value for an action, if it gets worse. An action that is new, or
+# that nobody has tried to undo, is refused, so nobody has to say how much that counts.
+_SHARES = ("load", "stop", "irreversibility", "supervision")
 
 _FACTORS = (
     "evidence_density",
@@ -110,6 +122,7 @@ RULES = {
             "labels": {"reachable": 0, "unreachable": 1},
             "feeds": [{"feed": "controller", "sensor": "monitor", "interval_ms": 1000}],
         },
+        "world.digital.disk_utilization": _sensor(0, 100, "store"),
     },
     "soul_veto": {"frameworks": []},
     "external_root": {"hop_bound": 3, "adjudicator": ""},
@@ -121,6 +134,18 @@ RULES = {
         "authority_limits": [],
     },
     "mass_ceiling": 95,
+    # What the enforcement point needs to know about itself before it acts.
+    "execution": {
+        "load": "world.digital.disk_utilization",
+        "longest_stop_ms": 1000,
+        "max_age_seconds": {"stop": 30, "supervision": 300},
+        "shares": {
+            "load": 0.2,
+            "stop": 0.1,
+            "irreversibility": 0.1,
+            "supervision": 0.05,
+        },
+    },
     "margins": {"veto": 0, "assisted": 0.05, "metacognitive": 0.1, "allow": 0.2},
     "repair": {
         "route": "",
@@ -148,10 +173,12 @@ RULES = {
             "demand": 20,
             "limits": {"effectBytes": 1000, "affectedObjects": 1, "fanoutTargets": 1},
             "affected_outside": None,
+            "irreversibility": 0.1,
+            "consequence": "Logistics",
             "assessment": {
                 "specification": "",
                 "max_age_seconds": _DAY,
-                "checks": ["rollback", "permissions"],
+                "checks": [ROLLBACK, "permissions"],
                 "assessors": ["assessor-1"],
             },
         }
@@ -198,6 +225,13 @@ class Signal:
         """A scale can end with the lower number, for example with no trust at all."""
         return {"invert": True} if self.calm > self.alarm else {}
 
+    def stress(self, reading):
+        """Return what a reading says, from 0 for calm to 1 for the highest stress."""
+        if self.labels is not None:
+            return reading["normalized"]
+        share = (reading["raw"] - self.calm) / (self.alarm - self.calm)
+        return min(max(share, 0), 1)
+
     def normalization(self):
         """Return the method for the deployment profile, so that others can repeat it."""
         if self.labels is not None:
@@ -227,6 +261,20 @@ class Signal:
 
 
 @dataclass(frozen=True)
+class Execution:
+    """What an action needs beyond trust: a store and a zone that can take it."""
+
+    # The signal that says how busy the store is.
+    load: str
+    longest_stop_ms: int
+    # For so many seconds counts how long a stop has taken, and that a supervisor was
+    # there.
+    stop_max_age: int
+    supervision_max_age: int
+    shares: dict
+
+
+@dataclass(frozen=True)
 class DeclaredAction:
     """One action that the zone knows. Anything else is refused."""
 
@@ -242,6 +290,9 @@ class DeclaredAction:
     demand: int | float
     limits: dict
     affected_outside: tuple[str, ...]
+    # From 0, which is easy to undo, to 1. Somebody who tests the action signs this.
+    irreversibility: int | float
+    consequence: str
     # Exactly what a readiness test has to be about, and what its digests stand for.
     scope: dict
     tested: dict
@@ -355,6 +406,7 @@ def _read_signals(rules):
         _check_list(factor["signals"], f"{where}.signals", "the signals that count")
         _check_aggregation(factor, f"{where}.aggregation")
         used.update(dict.fromkeys(factor["signals"]))
+    used[rules["execution"]["load"]] = None
     check_object(rules["sensors"], "rules.sensors", *used)
     signals = {
         name: _read_signal(rules["sensors"][name], f"rules.sensors.{name}")
@@ -365,6 +417,29 @@ def _read_signals(rules):
         if names.count(name) > 1:
             raise DeclarationRefused(f"rules.sensors: two feeds have the name {name}")
     return signals
+
+
+def _read_execution(body):
+    where = "rules.execution"
+    check_object(body, where, *RULES["execution"])
+    check_text(body["load"], LITERAL, f"{where}.load")
+    check_number(body["longest_stop_ms"], LONGEST_STOP_MS, f"{where}.longest_stop_ms")
+    ages, place = body["max_age_seconds"], f"{where}.max_age_seconds"
+    check_object(ages, place, "stop", "supervision")
+    # A new stop is tried several times before the last one is too old.
+    check_number(ages["stop"], 3600, f"{place}.stop", lowest=5)
+    # A supervisor looks for questions every few seconds.
+    check_number(ages["supervision"], _DAY, f"{place}.supervision", lowest=5)
+    check_object(body["shares"], f"{where}.shares", *_SHARES)
+    for name, share in body["shares"].items():
+        check_amount(share, 1, f"{where}.shares.{name}")
+    return Execution(
+        load=body["load"],
+        longest_stop_ms=body["longest_stop_ms"],
+        stop_max_age=ages["stop"],
+        supervision_max_age=ages["supervision"],
+        shares=body["shares"],
+    )
 
 
 def _check_boundary(boundary):
@@ -520,7 +595,8 @@ def digests_of(tested, where):
     if found is not None and not found.covers(parameters):
         raise DeclarationRefused(f"{where}.parameters: has to be inside of the range")
     # What runs the action, and where it lands. A test holds for nothing else.
-    environment = {name: tested[name] for name in ("software", "method", "path")}
+    named = "software", "method", "path", "irreversibility"
+    environment = {name: tested[name] for name in named}
     return {
         "environment_digest": digest(environment),
         "parameters_digest": digest(parameters)
@@ -534,7 +610,7 @@ def _read_action(name, body, where, *, zone, software, boundary, assessors):
         body,
         where,
         *("method", "path", "resource", "parameters", "class", "demand", "limits"),
-        *("affected_outside", "assessment"),
+        *("affected_outside", "irreversibility", "consequence", "assessment"),
         optional=("parameter_range",),
     )
     check_text(body["method"], _METHODS, f"{where}.method")
@@ -543,9 +619,16 @@ def _read_action(name, body, where, *, zone, software, boundary, assessors):
         raise DeclarationRefused(
             f"{where}.resource: has to be in rules.boundary.resources"
         )
+    check_amount(body["irreversibility"], 1, f"{where}.irreversibility")
+    if body["consequence"] not in _CONSEQUENCES:
+        raise DeclarationRefused(
+            f"{where}.consequence: is one of {', '.join(_CONSEQUENCES)}. An action "
+            "with any other consequence needs somebody who hands it back"
+        )
+    same = "method", "path", "irreversibility", "parameters"
     tested = {
         "software": software,
-        **{name: body[name] for name in ("method", "path", "parameters")},
+        **{name: body[name] for name in same},
         "parameter_range": body.get("parameter_range"),
     }
     digests = digests_of(tested, where)
@@ -584,6 +667,11 @@ def _read_action(name, body, where, *, zone, software, boundary, assessors):
         )
     check_number(test["max_age_seconds"], _YEAR, f"{where}.max_age_seconds")
     _check_list(test["checks"], f"{where}.checks", "what is tested", LITERAL)
+    if ROLLBACK not in test["checks"]:
+        raise DeclarationRefused(
+            f"{where}.checks: needs {ROLLBACK}, which shows that somebody has tried to "
+            "undo this action"
+        )
     _check_list(test["assessors"], f"{where}.assessors", "who may test it", LITERAL)
     if not {key["subject"] for key in assessors.values()}.issuperset(test["assessors"]):
         raise DeclarationRefused(f"{where}.assessors: rules.assessors has their keys")
@@ -598,6 +686,8 @@ def _read_action(name, body, where, *, zone, software, boundary, assessors):
         demand=body["demand"],
         limits=body["limits"],
         affected_outside=tuple(body["affected_outside"]),
+        irreversibility=body["irreversibility"],
+        consequence=body["consequence"],
         scope={
             "zone_id": zone,
             "resource_id": body["resource"],
@@ -617,6 +707,7 @@ class Rules:
 
     body: dict
     signals: dict[str, Signal]
+    execution: Execution
     # The public keys of the assessors by name.
     assessors: dict[str, dict]
     actions: dict[str, DeclaredAction]
@@ -629,6 +720,7 @@ def read_rules(body, zone):
     check_object(body["software"], "rules.software", *SOFTWARE)
     for name, number in body["software"].items():
         check_text(number, LITERAL, f"rules.software.{name}")
+    execution = _read_execution(body["execution"])
     signals = _read_signals(body)
     check_object(body["soul_veto"], "rules.soul_veto", "frameworks")
     _check_list(
@@ -663,4 +755,4 @@ def read_rules(body, zone):
             boundary=body["boundary"],
             assessors=assessors,
         )
-    return Rules(body, signals, assessors, actions)
+    return Rules(body, signals, execution, assessors, actions)

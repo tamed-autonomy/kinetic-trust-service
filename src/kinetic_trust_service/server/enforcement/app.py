@@ -11,6 +11,7 @@ from functools import partial
 from ..common.client import CallFailed, Link
 from ..common.daily import DAILY_TABLES, Daily
 from ..common.entries import bad, checked, unknown
+from ..common.execution import SoftwareProfile, check_state
 from ..common.forms import WORDS, check_number, check_object, check_text
 from ..common.geometry import GEOMETRY
 from ..common.mirror import are_lines
@@ -25,7 +26,9 @@ from .bypasses import BYPASS_TABLES, Bypasses
 from .charge import CHARGE_TABLES, PLACES, WISHES, Charge
 from .gate import ENFORCEMENT_TABLES, Gate
 from .observing import OBSERVING_TABLES, Observing
+from .presence import Presence
 from .questions import QUESTION_TABLES, Questions
+from .reached import REACHED_TABLES, Reached
 
 __all__ = ["FORGET", "UPGRADES", "Enforcer", "main"]
 
@@ -39,6 +42,7 @@ UPGRADES = (
     WITNESS_TABLES,
     RESTORED_TABLES,
     CHARGE_TABLES,
+    REACHED_TABLES,
 )
 
 # What must not count in a restored enforcement point. Its requests need a new replay
@@ -69,8 +73,9 @@ class _Oracles:
         self._charge = charge
         self._links = links
 
-    async def ask(self, *question, **more):
-        name = self._charge.leader()
+    async def ask(self, *question, of=None, **more):
+        """Ask the Oracle with the name ``of``, or the one in charge."""
+        name = of or self._charge.leader()
         if name is None:
             raise CallFailed("no Oracle is in charge")
         return await self._links[name].ask(*question, **more)
@@ -127,8 +132,21 @@ class Enforcer:
             put=program.outbox.put,
             now=program.clock.milliseconds,
             stop=lambda: self.gate.count_stop(),
+            accept=lambda name: self.reached.forget(name),
         )
         self.oracle = _Oracles(self.charge, links)
+        self.reached = Reached(
+            program.store,
+            leader=self.charge.leader,
+            put=program.outbox.put,
+            now=program.clock.milliseconds,
+        )
+        supervisors = program.declaration.supervisors
+        self.presence = Presence(
+            supervisors,
+            longest=rules.execution.supervision_max_age,
+            now=program.clock.milliseconds,
+        )
         self.gate = Gate(
             *(rules, program.store),
             **shared,
@@ -137,6 +155,9 @@ class Enforcer:
             questions=self.questions,
             observing=observing,
             daily=daily,
+            software=SoftwareProfile(rules, supervisors),
+            reached=self.reached,
+            there=self.presence.there,
             # An attempt while something waits for its explanation has a record.
             problems=partial(program.problems, besides=self.bypasses.problem),
             unexplained=self.bypasses.is_open,
@@ -146,8 +167,10 @@ class Enforcer:
             self.bypasses.altered,
             self.bypasses.problem,
             self.charge.problem,
+            self.reached.problem,
         ]
         program.advice += [acts.warnings, daily.warnings, self.charge.warnings]
+        program.advice.append(self.presence.warnings)
         program.jobs += [self.bypasses.look, self.bypasses.forget, daily.close]
         program.jobs.append(self.questions.tidy)
         program.tasks += [
@@ -174,12 +197,23 @@ class Enforcer:
     async def _stop(self, request):
         """Confirm that nothing from before counts any more."""
         match request.json():
-            case {"event": str(), "agent_id": str() | None as agent, **more} if (
-                not more
-            ):
-                await self.gate.stop(agent)
-                return Response(204)
-        raise Refusal(400, "BAD_REQUEST", "The body has exactly: event, agent_id")
+            case {
+                "event": str(),
+                "agent_id": str() | None as agent,
+                "state": dict() as state,
+                **more,
+            } if not more:
+                with checked():
+                    check_state(state, "state")
+                oracle = request.caller.ktp_id
+                run = await self.gate.stop(agent, oracle=oracle, state=state)
+                # The stop counts in any case.
+                return (
+                    Response(204) if run is None else json_response({"known_run": run})
+                )
+        raise Refusal(
+            400, "BAD_REQUEST", "The body has exactly: event, agent_id, state"
+        )
 
     def _check_time(self):
         """Who is in charge is recorded, and every record has a time."""
@@ -240,11 +274,13 @@ class Enforcer:
         return json_response({"number": body["number"], "status": "closed"})
 
     async def _list_questions(self, request):
+        self.presence.saw(request.caller)
         found = await asyncio.to_thread(self.questions.listed, request.caller)
         return json_response({"questions": found})
 
     async def _show_question(self, request):
         """Return everything that somebody needs to know before they agree."""
+        self.presence.saw(request.caller)
         name = request.parts["request_id"]
         return json_response(
             await asyncio.to_thread(self.questions.shown, request.caller, name)
@@ -252,6 +288,7 @@ class Enforcer:
 
     async def _answer(self, request):
         """Take what the caller has signed about one exact action."""
+        self.presence.saw(request.caller)
         body, name = request.members(statement=str), request.parts["request_id"]
         await asyncio.to_thread(
             self.questions.answer, request.caller, name, body["statement"]

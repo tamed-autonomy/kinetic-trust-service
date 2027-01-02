@@ -68,6 +68,7 @@ __all__ = [
     "environment_evidence",
     "feeds_of",
     "lineage_of",
+    "estimate",
     "measure",
     "no_credit_reason",
     "proof_verifier",
@@ -744,22 +745,29 @@ class LiveSources:
 
 
 def measure(core, deployment):
-    """Return E now, if it is known, and whether every Soul gate is clear.
-
-    E is written as a proof would carry it, so that equal evidence looks equal.
-    """
+    """Return E now, if it is known, and whether every Soul gate is clear."""
     soul_clear = core.soul.state is SoulGateState.CLEAR
-    # Library still computes a bound when a measurement is missing. That bound can
-    # only restrict. It is nobody's score.
     if core.capacity is None or not core.capacity.capacity_known:
         return None, soul_clear
+    return estimate(core, deployment), soul_clear
+
+
+def estimate(core, deployment):
+    """Return E now, or the bound that Library still computes if a measurement is
+    missing. That bound can only restrict. It is nobody's score.
+
+    It is written as a proof would carry it, so that equal evidence looks equal. It is
+    None if Library did not come that far.
+    """
+    if core.capacity is None:
+        return None
     factors = deployment["risk_factors"].items()
     written = project_wire_trust(
         core.standing.base_trust,
         core.risk,
         weights={name: factor["weight"] for name, factor in factors},
     )
-    return wire_number(written.effective_trust), soul_clear
+    return wire_number(written.effective_trust)
 
 
 def claims_of(computed, metadata, previous):

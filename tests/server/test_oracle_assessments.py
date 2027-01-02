@@ -96,6 +96,7 @@ class Ordering(AssessmentCase):
                     "software": self.rules.software,
                     "method": "PUT",
                     "path": "/reports/2026",
+                    "irreversibility": 0.1,
                     "parameters": {"text": "All programs are running."},
                     "parameter_range": None,
                 },
@@ -257,6 +258,7 @@ class Entering(AssessmentCase):
             for changes in (
                 {"tested": {**tested, "path": "/reports/2027"}},
                 {"tested": {**tested, "method": "POST"}},
+                {"tested": {**tested, "irreversibility": 0.2}},
                 {"tested": {**tested, "software": {}}},
                 {"tested": {**tested, "parameters": {"text": "a!"}}},
                 {"tested": {**tested, "more": 1}},

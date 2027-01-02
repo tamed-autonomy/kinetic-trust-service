@@ -47,6 +47,9 @@ class SupervisingCase(AgentCase):
     async def begin(self):
         await super().begin()
         self.checkers = [self.supervisor(f"checker-{number}") for number in (1, 2)]
+        for checker in self.checkers:
+            # Nobody is asked who cannot be reached.
+            self.assertEqual(await checker.waiting(), [])
 
     def supervisor(self, name, kind="supervisor"):
         directory = self.zone.directory
@@ -126,6 +129,35 @@ class Supervising(SupervisingCase):
         first, _, last = await self.recorded(3)
         self.assertEqual(len(last["content"]["agreement"]["statements"]), 2)
         await self.check_signatures(first, last)
+
+    async def test_how_somebody_shows_that_they_are_there(self):
+        """Each of these counts, even if there is no such question."""
+        await AgentCase.begin(self)
+        people = [
+            self.supervisor(name) for name in ("checker-1", "checker-2", "approver")
+        ]
+        page, missing = "/v1/questions", "/v1/questions/report-1"
+        statement = {"statement": "x"}
+        for person, question, status in zip(
+            people,
+            (
+                ("GET", page),
+                ("GET", missing),
+                ("POST", f"{missing}/statement", statement),
+            ),
+            (200, 404, 404),
+            strict=True,
+        ):
+            with self.subTest(question):
+                self.assertIn(person.ktp_id, await self.missed())
+                reply = await person._enforcer.ask(*question)
+                self.assertEqual(reply.status, status)
+                self.assertNotIn(person.ktp_id, await self.missed())
+
+    async def missed(self):
+        """Return what the operator reads about those who have not looked."""
+        status = await self.client("operator").get(f"{self.pep_url}/v1/status")
+        return " ".join(status.json()["warnings"])
 
     async def check_signatures(self, first, last):
         """The Flight Recorder finds who agreed."""
@@ -322,6 +354,44 @@ class Supervising(SupervisingCase):
             for asking in (checker.waiting(), checker.look("request-1")):
                 with self.assertRaisesRegex(Refused, "It has no clock"):
                     await asking
+
+
+class Reaching(SupervisingCase):
+    """Nobody is asked who cannot be reached."""
+
+    async def test_they_look_for_questions(self):
+        await self.begin()
+        self.enforcer.presence._seen.clear()
+        refused = await self.refused(*WRITE)
+        self.assertIsNone(refused.supervision)
+        self.assertIn("nobody who can give it is there", str(refused))
+        await self.checkers[0].waiting()
+        # The level needs both of them.
+        self.assertIsNone((await self.refused(*WRITE)).supervision)
+        await self.checkers[1].waiting()
+        await self.asked()
+
+    async def test_whatever_they_ask_for(self):
+        await self.begin()
+        asked, presence = await self.asked(), self.enforcer.presence
+        checker = self.checkers[0]
+        name = checker.identity.caller().ktp_id
+        question = await checker.look(asked["request_id"])
+        for use in (
+            checker.waiting(),
+            checker.look(asked["request_id"]),
+            checker.answer(question, favorable=True),
+        ):
+            with self.subTest(use.__name__):
+                presence._seen.clear()
+                await use
+                self.assertEqual(set(presence._seen), {name})
+
+    async def test_an_agent_is_no_supervisor(self):
+        await self.begin()
+        self.enforcer.presence._seen.clear()
+        await self.agent.waiting()
+        self.assertEqual(self.enforcer.presence._seen, {})
 
 
 class Waiting(SupervisingCase):

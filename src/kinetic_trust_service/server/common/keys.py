@@ -46,7 +46,13 @@ __all__ = [
 _LOG = logging.getLogger("kinetic_trust_service.server")
 
 PURPOSES = frozenset(
-    {"trust-proof", "readiness-decision", "act-attestation", "decision-geometry"}
+    {
+        "trust-proof",
+        "readiness-decision",
+        "execution-decision",
+        "act-attestation",
+        "decision-geometry",
+    }
 )
 # KTP-CRYPTO, Revocation Triggers. It gives only the first one a name.
 REASONS = (
