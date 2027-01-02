@@ -281,11 +281,14 @@ class Store:
                 self._db.execute(f"PRAGMA user_version = {number}")
 
     def _learn_files(self):
-        """Note the files that SQLite has opened by now. Others can already be in their
-        place."""
+        """Note the files that SQLite has made by now. Others can already be in their
+        place, and those that were there before stay the ones to look for."""
         opened = {None, *_open_files()}
         found = _files(self._path)
-        self._files = [file if file in opened else _LOST for file in found]
+        self._files = [
+            known or (file if file in opened else _LOST)
+            for known, file in zip(self._files, found, strict=True)
+        ]
         self.check()
 
     def check(self):

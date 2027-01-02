@@ -519,6 +519,25 @@ class Replaced(StoreCase):
                 away.replace(path)
                 self.store.check()
 
+    def test_by_one_that_this_program_has_open_as_well(self):
+        """Somebody else here can look at the other file at the same time."""
+        self.store.close()
+        other, real = self.path.with_name("other"), Store._check
+        Store.create(other, owner=OWNER, upgrades=(FIRST,))
+        before = other.read_bytes()
+        reader = other.open("rb")
+        self.addCleanup(reader.close)
+
+        def late(store, *arguments):
+            real(store, *arguments)
+            other.replace(self.path)
+
+        with patch.object(Store, "_check", late):
+            with self.assertRaisesRegex(StoreRefused, "its place"):
+                self.open()
+        # It has changed nothing there.
+        self.assertEqual(self.path.read_bytes(), before)
+
     def test_while_a_connection_is_made(self):
         """It can already belong to the other file."""
         connect, other, made = stores._connect, self.path.with_name("other"), []
