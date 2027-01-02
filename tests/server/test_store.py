@@ -620,6 +620,37 @@ class Replaced(StoreCase):
             self.store = self.open()
             self.assertEqual(self.rows(self.store), [("one",)])
 
+    def test_the_name_of_a_file_that_somebody_has_found_again(self):
+        """SQLite would mix the log into that one, too."""
+        found = self.path.with_name("state.db.former-1")
+        Store.create(found, owner=OWNER, upgrades=(FIRST,))
+        with self.store.write() as db:
+            db.execute("INSERT INTO note VALUES ('two')")
+        self.path.unlink()
+        with self.assertLogs("kinetic_trust_service.server", "ERROR"):
+            self.store.close()
+        names = ["state.db.former-2-shm", "state.db.former-2-wal"]
+        self.assertEqual(self.beside(), names)
+
+    def test_a_log_of_somebody_else_beside_it(self):
+        """SQLite would delete that one in place of its own."""
+        with self.store.write() as db:
+            db.execute("INSERT INTO note VALUES ('two')")
+        for end in ("wal", "shm"):
+            other = self.path.with_name("other")
+            other.write_text(f"another {end}")
+            other.replace(f"{self.path}-{end}")
+        with self.assertLogs("kinetic_trust_service.server", "ERROR") as logs:
+            self.store.close()
+        self.assertIn(f"{self.path}.other-1-wal", logs.output[0])
+        for end in ("wal", "shm"):
+            kept = self.path.with_name(f"state.db.other-1-{end}")
+            self.assertEqual(kept.read_text(), f"another {end}")
+        self.assertEqual(
+            self.beside(), [f"state.db.other-1-{e}" for e in ("shm", "wal")]
+        )
+        self.assertEqual(self.rows(self.open()), [("one",), ("two",)])
+
     def test_its_own_log_stays_beside_it(self):
         """SQLite leaves that there as well while somebody else still reads."""
         with self.store.write() as db:

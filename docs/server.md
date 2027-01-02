@@ -200,7 +200,8 @@ rules, of the list of revoked certificates and of the clock that the program has
   runs does nothing more that needs its database, and ends within seconds. It would go on
   with the old file otherwise, which nobody finds any more. It gives SQLite's two files
   another name then, such as `state.db.former-1-wal`, because SQLite would mix them into
-  the new database. If you write into the old file instead of replacing it, as `cp` does,
+  the new database. If only these two are replaced, the other ones get a name such as
+  `state.db.other-1-wal`, because SQLite would delete them. If you write into the old file instead of replacing it, as `cp` does,
   the program may not notice.
 - SQLite's two files are `state.db-wal` and `state.db-shm`. A program that somebody has
   killed leaves them there, and they can have its newest changes. They belong to that one

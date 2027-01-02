@@ -446,14 +446,50 @@ class Store:
         with self._lock:
             # Nobody looks for files any more that SQLite deletes now.
             held, self._held = self._held, None
+            knows = self._files is not None and held is not None
             try:
-                if self._db is not None:
-                    self._db.close()
-                if self._files is not None and held is not None:
+                try:
+                    if knows:
+                        self._set_others_aside()
+                finally:
+                    if self._db is not None:
+                        self._db.close()
+                if knows:
                     self._set_log_aside()
             finally:
                 if held is not None:
                     os.close(held)
+
+    def _beside(self, *, ours):
+        """Return the ends of the files beside the database, either those that this
+        program has opened or the others."""
+        known = zip(_BESIDE, self._files[1:], strict=True)
+        there = [each for each in known if os.path.lexists(f"{self._path}{each[0]}")]
+        return [end for end, file in there if _is(f"{self._path}{end}", file) is ours]
+
+    def _rename(self, ends, word):
+        """Give these files a name that nobody uses, and return it without the end."""
+        number, every = 1, ("", *_BESIDE)
+        while any(os.path.lexists(f"{self._path}.{word}-{number}{e}") for e in every):
+            number += 1
+        name = f"{self._path}.{word}-{number}"
+        for end in ends:
+            os.rename(f"{self._path}{end}", f"{name}{end}")
+        return name
+
+    def _set_others_aside(self):
+        """Keep what somebody else has put beside the database.
+
+        SQLite would delete that in place of its own files, which have no name any more.
+        """
+        ends = self._beside(ours=False)
+        if not ends or not _is(self._path, self._files[0]):
+            return
+        name = self._rename(ends, "other")
+        _LOG.error(
+            "%s: this program did not write what was beside it at the end. It is in %s now",
+            *(self._path, " and ".join(f"{name}{end}" for end in ends)),
+        )
 
     def _set_log_aside(self):
         """Move the log away if it belongs to a database that is not here any more.
@@ -461,17 +497,10 @@ class Store:
         SQLite leaves it there then, and would mix it into the other one at the next
         start. It can have changes that are nowhere else, so it is not deleted.
         """
-        former, *beside = self._files
-        beside = zip(_BESIDE, beside, strict=True)
-        left = [end for end, known in beside if _is(f"{self._path}{end}", known)]
-        if _is(self._path, former) or not left:
+        ends = self._beside(ours=True)
+        if not ends or _is(self._path, self._files[0]):
             return
-        number = 1
-        while any(os.path.lexists(f"{self._path}.former-{number}{e}") for e in _BESIDE):
-            number += 1
-        name = f"{self._path}.former-{number}"
-        for end in left:
-            os.rename(f"{self._path}{end}", f"{name}{end}")
+        name = self._rename(ends, "former")
         _LOG.error(
             "%s: this is not the database any more that the program had. What it has "
             "written last can be in %s only. If you still have that database, call it "
