@@ -7,6 +7,7 @@ import socket
 import ssl
 import time
 import unittest
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -770,7 +771,9 @@ class Limited(WebCase):
         """A standby takes every change of the other one, and hardly anything else."""
         great = Limits(requests=200, data=2**22, body=2**21)
         own = Route("PUT", "/changes", echo, callers=frozenset({"oracle"}), body=2**21)
-        await self.serve([own], limits_for={"oracle": great})
+        # So few that the agent reaches its limit on a slow computer too.
+        small = replace(self.limits, requests=5)
+        await self.serve([own], limits=small, limits_for={"oracle": great})
         for identity, size, status in (
             (self.agent, 1001, 413),
             (self.oracle, 1001, 200),
@@ -785,8 +788,11 @@ class Limited(WebCase):
         for identity, refused in ((self.agent, True), (self.oracle, False)):
             with self.subTest(kind=identity.caller().kind):
                 client = await self.client(identity)
-                found = [await client.get(self.url + "/who") for _ in range(70)]
-                self.assertEqual(429 in {r.status_code for r in found}, refused)
+                status, asked = 200, 0
+                while status == 200 and asked < 70:
+                    status = (await client.get(self.url + "/who")).status_code
+                    asked += 1
+                self.assertEqual(status, 429 if refused else 200)
 
     async def test_one_route_can_have_a_limit_of_its_own(self):
         own = Route("PUT", "/changes", echo, callers=frozenset({"oracle"}), body=2000)
