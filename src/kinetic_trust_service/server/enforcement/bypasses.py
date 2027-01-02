@@ -17,11 +17,10 @@ from ..common.documents import read_object
 from ..common.entries import checked, conflict, unknown
 from ..common.forms import WORDS, check_text
 from ..common.records import new_name, new_record, write_time
-from ..common.refusal import Refusal
 from ..common.rules import ALGORITHM
 from ..common.sources import digest_of
 from .observing import classify, scope_of
-from .target import reports_after
+from .target import ALTERED, PROTECTED, Altered, reports_after
 
 __all__ = ["BYPASS_TABLES", "Bypasses"]
 
@@ -52,8 +51,6 @@ BYPASS_TABLES = (
 
 UNDECIDED, REFUSED, CHANGED, DELETED = "undecided", "refused", "changed", "deleted"
 
-_TABLES = "reports", "decisions", "bypasses"
-_ALTERED = "somebody has changed the form of the tables with the protected data"
 _PAGE = "/v1/bypasses"
 _FIRST, _LAST = -(2**63), 2**63 - 1
 _DAY = 86_400_000
@@ -67,13 +64,6 @@ _COLUMNS = (
     *("number", "decision_id", "agent_id", "decided_at", "permitted"),
     *("supervision", "request_digest", "report_digest", "record_hash"),
 )
-
-
-class _Altered(Refusal):
-    """Nobody knows what a row in these tables can be, so nothing in them counts."""
-
-    def __init__(self):
-        super().__init__(503, "UNAVAILABLE", f"Nothing is known here now: {_ALTERED}")
 
 
 def _cut(text):
@@ -137,8 +127,8 @@ class Bypasses:
         """Lend the tables with ``lend``, or raise if they are not as this program
         made them. One transaction sees them in one form, whatever others do."""
         with lend() as db:
-            if self._store.is_altered(db, *_TABLES):
-                raise _Altered
+            if self._store.is_altered(db, *PROTECTED):
+                raise Altered
             yield db
 
     def altered(self):
@@ -146,17 +136,17 @@ class Bypasses:
         try:
             with self._tables(self._store.read):
                 return None
-        except _Altered:
-            return _ALTERED
+        except Altered:
+            return ALTERED
 
     def is_open(self, db):
         """Say whether nothing may be permitted, also to whoever waits already."""
-        return self._store.is_altered(db, *_TABLES) or self._open(db) > 0
+        return self._store.is_altered(db, *PROTECTED) or self._open(db) > 0
 
     def problem(self):
         """Say that something waits for its explanation, or return None."""
         with self._store.read() as db:
-            count = 0 if self._store.is_altered(db, *_TABLES) else self._open(db)
+            count = 0 if self._store.is_altered(db, *PROTECTED) else self._open(db)
         if not count:
             return None
         return (
@@ -174,7 +164,7 @@ class Bypasses:
         try:
             self._look_at_closed()
             self._look_for_new()
-        except _Altered:
+        except Altered:
             self._say_altered()
         else:
             self._has_said = False
@@ -203,7 +193,7 @@ class Bypasses:
         if self._has_said:
             return
         self._has_said = True
-        _LOG.error("%s", _ALTERED)
+        _LOG.error("%s", ALTERED)
         content = {
             "event": "protected_tables_altered",
             "boundary_id": self._boundary,
@@ -276,7 +266,8 @@ class Bypasses:
         rows = db.execute(
             # There can be many more refusals, and those have no report.
             f"""SELECT {", ".join(_COLUMNS)} FROM decisions INDEXED BY permissions
-                WHERE permitted AND number >= ? ORDER BY number LIMIT ?""",
+                WHERE permitted AND report_digest IS NOT NULL AND number >= ?
+                ORDER BY number LIMIT ?""",
             (self._decision, _AT_ONCE),
         )
         found, seen = [], []
@@ -412,7 +403,7 @@ class Bypasses:
         """KTP-CORE 7.6: what was done after a refusal is a breach of the agent."""
         try:
             await self._tell(ask)
-        except _Altered:
+        except Altered:
             # If they are right again, the Oracle hears of everything that is open.
             return
 
@@ -472,7 +463,7 @@ class Bypasses:
                     return
             with self._tables(self._store.write) as db:
                 db.execute(f"DELETE {which}", (until,))
-        except _Altered:
+        except Altered:
             return
 
 

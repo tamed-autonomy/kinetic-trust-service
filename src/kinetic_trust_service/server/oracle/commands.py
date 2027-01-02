@@ -55,6 +55,12 @@ def _print_request(request):
             f"    {json.dumps(entry)} means {last - first + 1} characters, "
             f"U+{first:04X} to U+{last:04X}"
         )
+    if (parts := request["parts"]) is not None:
+        most = declared["parameters"]["part"]["maximum"]
+        print(
+            f"  a report can come in up to {most} parts, each a request of its own, with "
+            f"up to {parts['longest_pause_seconds']} seconds between two"
+        )
 
 
 def _agent_draft(options):

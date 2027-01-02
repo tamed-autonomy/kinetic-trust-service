@@ -1090,7 +1090,7 @@ class EndingCase(EnforcingCase):
                 "method": request.method,
                 "path": request.path,
                 "headers": request.headers,
-                "body": TEXT,
+                "body": json.loads(request.body),
             },
         }
         self.pep_store.close()

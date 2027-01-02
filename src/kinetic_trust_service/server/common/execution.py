@@ -61,7 +61,8 @@ _CONSTRAINTS = "software-substrate-execution-v1"
 _PRECISE = 10**6
 # What the three sizes of an action mean in these programs.
 _SIZES_MEAN = {
-    "effectBytes": "the length of the request's parameters as canonical JSON",
+    "effectBytes": "the length of the request's parameters as canonical JSON, with those "
+    "of all earlier parts of the same report",
     "affectedObjects": "the number of reports that are written",
     "fanoutTargets": "the number of stores in which they are written",
 }

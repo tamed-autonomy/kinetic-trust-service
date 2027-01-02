@@ -137,6 +137,26 @@ _COUNTED = _Kind(
     "This request ID counted before",
     "Ask for its result. If the action was not done, send it with a new request ID.",
 )
+_NOT_NEXT = _Kind(
+    403,
+    "POLICY_VIOLATION",
+    "This is not the next part of this report",
+    "Send its parts one after the other. If an answer got lost, ask for the result of "
+    "that request first.",
+)
+_OVER = _Kind(
+    403,
+    "POLICY_VIOLATION",
+    "This report takes no more parts",
+    "Ask for the results of its parts. If they are not there, too much time has passed "
+    "or something has changed, and the report has to begin again with a new name.",
+)
+_UNFINISHED = _Kind(
+    403,
+    "POLICY_VIOLATION",
+    "Too many reports of this agent are not finished",
+    "Finish one of them, or wait until the time of one is over. Then send this again.",
+)
 _NO_ORACLE = _Kind(
     503,
     "ORACLE_UNAVAILABLE",
@@ -167,6 +187,10 @@ _KINDS = {
     "RB_COLLISION": _COUNTED,
     "RB_REPLAY": _COUNTED,
     "REPORT_EXISTS": _COUNTED,
+    "PART_UNEXPECTED": _NOT_NEXT,
+    "REPORTS_UNFINISHED": _UNFINISHED,
+    "REPORT_FINISHED": _OVER,
+    "REPORT_DROPPED": _OVER,
     "EVALUATION_ERROR": _UNAVAILABLE,
     "RECORD_UNSIGNED": _UNAVAILABLE,
     "RB_REPLAY_STATE": _UNAVAILABLE,

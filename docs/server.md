@@ -173,6 +173,41 @@ specification](https://github.com/tamed-autonomy/kinetic-trust-library/blob/main
 says what else can be declared, how the content is compared, and where this is our own
 reading of the RFC.
 
+**A report that comes in parts.** With `parts` beside the range, an agent can send a report
+piece by piece, and [each piece is decided anew](#a-report-in-parts). The range needs three
+more members then:
+
+```json
+"parameters": {"report": "r-1", "part": 1, "last": true, "text": "All programs are running."},
+"parameter_range": {
+  "version": "parameter-range-v1",
+  "parameters": {
+    "report": {
+      "kind": "text", "min_length": 1, "max_length": 20, "characters": ["a-z", "0-9", "-"]
+    },
+    "part": {"kind": "integer", "minimum": 1, "maximum": 20},
+    "last": {"kind": "choice", "values": [false, true]},
+    "text": {
+      "kind": "text", "min_length": 1, "max_length": 500, "characters": ["A-Z", "a-z", " ", "."]
+    }
+  }
+},
+"parts": {"longest_pause_seconds": 60}
+```
+
+- `report` is the name of the report, and has to have one letter at least. `part` counts from
+  1, and its maximum is the most parts that a report can have: 2 to 100. `last` says whether
+  this is the last one.
+- `longest_pause_seconds` is how long the next part can take, 3600 at most. Then the report
+  is thrown away. If [somebody has to agree](#who-has-to-agree) to a part, that takes its time
+  as well, and nobody takes the question back when the report is over. So allow more than
+  your supervisors need.
+- **`limits.effectBytes` is for the whole report:** each part counts together with all that
+  came before it. The draft allows 1000, and that is not enough for two long parts of this
+  example. Twenty of them need about 11,000.
+- `parts` belongs to what the assessor tests and the frameworks are asked about. So it needs
+  new tests and answers if you change it.
+
 **When a readiness test has to be repeated.** It counts for one version of the rules.
 So every change of the rules ends it, and so does new software. After an upgrade
 `draft` prints the new versions, and you sign again. If the new software needs to know
@@ -525,7 +560,7 @@ What is different in a program that came back:
 | Program | After the restore |
 |---|---|
 | Oracle | It has new signing keys, and no proof of the former one counts. What the operator had stopped or limited in the copy still is. Each framework has to answer again, and each agent needs a new readiness test. Every agent sleeps, because nobody knows whether it had to since the copy. It wakes up once it has asked for proofs for a good minute, at least every ten seconds, and was well each time. |
-| Enforcement point | It has new signing keys. All open questions to supervisors are gone. |
+| Enforcement point | It has new signing keys. All open questions to supervisors are gone. [Reports in parts](#a-report-in-parts) that were not finished in the copy take no more, because the zone needs a new `replay_domain`. They are thrown away after you have confirmed the restore and their time is over. |
 | Flight Recorder | It goes on with the old chain. Its next record is a `chain_gap` as in KTP-RECOVERY, and the other programs go on after that. How many records it lost is known only with a witness, and is a little too high if the former program had not told it of the newest ones in the copy. |
 
 Records that waited for the Flight Recorder in the copy are not lost. The new program sends
@@ -1017,6 +1052,8 @@ transactions for a standing above 50, and 10,000 for one above 70.
 
 - **Only what was seen counts.** A refusal is no transaction. Neither is a report that was
   gone or different when the enforcement point looked again.
+- A [report in parts](#a-report-in-parts) is one act. It counts when its last part was
+  seen, with the stress at that moment.
 - An act without a measurement is a transaction and earns nothing. That happens if the
   Oracle hears of it more than seven days later, or if the power failed right after the
   measurement. If the agent was registered more than once, such an act does not count at
@@ -2082,6 +2119,69 @@ or several, one after the other. Each earlier one leads to what was done as well
 then has it as `earlier_request_id`, and in `request_id` the one with which it was done. The
 program remembers these IDs for ever, as all others.
 
+### A report in parts
+
+If the rules [allow that](#the-rules), an agent can send a report in several requests. Each
+one names the report, its number, and whether it is the last:
+
+```json
+{"report": "r-1", "part": 1, "last": false, "text": "Three programs are running."}
+```
+
+**Each part is an action of its own**, with its own request ID, proof, facts, decision and
+record. KTP wants that: what was permitted before does not carry on. If trust falls, a
+framework says no, you stop something, or the Oracle does not answer after the third part,
+there is no fourth one. What [somebody agrees to](#who-has-to-agree) is one part as well.
+
+- The answer has `report`, which is `unfinished`, or `finished` with the last part.
+- The parts come in order, 1 first. Any other number is refused.
+- The sizes that count for a part are those of the whole report so far. That is what the
+  Oracle signs in its decision about the system, and what [a smaller size that you have
+  entered](#stop-or-limit-something) is compared with.
+- The record of each decision has `part`: a digest `of` what names the report, its `number`,
+  whether it is the `last`, and the `bytes` of all parts up to this one. The name of the
+  report stands only in the protected data, and in what supervisors are asked about.
+- The Oracle hears of [an act](#what-an-agent-earns) when the report is finished, and only
+  once. The act has the risk of one part.
+
+**A report that is not finished is thrown away** in two cases: the next part did not come
+within `longest_pause_seconds`, or the Oracle has sent [a
+stop](#when-something-is-taken-away) about this one agent: a proof of it was revoked, a
+readiness test suspended, something about the people behind it has changed, you have taken
+back one of its acts, or you have changed, removed, stopped or limited it. Then all of its
+parts are deleted together. The Flight Recorder gets a `system_event` with the `event`
+`report_dropped`. It says `why`, which is `no_part_came` or `agent_stopped`, how many
+`parts` and `bytes` there were, and names the `decisions` whose parts are gone. `changed`
+names the parts that somebody else has changed or deleted meanwhile. What is there of these
+stays, and all of them are [found](#what-was-really-done).
+
+- It takes some seconds until the parts are gone. No other part is taken from the moment on
+  when the time is over.
+- What is about every agent throws nothing away by itself: a breach, a veto, or [a stop
+  without `--agent`](#stop-or-limit-something). No part follows as long as it forbids that.
+  The parts that are there stay until their time is over.
+- The same is true if the enforcement point did not get the stop, and the Oracle answered
+  `unconfirmed`. The next part is decided with what counts by then. So nothing is permitted
+  that the agent has lost, but if it gets that back in time, the report can go on.
+- After [a restore](#copies-and-the-way-back), nothing is thrown away before you have
+  confirmed it.
+- One agent can have 100 reports that are not finished. Then no other one begins, unless it
+  comes whole, in one part.
+- If [a clock was ahead](#what-each-program-keeps) when a part came and is right again, the
+  time of that report is over if it would end more than an hour and a minute from now.
+- `GET /v1/requests/{request_id}` gives 404 for a part that was thrown away. The same request
+  ID cannot be used again, and neither can the name of the report, also after it was finished.
+  The name counts for one agent, one action and one `replay_domain`.
+- **Until the last part is there, the others already lie in the table `reports`**, with the
+  column `decision_id`. Whoever reads the file has to look whether the report is whole. The
+  tables `draft_parts` and `drafts` say that: the `state` is `finished` then, and `open`
+  before.
+
+Nothing interrupts one part: it is one short write, and there is no moment in the middle at
+which it could stop. The checkpoints of the RFC are the moments between two parts. The names
+of the members, the pause, and that a report is thrown away as a whole are this package's
+choice, because KTP leaves them to whoever declares the action.
+
 ### How it decides
 
 It decides one request after the other, and takes 200 in 10 seconds from one agent.
@@ -2437,8 +2537,8 @@ stays used (`REPORT_EXISTS`).
   Recorder still has the truth, and nobody compares the two by themselves.
 - They can stop the program, for example with a value in its own tables that it cannot
   read.
-- If they change the form of the tables `reports`, `decisions` or `bypasses`, or add a
-  trigger that names one of them, the program answers 503. It records
+- If they change the form of the tables `reports`, `decisions`, `bypasses`, `drafts` or
+  `draft_parts`, or add a trigger that names one of them, the program answers 503. It records
   `protected_tables_altered`, and again after each start. Closing does not help then. Stop
   the program, and give the tables their form again, with the same names, columns and
   indexes. What the Flight Recorder confirms in between is not noted here: such a
@@ -2465,7 +2565,7 @@ sovereignty constraint there is also `X-KTP-Veto-Type`.
 | 403 `SOVEREIGNTY_CONSTRAINT` | A framework forbids the action or has not answered |
 | 403 `TRUST_INSUFFICIENT` | The trust of now is too low for this risk |
 | 403 `TIER_RESTRICTION` | The agent hibernates, or its tier does not permit this |
-| 403 `POLICY_VIOLATION` | Anything else, such as an action that nobody declared, a breach, no readiness test, a request ID that was used, [a system that is too busy, or nobody there who could agree](#the-state-of-the-system), [what the operator has stopped or limited](#stop-or-limit-something), [somebody who has not agreed](#who-has-to-agree), or [something in the data that nobody permitted](#what-was-really-done) |
+| 403 `POLICY_VIOLATION` | Anything else, such as an action that nobody declared, a breach, no readiness test, a request ID that was used, [a system that is too busy, or nobody there who could agree](#the-state-of-the-system), [what the operator has stopped or limited](#stop-or-limit-something), [somebody who has not agreed](#who-has-to-agree), [a part that does not come next](#a-report-in-parts), or [something in the data that nobody permitted](#what-was-really-done) |
 | 503 `ORACLE_UNAVAILABLE` | The Oracle does not answer, its database is [an old copy](#the-state-of-the-system), or its facts got too old three times before the action could begin |
 
 Each answer that has a record names it in `X-KTP-Decision-ID`. With that name the agent can
@@ -2499,7 +2599,8 @@ example without a trusted clock, it answers 503 and records nothing. Of too many
   behind the agent it takes about 36, and 16 for the facts. The measured agent has a
   history of 500 acts, which is the longest that the Oracle takes, and it asks 14 times in
   a second.
-- **Stop work that has begun.** An action here is one short write.
+- **Stop work that has begun.** An action here is one short write. A report [in
+  parts](#a-report-in-parts) can stop between two of them.
 - **People who supervise.** Whoever agrees is a program with a certificate, or somebody
   who uses one. KTP-HUMAN asks more of people: their workload, their training, and that they
   really look.

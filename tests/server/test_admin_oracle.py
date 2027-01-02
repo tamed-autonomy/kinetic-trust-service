@@ -28,6 +28,7 @@ from .zone import (
     PASSPHRASE,
     REPORT,
     SECRET,
+    parted_rules,
     ranged_rules,
     with_backup,
     zone_rules,
@@ -588,6 +589,22 @@ class TestingARange(WithAnAssessor):
         return printed
 
     async def test_a_framework_is_asked_about_the_whole_range(self):
+        self.look(await self.command(self.do, "soul", "list"))
+
+
+class TestingParts(WithAnAssessor):
+    @staticmethod
+    def rules():
+        return parted_rules()
+
+    def look(self, printed):
+        self.assertRegex(printed, "up to 4 parts, .* up to 60 seconds between two")
+
+    async def test_the_assessor_sees_that_it_comes_in_parts(self):
+        await self.order()
+        self.look(await self.sign(self.do))
+
+    async def test_a_framework_sees_it_too(self):
         self.look(await self.command(self.do, "soul", "list"))
 
 

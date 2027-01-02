@@ -45,7 +45,7 @@ _ORDER = (
 )
 _TESTED = (
     *("software", "method", "path", "irreversibility"),
-    *("parameters", "parameter_range"),
+    *("parameters", "parameter_range", "parts"),
 )
 _DIGESTS = ("environment_digest", "parameters_digest")
 _LAST_SECOND = 2**53 - 1

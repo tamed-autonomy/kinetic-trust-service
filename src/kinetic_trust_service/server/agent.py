@@ -43,7 +43,8 @@ class Done:
     ``parameters_digest`` is about their canonical JSON. In another ``replay_domain``
     the same name can be used again. If somebody had to agree to it, the action was done
     with another name than the agent had chosen. Whoever asks with an earlier one gets
-    that as ``earlier_request_id``.
+    that as ``earlier_request_id``. If this was one part of a report, ``report`` is
+    ``finished`` or ``unfinished``: whether the last part is there.
     """
 
     request_id: str
@@ -53,6 +54,7 @@ class Done:
     parameters_digest: str
     replay_domain: str
     earlier_request_id: str | None = None
+    report: str | None = None
 
 
 class Unknown(CallFailed):
@@ -86,10 +88,11 @@ def _read_done(reply):
     except TypeError:
         done = None
     if done is not None:
-        *others, earlier = astuple(done)
+        *others, earlier, report = astuple(done)
         if (
             {*map(type, others)} == {str}
             and type(earlier) in (str, NoneType)
+            and report in (None, "finished", "unfinished")
             and done.outcome == "written"
         ):
             return done

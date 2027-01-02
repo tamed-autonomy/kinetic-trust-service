@@ -28,6 +28,7 @@ from kinetic_trust_service.server.common.web import Request
 from kinetic_trust_service.server.enforcement import case, gate
 from kinetic_trust_service.server.enforcement.acts import Acts
 from kinetic_trust_service.server.enforcement.app import UPGRADES
+from kinetic_trust_service.server.enforcement.drafts import Drafts
 from kinetic_trust_service.server.enforcement.observing import Observing
 from kinetic_trust_service.server.enforcement.questions import Questions
 from kinetic_trust_service.server.enforcement.reached import Reached
@@ -117,6 +118,7 @@ def _main(file, wanted):
             revoked=lambda serial, at: False,
         ),
         observing=observing,
+        drafts=Drafts(rules, store, put=put, clock=clock),
         daily=Daily(store, 1000, put=put, clock=clock),
         software=SoftwareProfile(rules, supervisors),
         reached=Reached(store, leader=lambda: given["oracle"], put=put, now=lambda: 0),

@@ -8,7 +8,7 @@ from kinetic_trust_service.server.common.rules import digest
 
 from .oracle import AGENT, OPERATOR, KnowledgeCase
 from .test_rules import changed
-from .zone import RANGE, REPORT, zone_rules
+from .zone import RANGE, REPORT, parted_rules, zone_rules
 
 FRAMEWORK = "example-registry"
 DAY = 86_400_000
@@ -152,6 +152,13 @@ class Answering(KnowledgeCase):
         self.assertEqual(self.known(), {})
         self.open(changed("mass_ceiling", 90))
         self.assertTrue(self.known())
+
+    def test_an_answer_counts_only_for_the_parts_as_they_were(self):
+        self.open(parted_rules())
+        self.answer()
+        self.assertTrue(self.known())
+        self.open(parted_rules(parts={"longest_pause_seconds": 61}))
+        self.assertEqual(self.known(), {})
 
     def test_an_answer_counts_only_for_its_own_action(self):
         rules = zone_rules()

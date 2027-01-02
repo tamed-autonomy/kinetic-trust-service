@@ -60,6 +60,10 @@ def _tell(done):
         f"{plain(done.request_id)} was done, by the decision "
         f"{plain(done.decision_id)}: {plain(done.operation)}"
     )
+    if done.report == "finished":
+        print("The report is finished.")
+    elif done.report is not None:
+        print("The report waits for its next part.")
 
 
 def _act(options):

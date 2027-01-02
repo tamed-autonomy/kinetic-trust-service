@@ -24,10 +24,12 @@ from kinetic_trust_service.server.common.sources import Evidence, Sources, measu
 
 from .zone import (
     AGENT,
+    PARTS,
     RANGE,
     REPORT,
     ZONE,
     assessor_key,
+    parted_rules,
     ranged_rules,
     zone_rules,
 )
@@ -517,16 +519,24 @@ class Checked(unittest.TestCase):
 
     def test_the_range_in_the_guide(self):
         guide = Path(__file__).parents[2] / "docs" / "server.md"
-        (text,) = re.findall(
+        whole, parts = re.findall(
             r'```json\n("parameters".*?)```', guide.read_text("utf-8"), re.S
         )
-        rules = zone_rules()
-        rules["actions"][REPORT].update(json.loads(f"{{{text}}}"))
-        found = ZoneRules(body(rules))
-        for text, inside in (("One\nTwo: 3", True), ("What?", False)):
-            with self.subTest(text=text):
-                action = found.find("PUT", "/reports/2026", {"text": text})
-                self.assertIs(action is not None, inside)
+        for example, more, texts in (
+            (whole, {}, (("One\nTwo: 3", True), ("What?", False))),
+            (
+                parts,
+                {"report": "r-2", "part": 20, "last": False},
+                (("Two programs are running.", True), ("What?", False)),
+            ),
+        ):
+            rules = zone_rules()
+            rules["actions"][REPORT].update(json.loads(f"{{{example}}}"))
+            found = ZoneRules(body(rules))
+            for text, inside in texts:
+                with self.subTest(text=text, **more):
+                    action = found.find("PUT", "/reports/2026", {**more, "text": text})
+                    self.assertIs(action is not None, inside)
 
     def test_the_parameters_are_an_example_of_the_range(self):
         """The Oracle measures with them, before anybody has sent anything."""
@@ -557,6 +567,98 @@ class Checked(unittest.TestCase):
         action = found.find("PUT", "/reports/2027", {"text": "a"})
         self.assertEqual(action.operation, "urn:ktp:operation:other-report")
         found.readiness_verifier(SimpleNamespace(resolve=print))
+
+    def test_a_report_in_parts(self):
+        rules = parted_rules()
+        action = ZoneRules(body(rules)).actions[REPORT]
+        self.assertEqual((action.parts.most, action.parts.longest_pause), (4, 60))
+        self.assertIsNone(ZoneRules(body()).actions[REPORT].parts)
+        # Somebody who tests the action has to know how long the store waits.
+        self.assertEqual(action.tested["parts"], {"longest_pause_seconds": 60})
+        rules["actions"][REPORT]["parts"]["longest_pause_seconds"] = 61
+        other = ZoneRules(body(rules)).actions[REPORT]
+        for name, same in (("environment_digest", False), ("parameters_digest", True)):
+            self.assertIs(action.scope[name] == other.scope[name], same)
+
+    def test_what_a_report_in_parts_needs(self):
+        where = f"rules.actions.{REPORT}"
+
+        def without(name):
+            return lambda found: (
+                found["parameter_range"]["parameters"].pop(name),
+                found["parameters"].pop(name),
+            )
+
+        def kind(name, example, **changes):
+            return lambda found: (
+                found["parameter_range"]["parameters"].update({name: changes}),
+                found["parameters"].update({name: example}),
+            )
+
+        whole = {"kind": "integer", "minimum": 1}
+        for change, text in (
+            (lambda found: found.update(parts=5), "parts: "),
+            (lambda found: found.update(parts={}), "parts: longest_pause_seconds is m"),
+            (lambda found: found["parts"].update(most=5), "parts: most is unknown"),
+            *(
+                (
+                    lambda found, value=value: found["parts"].update(
+                        longest_pause_seconds=value
+                    ),
+                    "parts.longest_pause_seconds: ",
+                )
+                for value in (0, 3601, 1.5, True, "60", None)
+            ),
+            (lambda found: found.pop("parameter_range"), "parts: .* parameter_range"),
+            (without("report"), "parts: .* report"),
+            (without("part"), "parts: .* part"),
+            (without("last"), "parts: .* last"),
+            (kind("report", "r", kind="fixed", value="r"), "parts: .* report"),
+            (
+                kind(
+                    *("report", "r"),
+                    **{**PARTS["parameters"]["report"], "min_length": 0},
+                ),
+                "parts: .* report",
+            ),
+            (kind("part", "1", kind="choice", values=["1", "2"]), "parts: .* part"),
+            (kind("part", 1, **{**whole, "minimum": 0}, maximum=4), "parts: .* part"),
+            (kind("part", 2, **{**whole, "minimum": 2}, maximum=4), "parts: .* part"),
+            (kind("part", 1, **whole, maximum=1), "parts: .* part"),
+            (kind("part", 1, **whole, maximum=101), "parts: .* part"),
+            (kind("last", True, kind="fixed", value=True), "parts: .* last"),
+            (kind("last", True, kind="choice", values=[True]), "parts: .* last"),
+            (
+                kind("last", True, kind="choice", values=[True, False, "maybe"]),
+                "parts: .* last",
+            ),
+            (
+                kind("last", "yes", kind="choice", values=["yes", "no"]),
+                "parts: .* last",
+            ),
+            (kind("last", 1, kind="choice", values=[1, 0]), "parts: .* last"),
+        ):
+            rules = parted_rules()
+            change(rules["actions"][REPORT])
+            with (
+                self.subTest(rules["actions"][REPORT].get("parameter_range"), is_=text),
+                self.assertRaisesRegex(
+                    DeclarationRefused, f"^{re.escape(where)}.{text}"
+                ),
+            ):
+                ZoneRules(body(rules))
+        for most in (2, 100):
+            rules = parted_rules()
+            change = kind("part", 1, **whole, maximum=most)
+            change(rules["actions"][REPORT])
+            found = ZoneRules(body(rules)).actions[REPORT]
+            self.assertEqual(found.parts.most, most)
+        # In any order.
+        rules = parted_rules()
+        kind("last", True, kind="choice", values=[True, False])(
+            rules["actions"][REPORT]
+        )
+        ZoneRules(body(rules))
 
     def test_one_key_stands_for_one_assessor(self):
         """Otherwise the name in an order would not say who has to do the test."""

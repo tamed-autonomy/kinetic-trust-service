@@ -44,8 +44,9 @@ def _note_older(db):
 
 
 OBSERVING_TABLES = (
-    # ``report_digest`` is that of what a permitted decision has written, and
-    # ``record_hash`` the place of its record in the chain.
+    # ``report_digest`` is that of what a permitted decision has written, or NULL if
+    # that was a part of a report that was thrown away. ``record_hash`` is the place of
+    # its record in the chain.
     """CREATE TABLE decisions (
         number INTEGER PRIMARY KEY,
         decision_id TEXT NOT NULL UNIQUE,
@@ -131,10 +132,11 @@ class Observing:
             ).fetchone()
         return found and found[0]
 
-    def decided(self, db, record, *, written=None):
+    def decided(self, db, record, *, written=None, whole=True):
         """Note a decision in the transaction that stores its record.
 
-        ``written`` is the digest of the report, if it permitted one.
+        ``written`` is the digest of the report, if it permitted one. Only a ``whole`` one
+        is an act of the agent, or many small parts would earn more than one report.
         """
         db.execute(
             """INSERT INTO decisions (decision_id, agent_id, decided_at, permitted,
@@ -147,7 +149,7 @@ class Observing:
                 written,
             ),
         )
-        if written is not None:
+        if written is not None and whole:
             self._acts.decided(db, record)
 
     def confirmed(self, db, name, record_hash):

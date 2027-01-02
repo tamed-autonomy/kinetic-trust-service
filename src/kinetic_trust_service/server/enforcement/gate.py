@@ -102,14 +102,14 @@ class Gate:
     """``oracle`` sends one question to the Oracle, as ``Client.ask`` does.
 
     ``questions`` asks supervisors, if an action needs them. ``observing`` looks later
-    at what each decision has done. ``daily`` limits how many
-    decisions about one agent are recorded in a day. ``software`` is what the zone has
-    made of KTP's software profile. ``reached`` knows how far the Oracle was before, and
-    ``there`` says for each level since when its supervisors can be reached. ``problems``
-    says what
-    keeps this program from doing its work. With any, nothing is decided, because the
-    decision could not be recorded. ``unexplained`` says whether the protected data
-    shows something that nobody has permitted. Then every action is refused.
+    at what each decision has done. ``drafts`` has the reports that come in parts.
+    ``daily`` limits how many decisions about one agent are recorded in a day.
+    ``software`` is what the zone has made of KTP's software profile. ``reached`` knows
+    how far the Oracle was before, and ``there`` says for each level since when its
+    supervisors can be reached. ``problems`` says what keeps this program from doing its
+    work. With any, nothing is decided, because the decision could not be recorded.
+    ``unexplained`` says whether the protected data shows something that nobody has
+    permitted. Then every action is refused.
     """
 
     def __init__(
@@ -123,6 +123,7 @@ class Gate:
         oracle,
         questions,
         observing,
+        drafts,
         daily,
         software,
         reached,
@@ -139,6 +140,7 @@ class Gate:
         self._oracle = oracle
         self._questions = questions
         self._observing = observing
+        self._drafts = drafts
         self._daily = daily
         self._software = software
         self._reached = reached
@@ -167,6 +169,7 @@ class Gate:
         # loss of power.
         with self._store.write() as db:
             self.count_stop(agent)
+            self._drafts.stop(db, agent)
             return self._reached.stop(db, oracle, state)
 
     def count_stop(self, agent=None):
@@ -207,6 +210,7 @@ class Gate:
                 operation=attempt.action.operation,
                 parameters=attempt.parameters,
                 replay_domain=self._rules.replay_domain,
+                finished=case.part and case.part.last,
             )
         )
 
@@ -228,6 +232,8 @@ class Gate:
             for _ in range(_TRIES):
                 # Whoever takes over in between lets a stop count.
                 stops = self._stops_for(case.attempt.agent)
+                if reason := await self._look_at_part(case):
+                    return await self._refuse(case, case.refuse(reason))
                 reached, asked_at = self._reached.known(), self._steady()
                 facts = await self._ask_facts(case, *reached)
                 waited = self._steady() - asked_at
@@ -243,6 +249,17 @@ class Gate:
             _LOG.warning("the Oracle does not answer: %s", error)
             return await self._refuse(case, case.refuse("ORACLE_UNAVAILABLE"))
         return await self._refuse(case, case.refuse("FACTS_TOO_OLD"))
+
+    async def _look_at_part(self, case):
+        """Find out which part of a report this is. Return why it is not taken, or None."""
+        if case.attempt.action.parts is None:
+            return None
+        case.part = await asyncio.to_thread(self._find_part, case.attempt)
+        return case.part.reason
+
+    def _find_part(self, attempt):
+        with self._store.read() as db:
+            return self._drafts.part(db, attempt)
 
     async def _ask(self, *question, **more):
         try:
@@ -315,6 +332,9 @@ class Gate:
         with self._store.write() as db:
             if asked.stops != self._stops_for(attempt.agent):
                 raise TooOld
+            if case.part != self._drafts.part(db, attempt):
+                # Its size was part of the question.
+                raise TooOld
             if (refused := self._look_at_state(db, case, facts, asked)) is not None:
                 self._record(db, case, refused)
                 return refused
@@ -351,6 +371,10 @@ class Gate:
                     decision_id=case.decision_id,
                 )
                 self._questions.note_done(db, case.operation)
+                if case.part is not None:
+                    self._drafts.add(
+                        db, attempt, case.part, decision_id=case.decision_id
+                    )
             case.supervise(db, decision)
             self._record(db, case, decision, carrier, written)
         return decision
@@ -422,7 +446,7 @@ class Gate:
             self._record(db, case, decision)
 
     def _record(self, db, case, decision, carrier=None, written=None):
-        account, action = decision.account, case.attempt.action
+        account, action, part = decision.account, case.attempt.action, case.part
         record = new_record(
             _DECISION,
             name=case.decision_id,
@@ -437,7 +461,8 @@ class Gate:
         )
         self._put(db, record)
         self._daily.count(db, case.attempt.agent)
-        self._observing.decided(db, record, written=written)
+        whole = part is None or part.last
+        self._observing.decided(db, record, written=written, whole=whole)
         if decision.reason == _VETO:
             self._put(db, self._veto(record))
 
@@ -479,6 +504,7 @@ class Gate:
             "outcome": "denied" if denied else "written",
             "request_id": case.attempt.request_id,
             "replay_domain": self._rules.replay_domain,
+            "part": case.part and case.part.shown(case.attempt.parameters),
             "proof_id": case.attempt.proof_id,
             "proof_reason": association.proof_reason,
             "expires_at": decision.expires_at
