@@ -195,6 +195,10 @@ rules, of the list of revoked certificates and of the clock that the program has
   never makes a new database by itself, because an empty one would have forgotten
   everything.
 - Only one program can use a database at a time.
+- If another file takes the place of the database, or of one of the two files that SQLite
+  keeps beside it, the program refuses each further request and ends within seconds. It
+  would go on with the old file otherwise, which nobody finds any more. So stop a program
+  before you put a database back.
 - A program refuses a zone whose operator's key has changed. There is no way yet to
   change that key.
 - A program does not start with a certificate that is revoked or has ended. If that

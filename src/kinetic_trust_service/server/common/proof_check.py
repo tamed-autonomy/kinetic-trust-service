@@ -4,12 +4,12 @@ The Oracle checks each proof that it signs, and the enforcement point each one t
 gets. Both ask in the same way.
 """
 
-import rfc8785
 from kinetic_trust_library import wire_number
 from kinetic_trust_library.v3.api import (
     AuthenticatedProofKeys,
     AuthenticatedProofStatus,
 )
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from .rules import ALGORITHM
 from .sources import proof_verifier
@@ -37,7 +37,7 @@ def proof_check(rules, agent, *, keys, revoked, roots, signs=lambda: None):
 
     def current_keys(*, issuer, zone, evaluated_at):
         return AuthenticatedProofKeys(
-            issuer, zone, evaluated_at, rfc8785.dumps(keys()), signs()
+            issuer, zone, evaluated_at, canonical_json(keys()), signs()
         )
 
     def status(*, issuer, zone, jti, evaluated_at):

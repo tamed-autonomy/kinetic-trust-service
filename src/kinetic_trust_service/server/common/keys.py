@@ -15,7 +15,6 @@ from functools import partial
 from itertools import zip_longest
 from threading import Lock
 
-import rfc8785
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -25,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import (
 )
 from cryptography.hazmat.primitives.hashes import SHA256
 from kinetic_trust_library.v3._jws_keys import public_key
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from .documents import moment
 from .jws import segment, sign_over
@@ -129,7 +129,7 @@ def _public(private):
 
 
 def _name(purpose, jwk):
-    return f"{purpose}-{hashlib.sha256(rfc8785.dumps(jwk)).hexdigest()[:16]}"
+    return f"{purpose}-{hashlib.sha256(canonical_json(jwk)).hexdigest()[:16]}"
 
 
 def sign_es256(private, message):

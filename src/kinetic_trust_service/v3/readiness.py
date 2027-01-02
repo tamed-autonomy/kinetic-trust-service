@@ -6,7 +6,7 @@ from secrets import token_bytes
 from dataclasses import dataclass
 from typing import Callable
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 from kinetic_trust_library.v3.installed_readiness import (
     AuthenticatedReadinessContext,
     InstalledReadinessVerifier,
@@ -34,7 +34,7 @@ def install_readiness(inputs, level, algorithm, now):
         return algorithm + ":" + hashlib.new(algorithm, raw).hexdigest()
 
     def digest(value):
-        return digest_bytes(rfc8785.dumps(value))
+        return digest_bytes(canonical_json(value))
 
     def d(label):
         return digest({"fixture": label})
@@ -157,12 +157,12 @@ def install_readiness(inputs, level, algorithm, now):
     )
 
     def seal():
-        payload = rfc8785.dumps(
+        payload = canonical_json(
             {k: v for k, v in attestation.items() if k != "signature"}
         )
         message = (
             segment(
-                rfc8785.dumps(dict(alg="EdDSA", kid=key["kid"], typ=key["purpose"]))
+                canonical_json(dict(alg="EdDSA", kid=key["kid"], typ=key["purpose"]))
             )
             + "."
             + segment(payload)
@@ -189,12 +189,16 @@ def install_readiness(inputs, level, algorithm, now):
         def resolve(self, *, evaluated_at, **kwargs):
             current = {**state, "checked_at": evaluated_at}
             return AuthenticatedReadinessContext(
-                rfc8785.dumps(request), rfc8785.dumps(current), rfc8785.dumps(keys)
+                canonical_json(request), canonical_json(current), canonical_json(keys)
             )
 
     adapter = Adapter()
     verifier = InstalledReadinessVerifier(
-        rfc8785.dumps(deployment), rfc8785.dumps(profile), adapter, level, "zone:alpha"
+        canonical_json(deployment),
+        canonical_json(profile),
+        adapter,
+        level,
+        "zone:alpha",
     )
 
     decision_signer = (
@@ -227,19 +231,19 @@ def install_readiness(inputs, level, algorithm, now):
 
         message = (
             segment(
-                rfc8785.dumps(
+                canonical_json(
                     dict(alg="EdDSA", kid=issuer_key["kid"], typ=issuer_key["purpose"])
                 )
             )
             + "."
             + segment(
-                rfc8785.dumps({k: v for k, v in decision.items() if k != "signature"})
+                canonical_json({k: v for k, v in decision.items() if k != "signature"})
             )
         ).encode()
         decision["signature"] = (
             message.decode() + "." + segment(decision_signer.sign(message))
         )
 
-        return rfc8785.dumps(decision)
+        return canonical_json(decision)
 
-    return LocalReadiness(verifier, rfc8785.dumps(attestation), digest, decision_for)
+    return LocalReadiness(verifier, canonical_json(attestation), digest, decision_for)

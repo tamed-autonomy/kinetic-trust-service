@@ -15,7 +15,6 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Callable, ContextManager, Mapping
 
-import rfc8785
 from kinetic_trust_library import (
     InstalledNativeEvaluationVerifier,
     InstalledZoneMassCeiling,
@@ -23,6 +22,7 @@ from kinetic_trust_library import (
     ValidationError,
     wire_number,
 )
+from kinetic_trust_library.v3.canonical_json import canonical_json
 from kinetic_trust_library.v3.core_claims import NativeCoreClaimsSource
 from kinetic_trust_library.v3.geometry_verifier import InstalledGeometryVerifier
 from kinetic_trust_library.v3.native_geometry import (
@@ -537,7 +537,7 @@ def _issue(
     )
     computed = None
     try:
-        computed = software.compute(rfc8785.dumps(operation), evaluated_at=now)
+        computed = software.compute(canonical_json(operation), evaluated_at=now)
     except ValidationError as exc:
         # Library names an open breach by this code. Its other texts are no reasons.
         reason = _UNRECONCILED if str(exc) == _UNRECONCILED else "EVIDENCE_INVALID"
@@ -562,7 +562,7 @@ def _issue(
         reason = _SOUL_STOPS[core.soul.state]
         raise refused(reason, f"Soul does not clear this action ({reason})", core=core)
     try:
-        metadata = rfc8785.dumps(
+        metadata = canonical_json(
             dict(
                 iss=oracle.issuer,
                 aud=operation["audience"],
@@ -614,7 +614,7 @@ def _issue(
     class Authority:
         def verify(self, **kwargs):
             return AuthenticatedGeometryAuthority(
-                rfc8785.dumps(inputs["authority"]), b"modeled-current-grant"
+                canonical_json(inputs["authority"]), b"modeled-current-grant"
             )
 
     producer = NativeGeometrySource(
@@ -622,7 +622,7 @@ def _issue(
         core.classified_demand,
         ordinary_compact,
         pv,
-        rfc8785.dumps(evaluation),
+        canonical_json(evaluation),
         Authority(),
         operation["request_id"],
         True,
@@ -630,7 +630,7 @@ def _issue(
     actual_bytes = producer.request_bytes
     actual = json.loads(actual_bytes)
     geometry = json.loads(producer.produce(evaluated_at=now))
-    association_bytes = rfc8785.dumps(geometry["association"])
+    association_bytes = canonical_json(geometry["association"])
     gv = InstalledGeometryVerifier(producer, pv, algorithm)
 
     class InvocationSource:
@@ -646,7 +646,7 @@ def _issue(
         decision_bytes=readiness.decision_for(ordinary_compact, proof_expires_at),
         attestation_bytes=readiness.attestation_bytes,
         invocation_evidence=b"fixture-actual-invocation",
-        geometry_body_bytes=rfc8785.dumps(geometry),
+        geometry_body_bytes=canonical_json(geometry),
     )
 
     policy = None
@@ -691,7 +691,7 @@ def _issue(
                 evaluator.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
             ),
         )
-        carrier_context = rfc8785.dumps(
+        carrier_context = canonical_json(
             dict(
                 identity=dict(
                     evaluator=geometry["evaluator"],
@@ -704,7 +704,7 @@ def _issue(
             )
         )
         carrier_verifier = InstalledGeometryCarrierVerifier(
-            rfc8785.dumps({carrier_key["kid"]: carrier_key}),
+            canonical_json({carrier_key["kid"]: carrier_key}),
             carrier_context,
             gv,
             ("EdDSA",),

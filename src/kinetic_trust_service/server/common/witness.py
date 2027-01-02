@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import Path
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from .apart import apart
 from .documents import read_object
@@ -161,11 +161,11 @@ def disk_of(path):
 
 def _can_repeat(said):
     """Tell whether a file can hold this, so that ``read_object`` takes it again."""
-    size = sum(len(rfc8785.dumps(each)) for each in said.values() if each is not None)
+    size = sum(len(canonical_json(each)) for each in said.values() if each is not None)
     if size > _LONGEST_CONTENT:
         return False
     try:
-        read_object(rfc8785.dumps({"changes": [said]}))
+        read_object(canonical_json({"changes": [said]}))
     except ValueError:
         return False
     return True
@@ -197,7 +197,7 @@ def note_change(db, number, record):
     if (line := name_change(number, record)) is not None:
         db.execute(
             "INSERT INTO unnamed SELECT ?, ? WHERE EXISTS (SELECT 1 FROM witness)",
-            (number, rfc8785.dumps(line).decode()),
+            (number, canonical_json(line).decode()),
         )
 
 
@@ -765,7 +765,7 @@ class Witness:
             head = {**both, "named": named, "last": last}
             head["dropped"] = max(changes.dropped, dropped, gone)
             raw = b"%s%s\n%s\n]}\n" % (
-                *(rfc8785.dumps(head)[:-1], _BETWEEN, b",\n".join(texts)),
+                *(canonical_json(head)[:-1], _BETWEEN, b",\n".join(texts)),
             )
             if not self._is_ours():
                 return False
@@ -775,7 +775,7 @@ class Witness:
             self._named = named
         head = {**both, "run": self._run, "number": number, "named": self._named}
         head |= {"floors": floors, "at": write_time(self._clock.milliseconds())}
-        raw = rfc8785.dumps(head)
+        raw = canonical_json(head)
         if not self._is_ours():
             return False
         self._heads = (*self._heads, head)
@@ -796,7 +796,7 @@ class Witness:
             self._calendar.remember()
         found, size = [], 0
         for line in reversed(lines):
-            text = rfc8785.dumps(line)
+            text = canonical_json(line)
             size += len(text)
             if size > _LARGEST:
                 gone = max(gone, line["number"])

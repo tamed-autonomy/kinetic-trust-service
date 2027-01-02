@@ -6,11 +6,11 @@ with the keys in the declaration. So nothing counts any more as soon as its key 
 
 from functools import lru_cache
 
-import rfc8785
 from kinetic_trust_library.v3.api import (
     AuthenticatedRootInstrument,
     RootLifecycleEvent,
 )
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from .attestations import (
     ATTESTATION,
@@ -52,8 +52,8 @@ class Attestations:
         ``root`` has it with every statement about it. If one of them cannot be
         verified, Library hears None, because it could be a withdrawal.
         """
-        instrument = self._remembered(agent, rfc8785.dumps(root))
-        return rfc8785.dumps(root["attestation"]), instrument
+        instrument = self._remembered(agent, canonical_json(root))
+        return canonical_json(root["attestation"]), instrument
 
     def _check(self, agent, raw):
         root = read_object(raw)
@@ -130,7 +130,7 @@ def _event(name, statement):
 def _body(signed):
     """Write an attestation in the words of Library."""
     exposure = signed["exposure"]
-    return rfc8785.dumps(
+    return canonical_json(
         {
             "kind": "external_attestation",
             "id": signed["attestation_id"],

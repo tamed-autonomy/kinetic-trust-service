@@ -3,7 +3,7 @@
 How Library uses both is the same as in the server. See ``server/common/sources.py``.
 """
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from kinetic_trust_service.server.common.sources import (
     Action,
@@ -42,17 +42,17 @@ def modeled_policy(inputs, algorithm, zone_mass):
     return Policy(
         zone="zone:alpha",
         algorithm=algorithm,
-        deployment=rfc8785.dumps(deployment),
+        deployment=canonical_json(deployment),
         sensors=sensor_configurations(deployment),
-        classifier=rfc8785.dumps(classifier),
-        obligations=rfc8785.dumps(_OBLIGATIONS),
+        classifier=canonical_json(classifier),
+        obligations=canonical_json(_OBLIGATIONS),
         topology_epoch=5,
         mass=zone_mass,
         action=lambda operation: Action(
             inputs["action_class"], classifier["value"], AFFECTED_OUTSIDE
         ),
-        demand_supplier=rfc8785.dumps(inputs["supplier_profile_payload"]),
-        demand_verification=rfc8785.dumps(inputs["verification_profile_payload"]),
+        demand_supplier=canonical_json(inputs["supplier_profile_payload"]),
+        demand_verification=canonical_json(inputs["verification_profile_payload"]),
         **breach_policy(algorithm),
     )
 

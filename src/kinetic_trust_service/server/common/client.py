@@ -11,7 +11,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
 
-import rfc8785
 
 try:
     import httpcore
@@ -19,6 +18,8 @@ except ImportError as error:
     raise ImportError(
         "the client needs more packages: install kinetic-trust-service[server]"
     ) from error
+
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from .certificates import CertificateRefused, RevocationsUnavailable, read_caller
 from .documents import read_object
@@ -244,7 +245,7 @@ class Client:
             given["X-KTP-Declaration"] = self._declaration
         content = b""
         if value is not None:
-            content = rfc8785.dumps(value)
+            content = canonical_json(value)
             given["Content-Type"] = "application/json"
         while True:
             line = self._choose()

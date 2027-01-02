@@ -11,7 +11,7 @@ the repairs that led to them.
 import uuid
 from math import inf
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 from kinetic_trust_library.v3.rule_repair import project_rule_repairs
 
 from ..common.documents import moment
@@ -77,7 +77,7 @@ _THEN = """coalesce(
 
 
 def _written(value):
-    return rfc8785.dumps(value).decode()
+    return canonical_json(value).decode()
 
 
 class BrokenRules:
@@ -483,7 +483,7 @@ class BrokenRules:
                 f"These rules bound the agents of {len(parties)} people. This version "
                 f"can repair rules for at most {MOST_AFFECTED}"
             )
-        if len(rfc8785.dumps(parties)) > LONGEST_NAMES:
+        if len(canonical_json(parties)) > LONGEST_NAMES:
             number = sum(map(len, parties.values()))
             raise conflict(
                 f"These rules bound {number} lineages. The names of one agent for each, "

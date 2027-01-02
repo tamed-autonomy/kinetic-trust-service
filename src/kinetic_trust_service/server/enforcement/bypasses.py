@@ -10,7 +10,7 @@ import asyncio
 import logging
 from contextlib import contextmanager
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from ..common.client import CallFailed
 from ..common.documents import read_object
@@ -316,7 +316,7 @@ class Bypasses:
                                      found_at, body) VALUES (?, ?, ?, ?, ?, ?, ?)""",
             (
                 *(record_id, kind, name, None if report is None else report.number),
-                *(digest, now, rfc8785.dumps(body).decode()),
+                *(digest, now, canonical_json(body).decode()),
             ),
         )
         content = {

@@ -6,13 +6,13 @@ This module reads and checks them. ``profiles`` turns them into what Library nee
 import re
 from dataclasses import dataclass
 
-import rfc8785
 from kinetic_trust_library.v3.api import (
     HARD_ENTRIES,
     InstalledParameterRange,
     KTPError,
     ValidationError,
 )
+from kinetic_trust_library.v3.canonical_json import canonical_json
 from kinetic_trust_library.v3.trust_tier import tier_allows_action
 
 from .certificates import NAME, component_id
@@ -480,7 +480,7 @@ def _read_assessors(assessors, zone):
 
 
 def digest(value):
-    return digest_of(rfc8785.dumps(value), ALGORITHM)
+    return digest_of(canonical_json(value), ALGORITHM)
 
 
 def _read_range(value, where):
@@ -488,7 +488,7 @@ def _read_range(value, where):
     if value is None:
         return None
     try:
-        return InstalledParameterRange(rfc8785.dumps(value))
+        return InstalledParameterRange(canonical_json(value))
     except KTPError as error:
         raise DeclarationRefused(f"{where}: {error}") from None
 
@@ -570,7 +570,7 @@ def _read_action(name, body, where, *, zone, software, boundary, assessors):
         method=body["method"],
         path=body["path"],
         resource=body["resource"],
-        parameters=rfc8785.dumps(body["parameters"]),
+        parameters=canonical_json(body["parameters"]),
         parameter_range=_read_range(tested["parameter_range"], where),
         action_class=body["class"],
         demand=body["demand"],

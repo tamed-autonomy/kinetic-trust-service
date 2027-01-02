@@ -2,9 +2,9 @@
 
 import base64
 
-import rfc8785
 from cryptography.exceptions import InvalidSignature
 from kinetic_trust_library.v3._jws_keys import public_key
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 __all__ = ["check_over", "segment", "sign_over", "unsegment"]
 
@@ -27,7 +27,7 @@ def unsegment(text):
 
 def _message(body, algorithm, kid, kind):
     head = {"alg": algorithm, "kid": kid, "typ": kind}
-    return f"{segment(rfc8785.dumps(head))}.{segment(rfc8785.dumps(body))}"
+    return f"{segment(canonical_json(head))}.{segment(canonical_json(body))}"
 
 
 def sign_over(body, *, algorithm, kid, kind, sign):

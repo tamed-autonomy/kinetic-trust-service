@@ -525,6 +525,8 @@ class Program:
     async def _look(self):
         """Ask the time servers when it is time, and do the jobs."""
         while True:
+            # Nobody would ever find what the program does from now on.
+            self.store.check()
             if self.clock.due:
                 await self.clock.check()
             self.clock.read()

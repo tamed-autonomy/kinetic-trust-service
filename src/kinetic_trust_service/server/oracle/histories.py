@@ -13,11 +13,11 @@ from dataclasses import dataclass
 from decimal import localcontext
 from functools import lru_cache
 
-import rfc8785
 from kinetic_trust_library.v3.api import (
     SoftwareResilienceTotal,
     add_software_resilience,
 )
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from ..common.documents import read_object
 
@@ -64,7 +64,7 @@ def told(agent):
 
 
 def written(total):
-    return rfc8785.dumps(total.record()).decode()
+    return canonical_json(total.record()).decode()
 
 
 def add(total, name, act):

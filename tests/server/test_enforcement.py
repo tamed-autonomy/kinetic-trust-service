@@ -1218,7 +1218,7 @@ class Signing(EnforcingCase):
 
     def test_the_early_signature_can_not_be_made(self):
         """There is still time to do it later."""
-        failed, read = [], self.pep_store.read
+        failed = []
 
         def fail_once(*_, **more):
             failed.append(1)
@@ -1237,6 +1237,7 @@ class Signing(EnforcingCase):
             return read()
 
         self.start()
+        read = self.pep_store.read
         with unittest.mock.patch.object(self.pep_store, "read", fail_between):
             self.assertEqual(self.send(request_id="request-2").status, 200)
         self.assertEqual(failed, [1, 1, 2])

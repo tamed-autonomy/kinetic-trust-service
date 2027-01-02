@@ -3,12 +3,12 @@
 import logging
 from threading import RLock
 
-import rfc8785
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from kinetic_trust_library.v3.canonical_json import canonical_json
 from kinetic_trust_library.v3.complete_proof_verifier import (
     AuthenticatedProofKeys,
     AuthenticatedProofStatus,
@@ -221,7 +221,7 @@ class LocalOracle:
                     if self._lists(kid, evaluated_at)
                 }
                 return AuthenticatedProofKeys(
-                    issuer, zone, evaluated_at, rfc8785.dumps(keys), self._kid
+                    issuer, zone, evaluated_at, canonical_json(keys), self._kid
                 )
 
         def revocation(*, issuer, zone, jti, evaluated_at):

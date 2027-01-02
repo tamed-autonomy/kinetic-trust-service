@@ -10,7 +10,7 @@ import json
 import uuid
 from dataclasses import replace
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from ..common.documents import read_object
 from ..common.entries import bad, check_moment, checked, unknown, unknown_agent
@@ -178,7 +178,7 @@ class Breaches:
             if breached_at > now:
                 raise bad("breached_at: this is in the future")
             parties = self._parties(db, body["affected"], breached_at)
-            if len(rfc8785.dumps(parties)) > LONGEST_NAMES:
+            if len(canonical_json(parties)) > LONGEST_NAMES:
                 raise bad("affected: all of these names together are too long")
             return self.add(
                 db,
@@ -243,7 +243,7 @@ class Breaches:
             (
                 *(name, digest(record), agent["agent_id"], lineage, entry_class),
                 *(breached_at, entered_at, new.standing, new.delta, new.known_until),
-                rfc8785.dumps(details).decode(),
+                canonical_json(details).decode(),
                 record["record_id"],
             ),
         )

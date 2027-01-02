@@ -6,9 +6,9 @@ from decimal import ROUND_DOWN, Decimal
 from fractions import Fraction
 from functools import partial
 
-import rfc8785
 from kinetic_trust_library import ValidationError
 from kinetic_trust_library.v3.api import classify_trust_tier
+from kinetic_trust_library.v3.canonical_json import canonical_json
 from kinetic_trust_library.v3.native_envelope import declared_supervision_floor
 
 from ..common.calendar import Calendar
@@ -206,7 +206,7 @@ class Knowledge:
         choice = Roots.of(self._rules.policy, name, known).select(
             evaluated_at=now // 1000
         )
-        behind = rfc8785.dumps([name, history, chosen_root(choice)])
+        behind = canonical_json([name, history, chosen_root(choice)])
         key = hashlib.sha256(behind).digest()
         if key not in self._standings:
             if len(self._standings) >= _REMEMBERED:
@@ -269,7 +269,7 @@ class Knowledge:
             return None
         registered = {**found}
         del registered["registered_at"]
-        raw = rfc8785.dumps(registered).decode()
+        raw = canonical_json(registered).decode()
         with self._store.read() as db:
             barred, standing = self._lowered(db, agent, raw)
         return {**found, "current_e_base": None if barred else wire_standing(standing)}

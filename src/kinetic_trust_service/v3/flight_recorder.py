@@ -6,7 +6,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from kinetic_trust_service.server.common.account import known
 
@@ -60,7 +60,7 @@ def _append(connection, table, fields):
     sequence, previous_digest = (
         (1, None) if previous is None else (previous[0] + 1, previous[1])
     )
-    raw = rfc8785.dumps(
+    raw = canonical_json(
         {"sequence": sequence, "previous_digest": previous_digest, **fields}
     )
     digest = _digest(raw)
@@ -84,7 +84,7 @@ def _read_chain(connection, table, name):
             or record["sequence"] != sequence
             or record["previous_digest"] != previous
             or digest != _digest(raw)
-            or rfc8785.dumps(record) != raw
+            or canonical_json(record) != raw
         ):
             raise RuntimeError(f"{name} integrity check failed")
         records.append(record)

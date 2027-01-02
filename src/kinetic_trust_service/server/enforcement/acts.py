@@ -8,7 +8,7 @@ trust in the agent.
 import asyncio
 import logging
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from ..common.client import CallFailed
 from ..common.records import read_time, write_time
@@ -127,7 +127,7 @@ class Acts:
                     "decided_at": write_time(decided_at),
                     "facts_taken_at": write_time(taken_at),
                 }
-                size += len(rfc8785.dumps(act))
+                size += len(canonical_json(act))
                 if found and size > _BYTES_AT_ONCE:
                     return found, True
                 found.append(act)

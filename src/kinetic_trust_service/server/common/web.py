@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from urllib.parse import parse_qsl
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from .certificates import (
     Caller,
@@ -119,7 +119,7 @@ class Response:
 
 
 def json_response(value, status=200, headers=None):
-    return Response(status, rfc8785.dumps(value), JSON, headers or {})
+    return Response(status, canonical_json(value), JSON, headers or {})
 
 
 @dataclass(frozen=True)

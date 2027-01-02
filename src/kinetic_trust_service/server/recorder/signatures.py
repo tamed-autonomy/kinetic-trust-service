@@ -13,8 +13,8 @@ import re
 from base64 import urlsafe_b64decode
 from dataclasses import dataclass
 
-import rfc8785
 from kinetic_trust_library.v3.api import verify_archived_carrier
+from kinetic_trust_library.v3.canonical_json import canonical_json
 from kinetic_trust_library.v3.supervision_evidence import SUPERVISION_KINDS
 
 from ..common.certificates import describe_authority
@@ -78,7 +78,7 @@ def _claimed(compact):
         )
         body = payload["geometry"]
         found = head["kid"], body["evaluator"], body["audience"]
-        rfc8785.dumps(found)
+        canonical_json(found)
     except (LookupError, RecursionError, TypeError, ValueError):
         return "", "", ""
     return tuple(name if type(name) is str else "" for name in found)
@@ -196,7 +196,7 @@ def _read_key(content):
         revoked_at=None,
         reason=None,
     )
-    rfc8785.dumps(geometry_keys([key], evaluator="", audience=""))
+    canonical_json(geometry_keys([key], evaluator="", audience=""))
     return key
 
 
@@ -252,7 +252,7 @@ class Signatures:
             entries[kid]["revoked"] = True
         result = verify_archived_carrier(
             compact,
-            trusted_keys_bytes=rfc8785.dumps(entries),
+            trusted_keys_bytes=canonical_json(entries),
             algorithm=ALGORITHM,
             installed_algorithms=(SIGNED_WITH,),
         )

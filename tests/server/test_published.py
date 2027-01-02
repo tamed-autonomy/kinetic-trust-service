@@ -527,11 +527,20 @@ class Publishes(RepairingCase, Commands):
 
     def setUp(self):
         super().setUp()
+        self.addCleanup(self.no_more_files)
         self.place = self.zone.home / "public"
         self.place.mkdir(mode=0o755)
         for name in ("_PAUSE", "_AGAIN"):
             self.enterContext(patch.object(publishing, name, 0.1))
         self.authority = self.body["authority"]
+
+    @staticmethod
+    def no_more_files():
+        """The Oracle does not wait for the last ones at its end, but their directory is
+        about to go."""
+        for thread in threading.enumerate():
+            if thread.name == "published":
+                thread.join(20)
 
     def declare(self, place):
         self.zone.declare(

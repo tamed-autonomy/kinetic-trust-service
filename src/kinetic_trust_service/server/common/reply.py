@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from decimal import Decimal
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 from kinetic_trust_library.v3.trust_tier import classify_trust_tier
 from kinetic_trust_library.v3.wire_precision import wire_number
 
@@ -233,4 +233,4 @@ def refusal_reply(decision, request_bytes, *, asked=None):
         "retry_after": None,
         "request_id": request_id,
     }
-    return kind.status, headers, rfc8785.dumps(body)
+    return kind.status, headers, canonical_json(body)

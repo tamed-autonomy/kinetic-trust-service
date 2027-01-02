@@ -9,8 +9,8 @@ import base64
 import os
 import uuid
 
-import rfc8785
 from kinetic_trust_library.v3.api import AuthenticatedReadinessContext
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from ..common.documents import read_object
 from ..common.entries import bad, checked, unknown, unknown_agent
@@ -45,9 +45,9 @@ class _Known:
 
     def resolve(self, *, evaluated_at, **scope):
         return AuthenticatedReadinessContext(
-            rfc8785.dumps(self._request),
-            rfc8785.dumps({**self._state, "checked_at": evaluated_at}),
-            rfc8785.dumps(self._keys),
+            canonical_json(self._request),
+            canonical_json({**self._state, "checked_at": evaluated_at}),
+            canonical_json(self._keys),
         )
 
 
@@ -87,7 +87,7 @@ class Assessments:
     @staticmethod
     def _keep(db, agent, operation, epoch, ordered, attestation):
         documents = (
-            document and rfc8785.dumps(document).decode()
+            document and canonical_json(document).decode()
             for document in (ordered, attestation)
         )
         db.execute(
@@ -252,7 +252,7 @@ class Assessments:
                 rules.assessors,
             )
         return self._rules.readiness_verifier(source).evaluate(
-            rfc8785.dumps(attestation or {}),
+            canonical_json(attestation or {}),
             actual_operation=operation,
             evaluated_at=at,
             clock_healthy=True,

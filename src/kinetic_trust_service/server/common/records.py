@@ -9,7 +9,7 @@ import re
 import uuid
 from datetime import UTC, datetime, timedelta
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from .documents import read_object
 
@@ -148,7 +148,7 @@ def pack_record(record):
     large for a reader.
     """
     at = check_record(record)
-    raw = rfc8785.dumps(record)
+    raw = canonical_json(record)
     if len(raw) > LARGEST_RECORD:
         raise ValueError("this record is too large")
     read_object(raw)

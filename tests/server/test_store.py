@@ -1,5 +1,6 @@
 """The database file of one program."""
 
+import os
 import sqlite3
 import subprocess
 import sys
@@ -7,10 +8,11 @@ import tempfile
 import time
 import threading
 import unittest
-from contextlib import closing
+from contextlib import ExitStack, closing
 from pathlib import Path
 from unittest.mock import patch
 
+from kinetic_trust_service.server.common import store as stores
 from kinetic_trust_service.server.common.files import FileRefused
 from kinetic_trust_service.server.common.store import Store, StoreRefused
 
@@ -349,8 +351,186 @@ class Transactions(StoreCase):
     def test_a_closed_store_writes_nothing(self):
         self.store.close()
         self.store.close()
-        with self.assertRaises(sqlite3.Error), self.store.write():
-            pass
+        for use in (self.store.write, self.store.read):
+            with self.subTest(use.__name__), self.assertRaises(sqlite3.Error), use():
+                pass
+
+
+class Readers(StoreCase):
+    """A reader leaves its connection to the next one."""
+
+    def setUp(self):
+        super().setUp()
+        self.create()
+        self.store = self.open()
+        self.made, connect = [], stores._connect
+
+        def note(path, mode):
+            self.made.append(connect(path, mode))
+            return self.made[-1]
+
+        self.enterContext(patch.object(stores, "_connect", note))
+
+    def is_closed(self, db):
+        try:
+            db.execute("SELECT 1")
+        except sqlite3.ProgrammingError:
+            return True
+        return False
+
+    def add(self, text):
+        with self.store.write() as db:
+            db.execute("INSERT INTO note VALUES (?)", (text,))
+
+    def count(self):
+        return self.rows(self.store, "SELECT count(*) FROM note")[0][0]
+
+    def test_one_after_the_other_needs_one_connection(self):
+        for number in range(1, 10):
+            self.assertEqual(self.count(), number)
+            self.add("more")
+        self.raw("INSERT INTO note VALUES ('from outside')")
+        self.assertEqual(self.count(), 11)
+        self.assertEqual(len(self.made), 1)
+
+    def test_at_the_same_time_each_has_its_own(self):
+        """A few of them are kept. The others are closed."""
+        many = stores._MOST_SPARE + 3
+        with ExitStack() as readers:
+            found = {id(readers.enter_context(self.store.read())) for _ in range(many)}
+        self.assertEqual(len(found), many)
+        closed = [self.is_closed(db) for db in self.made]
+        self.assertEqual(closed.count(False), stores._MOST_SPARE)
+        self.assertEqual(self.count(), 1)
+        self.assertEqual(len(self.made), many)
+
+    def test_an_error_ends_the_connection(self):
+        for error in (ZeroDivisionError, KeyboardInterrupt):
+            with self.subTest(error.__name__):
+                with self.assertRaises(error), self.store.read():
+                    raise error
+                self.assertTrue(self.is_closed(self.made[-1]))
+        self.assertEqual(self.count(), 1)
+
+    def test_nobody_reads_what_somebody_else_saw(self):
+        """A query that was not read to its end keeps its moment."""
+        self.add("two")
+        with self.store.read() as db:
+            left = db.execute("SELECT text FROM note")
+            self.assertEqual(next(left), ("one",))
+        self.add("three")
+        self.assertEqual(self.count(), 3)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            next(left)
+
+    def test_a_connection_keeps_nothing_that_it_has_read(self):
+        """Whoever changes the file itself would not be seen, and what was deleted would
+        stay in the memory."""
+        self.add("before")
+        self.store.shred()
+        self.assertEqual(self.rows(self.store), [("one",), ("before",)])
+        raw = self.path.read_bytes()
+        self.assertEqual(raw.count(b"before"), 1)
+        with open(self.path, "r+b") as stream:
+            stream.seek(raw.index(b"before"))
+            stream.write(b"behind")
+        self.assertEqual(self.rows(self.store), [("one",), ("behind",)])
+        self.assertEqual(len(self.made), 1)
+
+    def test_a_closed_store_keeps_none(self):
+        with self.store.read():
+            self.count()
+            self.assertEqual(len(self.made), 2)
+            self.store.close()
+            # One of them is still in use.
+            self.assertEqual([self.is_closed(db) for db in self.made], [False, True])
+        self.assertTrue(self.is_closed(self.made[0]))
+
+
+class Replaced(StoreCase):
+    """Another file takes the place of the database while its program runs.
+
+    The program would go on writing into the old one, which nobody finds any more.
+    """
+
+    FILES = ("state.db", "state.db-wal", "state.db-shm")
+
+    def setUp(self):
+        super().setUp()
+        self.create()
+        self.store = self.open()
+        self.assertEqual(self.rows(self.store), [("one",)])
+
+    def refused(self):
+        with self.assertRaisesRegex(StoreRefused, "state.db: .* its place"):
+            self.store.check()
+        for use in (self.store.read, self.store.write):
+            with self.subTest(use.__name__):
+                with self.assertRaisesRegex(StoreRefused, "its place"), use():
+                    self.fail("it was lent")
+
+    def test_by_a_copy(self):
+        for name in self.FILES:
+            with self.subTest(name):
+                path = self.path.with_name(name)
+                kept, copy = path.with_name("kept"), path.with_name("copy")
+                copy.write_bytes(path.read_bytes())
+                copy.chmod(0o600)
+                os.link(path, kept)
+                copy.replace(path)
+                self.refused()
+                # The same file again is no other one.
+                kept.replace(path)
+                self.store.check()
+                self.assertEqual(self.rows(self.store), [("one",)])
+
+    def test_by_nothing(self):
+        for name in self.FILES:
+            with self.subTest(name):
+                path, away = self.path.with_name(name), self.path.with_name("away")
+                path.rename(away)
+                self.refused()
+                # Nobody has made a new one.
+                self.assertFalse(path.exists())
+                # SQLite would look for the other two beside the file itself.
+                path.symlink_to(away)
+                self.refused()
+                away.replace(path)
+                self.store.check()
+
+    def test_while_a_connection_is_made(self):
+        """It can already belong to the other file."""
+        connect, other, made = stores._connect, self.path.with_name("other"), []
+        Store.create(other, owner=OWNER, upgrades=(FIRST,))
+
+        def late(path, mode):
+            other.replace(self.path)
+            made.append(connect(path, mode))
+            self.addCleanup(made[0].close)
+            return made[0]
+
+        with self.store.read(), patch.object(stores, "_connect", late):
+            with self.assertRaisesRegex(StoreRefused, "its place"):
+                with self.store.read():
+                    self.fail("it was lent")
+        with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed"):
+            made[0].execute("SELECT 1")
+
+    def test_the_end_does_not_touch_the_other_file(self):
+        """It can have a log of its own, with changes that are nowhere else."""
+        with self.store.write() as db:
+            db.execute("INSERT INTO note VALUES ('two')")
+        other = self.path.with_name("other")
+        Store.create(other, owner=OWNER, upgrades=(FIRST,))
+        with closing(sqlite3.connect(other)) as db:
+            db.execute("INSERT INTO note VALUES ('other')")
+            db.commit()
+            for end in ("", "-wal", "-shm"):
+                other.with_name(f"other{end}").replace(f"{self.path}{end}")
+            self.store.close()
+            self.assertGreater(self.path.with_name("state.db-wal").stat().st_size, 0)
+        self.raw("PRAGMA wal_checkpoint")
+        self.assertEqual(self.rows(self.open()), [("one",), ("other",)])
 
 
 class Floors(StoreCase):

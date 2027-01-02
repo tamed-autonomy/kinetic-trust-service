@@ -775,7 +775,7 @@ class BothFiles(WitnessCase):
             with self.subTest(name=name):
                 self.write(event("agent_registered"))
                 before = {each: self.read(each) for each in ("changes.json", name)}
-                encode, seen = witnesses.rfc8785.dumps, []
+                encode, seen = witnesses.canonical_json, []
 
                 def other(value, name=name, encode=encode, seen=seen):
                     """Come between, while this program makes the text of a file."""
@@ -787,7 +787,7 @@ class BothFiles(WitnessCase):
                     return encode(value)
 
                 self.put(event("agent_removed"))
-                with patch.object(witnesses.rfc8785, "dumps", other):
+                with patch.object(witnesses, "canonical_json", other):
                     with self.assertLogs(LOG, "ERROR"):
                         self.witness.write()
                 self.assertEqual(seen, [1])

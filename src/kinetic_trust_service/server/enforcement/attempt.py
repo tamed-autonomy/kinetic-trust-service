@@ -10,7 +10,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
-import rfc8785
+from kinetic_trust_library.v3.canonical_json import canonical_json
 
 from ..common.documents import read_object
 from ..common.rules import DeclaredAction
@@ -89,7 +89,7 @@ def _find(rules, request):
     # No action has a query, and the agent has to know that it does not count.
     declared = not request.query
     action = rules.find(request.method, request.path, parameters) if declared else None
-    sent = None if action is None else rfc8785.dumps(parameters)
+    sent = None if action is None else canonical_json(parameters)
     if request.headers.get(_REQUEST_ID) == request.request_id:
         return action, sent, None
     return (
