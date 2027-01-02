@@ -37,6 +37,8 @@ from .test_rules import changed
 from .test_supervisors import CHECKER, supervision
 from .zone import AGENT, REPORT, SECRET
 
+DRIFT = "soul.consistency.behavioral_drift_rate"
+
 
 def unhurried(rules):
     """Return the rules for a zone in which it does not matter how long a stop takes. On a
@@ -867,11 +869,14 @@ class CommandingAlone(Commanding):
 class Silent(CommandingCase):
     """A sensor says nothing any more, right after the agent has got its proof."""
 
-    # This leaves enough trust for the action when everything speaks against it.
-    declared = {
-        "rules": unhurried(changed(f"actions/{REPORT}/demand", 29)),
-        "supervision": supervision(),
-    }
+    @property
+    def declared(self):
+        # This leaves enough trust for the action when everything speaks against it.
+        rules = unhurried(changed(f"actions/{REPORT}/demand", 29))
+        (feed,) = rules["sensors"][DRIFT]["feeds"]
+        # After three seconds it is silent, and a proof lasts ten.
+        feed["interval_ms"] = 600
+        return {"rules": rules, "supervision": supervision()}
 
     async def keep_reporting(self, *but):
         while True:
@@ -883,12 +888,15 @@ class Silent(CommandingCase):
 
     async def test_what_nobody_knows_counts_as_the_worst(self):
         await self.begin()
+        await self.report()
         known = await self.asked(request_id="report-1")
+        proof = await self.issue()
+        # That has reported everything as well. Two at once could cross on their way.
         reporting = asyncio.create_task(self.keep_reporting("drift"))
         self.addCleanup(reporting.cancel)
-        proof = await self.issue()
         # The Oracle gives no new one from then on, and this one lasts a little longer.
-        await asyncio.sleep(6)
+        await asyncio.sleep(4)
+        self.assertFalse(reporting.done(), reporting)
         approver = self.supervisor("approver")
         self.assertEqual(await approver.waiting(), [])
         reply = await self.act(proof, "report-2")
